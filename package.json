@@ -37,10 +37,22 @@
         "default": "./dist/shell/index.cjs"
       }
     },
+    "./packaging": {
+      "import": {
+        "types": "./dist/packaging/index.d.ts",
+        "default": "./dist/packaging/index.js"
+      },
+      "require": {
+        "types": "./dist/packaging/index.d.cts",
+        "default": "./dist/packaging/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
+    "stubs",
+    "installer",
     "README.md",
     "LICENSE"
   ],

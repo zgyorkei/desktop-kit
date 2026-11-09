@@ -14,7 +14,7 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 | `desktop-kit` | `inElectron()`: whether the code runs in an Electron process | here |
 | `desktop-kit/google-signin` | the desktop Google sign-in (PKCE on a loopback port) and the kept Google session | here |
 | `desktop-kit/shell` | the Electron shell around a web app: the loopback server, the main window, the app-only IPC, the setup window scaffold, the dev start, an opt-in tray | here |
-| `desktop-kit/packaging` | building the app's installer | planned, DK.PACKAGING |
+| `desktop-kit/packaging` | the Windows installer build (NSIS) with the installed 7-Zip 26.03+, the web build and package guards, the Squirrel stub | here |
 | `desktop-kit/store` | the app's local store | planned, DK.STORE |
 
 A planned part gets its entry in `tsup.config.ts` and in the `exports` map of
@@ -149,6 +149,86 @@ What the two apps did differently, and what the kit keeps:
 | Close | hides to the tray, always | hides only in background mode; otherwise waits for the page's exit tasks (a Sheets sync, 15 s at most) | `hideOnClose` opt-in; exit tasks stay the app's |
 | Tray | always | only in background mode | opt-in |
 | Windows notifications | | `setAppUserModelId` | the app's (one line) |
+
+## Packaging (`desktop-kit/packaging`)
+
+For the app's build script (Node), never the app. The Windows installer with
+electron-builder: NSIS, one click, for the current user, no admin rights,
+never code-signed (the user's decision: a signing variable in the
+environment is dropped, with a line saying so). electron-builder and
+`@electron/asar` are the app's own dev dependencies, loaded from its folder.
+
+```js
+import { buildInstaller, forbiddenValuesFrom } from 'desktop-kit/packaging';
+
+await buildInstaller({
+  projectDir: desktopDir,
+  productName: 'SmakMal',
+  appId: 'com.zgyorkei.smakmal',
+  setupName: 'SmakMal-Setup.exe',                 // the fixed name a download link points at
+  icon: path.join(desktopDir, 'dist', 'icon.ico'),
+  files: ['dist/**/*', 'package.json'],           // an allow-list; the secret names are always excluded too
+  asarUnpack: ['**/*.node'],                       // native modules cannot load from inside app.asar
+  extraResources: [{ from: webStage, to: 'web' }],
+  secretNames: ['.env', 'oauth-client.json', 'app-config.json', 'google-session.bin'],
+  secretFiles: [path.join(desktopDir, '.env'), path.join(desktopDir, 'oauth-client.json')],
+  web: { dir: webStage, forbidden: forbiddenValuesFrom({ configFiles: [firebaseConfig], envNames: ['VITE_FIREBASE_PROJECT_ID'] }) },
+  // startWithWindows: true,                      // opt-in: start with Windows, hidden, on a fresh install
+});
+```
+
+- **7-Zip**: only the installed one, `SEVENZIP_PATH` or
+  `C:\Program Files\7-Zip\7z.exe`, version-checked (`7z i`) and refused below
+  26.03; a `7za.exe` or a copy inside `node_modules` is refused outright. It is
+  passed as `ELECTRON_BUILDER_7ZIP_PATH`, and the `toolsets` (NSIS 1.2.1,
+  winCodeSign 1.1.0) come as .tar.gz and .zip, so no 7z-packed download is
+  involved. The compression level is 7 (9 needs more memory than a busy
+  machine has).
+- **The web build guard**, before anything is built: no Google API key, no
+  Google client id and none of the forbidden values (the builder's own
+  Firebase project) in any file of the web build; every install gets its
+  own at run time.
+- **The package guard**, before the installer is made: no secret file by
+  name inside `app.asar` or beside it, and no secret value (the Google API
+  keys and OAuth client secrets in the app's secret files, and any value
+  given) in `app.asar` or the unpacked files. When one is found, the build is
+  discarded.
+- **A build folder per build** (`release/<version>-<stamp>`), since
+  overwriting fails whenever something still holds a file open; the old ones
+  are removed best-effort afterwards.
+- **Start with Windows** on a fresh install is opt-in (`startWithWindows`,
+  desktop-kit's `installer/start-with-windows.nsh`, the same Run value the
+  shell's `setStartWithWindows` writes). An app with its own include passes
+  `nsisInclude` and may `!include` the kit's file.
+
+**The Squirrel stub.** electron-builder depends on electron-winstaller
+(Squirrel.Windows), which vendors 7-Zip 16.04; the apps build NSIS only, so
+an app replaces it with desktop-kit's stub (`stubs/electron-winstaller`, which
+throws if anything loads it), and `buildInstaller` refuses to run while the
+real one is installed. In the app's desktop `package.json`:
+
+```json
+"devDependencies": { "electron-winstaller": "file:../../desktop-kit/stubs/electron-winstaller" },
+"overrides": { "electron-winstaller": "$electron-winstaller" }
+```
+
+That path is right while the kit is linked from the sibling folder. npm reads
+a `file:` dependency before it installs anything, so once the app pins a
+release it cannot point inside `node_modules/desktop-kit`: it keeps its own
+copy of the two files (`stubs/electron-winstaller` in the app) and points the
+same two lines at that.
+
+How the two apps packaged, and what the kit keeps:
+
+| | Brick Tracker (lego-tracker) | BrickBudget (budget-tracker) | The kit |
+| --- | --- | --- | --- |
+| Tool | electron-builder NSIS installer | `@electron/packager`, then a zip by PowerShell | electron-builder NSIS |
+| 7-Zip | the installed one, 26.03+ | none (no installer) | the installed one, 26.03+ |
+| Files | an allow-list | a deny-list | an allow-list, secret names out besides |
+| Native modules and Playwright | unpacked | unpacked | `asarUnpack`, `**/*.node` by default |
+| Guards | the web build and the package | none | both |
+| Build folder | one per build | overwritten | one per build |
+| Signing | none | none | none, by decision |
 
 ## Building and testing
 

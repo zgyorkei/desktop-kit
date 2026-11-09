@@ -22,11 +22,18 @@ describe('inElectron', () => {
   });
 });
 
-describe('the built package', () => {
+// each test starts plain Node children; on a busy machine that takes longer than vitest's 5 s default
+describe('the built package', { timeout: 60_000 }, () => {
   it('ships ESM and CommonJS builds with their types, for each part', () => {
-    for (const part of ['', 'google-signin/', 'shell/']) {
+    for (const part of ['', 'google-signin/', 'shell/', 'packaging/']) {
       for (const f of ['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts']) expect(existsSync(path.join(root, 'dist', `${part}${f}`)), `${part}${f}`).toBe(true);
     }
+  });
+
+  it('resolves desktop-kit/packaging by its name from CommonJS and ESM, and finds its own shipped folders from both', () => {
+    const probe = "console.log(typeof p.buildInstaller, require('node:fs').existsSync(require('node:path').join(p.kitFolder('stubs'), 'electron-winstaller', 'index.js')))";
+    expect(node(['-e', `const p = require('desktop-kit/packaging'); ${probe}`])).toBe('function true');
+    expect(node(['--input-type=module', '-e', `import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); const p = await import('desktop-kit/packaging'); ${probe}`])).toBe('function true');
   });
 
   it('resolves desktop-kit/shell by its name from CommonJS and ESM, in plain Node (no Electron)', () => {
