@@ -12,7 +12,7 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 | Import | Holds | State |
 | --- | --- | --- |
 | `desktop-kit` | `inElectron()`: whether the code runs in an Electron process | here |
-| `desktop-kit/google-signin` | Google sign-in for a desktop app | planned, DK.SIGNIN |
+| `desktop-kit/google-signin` | the desktop Google sign-in (PKCE on a loopback port) and the kept Google session | here |
 | `desktop-kit/shell` | the app's desktop shell | planned, DK.SHELL |
 | `desktop-kit/packaging` | building the app's installer | planned, DK.PACKAGING |
 | `desktop-kit/store` | the app's local store | planned, DK.STORE |
@@ -22,6 +22,57 @@ A planned part gets its entry in `tsup.config.ts` and in the `exports` map of
 
 Electron is a peer dependency, optional: the parts that use it import the
 app's own Electron, and the parts that do not need none installed.
+
+## Google sign-in (`desktop-kit/google-signin`)
+
+Main process only: the client secret and the tokens never leave it, and the
+part logs nothing. Google refuses OAuth inside an embedded browser such as
+Electron's, so the consent screen opens in the user's own browser, the code
+comes back to a one-off port on 127.0.0.1, and PKCE (S256) protects it. A
+callback with the wrong state (another local page) is refused with 400 and the
+sign-in keeps waiting. The ID token it yields is what a renderer signs in to
+Firebase with (`signInWithCredential`).
+
+The part imports no Electron: the app passes `shell.openExternal` and
+`safeStorage`.
+
+```ts
+import { app, safeStorage, shell } from 'electron';
+import path from 'node:path';
+import { DRIVE_APPDATA_SCOPE, GoogleSession, loadOAuthClient } from 'desktop-kit/google-signin';
+
+const google = new GoogleSession({
+  productName: 'Brick Tracker',                      // the browser page's text
+  file: path.join(app.getPath('userData'), 'google-session.bin'),
+  client: () => loadOAuthClient(path.join(app.getPath('userData'), 'oauth-client.json')),
+  secrets: safeStorage,
+  openBrowser: (url) => shell.openExternal(url),
+  scopes: [DRIVE_APPDATA_SCOPE],                     // extra scopes, asked by a kept sign-in
+});
+app.whenReady().then(() => google.load());
+
+const idToken = await google.signIn();                // keep: false asks only who the user is, and keeps nothing
+const fresh = await google.idToken();                 // a fresh ID token for Firebase, or null
+```
+
+- **The kept session**: with `keep` (the default) the sign-in asks for the
+  extra scopes and offline access, and the refresh token is kept encrypted
+  with `safeStorage` in `file`. When Google sends no new refresh token for the
+  same account, the kept one stays. `accessToken()` is for the main process.
+- **When it ends by itself**: a refused refresh (`SessionRevokedError`) or an
+  unreadable file drops the session and leaves a marker (`ended()`:
+  `{ at, why: 'refused' | 'unreadable' }`, in `<file's name>-ended.json`) until
+  the next sign-in or sign-out, so the app can say so after a restart;
+  `onChange` tells it.
+- **Signing out**: `forget()` drops the session on this PC. It does not revoke
+  it at Google unless `revokeOnForget` is set: Google ties consent to the Cloud
+  project, so a revoke also cuts the same account's access from the app's
+  website and other PCs.
+- **Cancelling**: a new `signIn()` cancels the one open, and `cancel()` ends it
+  (`SignInCancelledError`, as when the user cancels on Google's screen).
+- The pieces alone: `googleSignIn`, `refreshGoogleTokens`, `parseOAuthClient`
+  and `loadOAuthClient` (a "Desktop app" or web client JSON; the secret is
+  optional, the endpoints read from it), `claimsOf`.
 
 ## Building and testing
 

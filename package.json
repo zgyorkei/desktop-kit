@@ -17,6 +17,16 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./google-signin": {
+      "import": {
+        "types": "./dist/google-signin/index.d.ts",
+        "default": "./dist/google-signin/index.js"
+      },
+      "require": {
+        "types": "./dist/google-signin/index.d.cts",
+        "default": "./dist/google-signin/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [

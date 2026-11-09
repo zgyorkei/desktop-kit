@@ -23,8 +23,15 @@ describe('inElectron', () => {
 });
 
 describe('the built package', () => {
-  it('ships ESM and CommonJS builds with their types', () => {
-    for (const f of ['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts']) expect(existsSync(path.join(root, 'dist', f)), f).toBe(true);
+  it('ships ESM and CommonJS builds with their types, for each part', () => {
+    for (const part of ['', 'google-signin/']) {
+      for (const f of ['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts']) expect(existsSync(path.join(root, 'dist', `${part}${f}`)), `${part}${f}`).toBe(true);
+    }
+  });
+
+  it('resolves desktop-kit/google-signin by its name from CommonJS and ESM', () => {
+    expect(node(['-e', "const g = require('desktop-kit/google-signin'); console.log(typeof g.googleSignIn, typeof g.GoogleSession)"])).toBe('function function');
+    expect(node(['--input-type=module', '-e', "const g = await import('desktop-kit/google-signin'); console.log(typeof g.googleSignIn, typeof g.GoogleSession)"])).toBe('function function');
   });
 
   it('resolves by its name from CommonJS', () => {
