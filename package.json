@@ -27,6 +27,16 @@
         "default": "./dist/google-signin/index.cjs"
       }
     },
+    "./shell": {
+      "import": {
+        "types": "./dist/shell/index.d.ts",
+        "default": "./dist/shell/index.js"
+      },
+      "require": {
+        "types": "./dist/shell/index.d.cts",
+        "default": "./dist/shell/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -55,6 +65,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
+    "electron": "^45.2.3",
     "tsup": "^9.0.0",
     "typescript": "~5.8.2",
     "vitest": "^3.2.7"

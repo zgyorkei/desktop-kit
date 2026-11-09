@@ -24,9 +24,14 @@ describe('inElectron', () => {
 
 describe('the built package', () => {
   it('ships ESM and CommonJS builds with their types, for each part', () => {
-    for (const part of ['', 'google-signin/']) {
+    for (const part of ['', 'google-signin/', 'shell/']) {
       for (const f of ['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts']) expect(existsSync(path.join(root, 'dist', `${part}${f}`)), `${part}${f}`).toBe(true);
     }
+  });
+
+  it('resolves desktop-kit/shell by its name from CommonJS and ESM, in plain Node (no Electron)', () => {
+    expect(node(['-e', "const s = require('desktop-kit/shell'); console.log(typeof s.startLocalServer, typeof s.createMainWindow)"])).toBe('function function');
+    expect(node(['--input-type=module', '-e', "const s = await import('desktop-kit/shell'); console.log(typeof s.startLocalServer, typeof s.createMainWindow)"])).toBe('function function');
   });
 
   it('resolves desktop-kit/google-signin by its name from CommonJS and ESM', () => {

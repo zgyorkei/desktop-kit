@@ -5,7 +5,7 @@ import { defineConfig } from 'tsup';
 // it lands (planned: google-signin DK.SIGNIN, shell DK.SHELL, packaging
 // DK.PACKAGING, store DK.STORE), never as an empty stub.
 export default defineConfig({
-  entry: { index: 'src/index.ts', 'google-signin/index': 'src/google-signin/index.ts' },
+  entry: { index: 'src/index.ts', 'google-signin/index': 'src/google-signin/index.ts', 'shell/index': 'src/shell/index.ts' },
   format: ['esm', 'cjs'],
   dts: true,
   target: 'node22',

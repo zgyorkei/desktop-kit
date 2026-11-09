@@ -13,7 +13,7 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 | --- | --- | --- |
 | `desktop-kit` | `inElectron()`: whether the code runs in an Electron process | here |
 | `desktop-kit/google-signin` | the desktop Google sign-in (PKCE on a loopback port) and the kept Google session | here |
-| `desktop-kit/shell` | the app's desktop shell | planned, DK.SHELL |
+| `desktop-kit/shell` | the Electron shell around a web app: the loopback server, the main window, the app-only IPC, the setup window scaffold, the dev start, an opt-in tray | here |
 | `desktop-kit/packaging` | building the app's installer | planned, DK.PACKAGING |
 | `desktop-kit/store` | the app's local store | planned, DK.STORE |
 
@@ -73,6 +73,82 @@ const fresh = await google.idToken();                 // a fresh ID token for Fi
 - The pieces alone: `googleSignIn`, `refreshGoogleTokens`, `parseOAuthClient`
   and `loadOAuthClient` (a "Desktop app" or web client JSON; the secret is
   optional, the endpoints read from it), `claimsOf`.
+
+## The shell (`desktop-kit/shell`)
+
+What an Electron shell around a web app needs. Electron is passed in
+(`import * as electron from 'electron'`), never imported, so the module also
+loads in plain Node: the dev start script and the tests use it there.
+
+```ts
+import * as electron from 'electron';
+import path from 'node:path';
+import { appIpc, appOrigin, createMainWindow, devProfile, secretPath, showWindow, singleInstance, startLocalServer } from 'desktop-kit/shell';
+
+const { app } = electron;
+const profile = devProfile({ packaged: app.isPackaged, env: process.env, prefix: 'SMAKMAL', port: 47331 });
+if (profile.userData) app.setPath('userData', profile.userData);
+const origin = appOrigin(profile.port);
+const secret = (name: string) => secretPath(name, { packaged: app.isPackaged, userData: app.getPath('userData'), devDir: path.join(__dirname, '..'), devProfile: !!profile.userData });
+
+let win: electron.BrowserWindow | null = null;
+if (singleInstance(app, () => showWindow(win))) {
+  app.whenReady().then(async () => {
+    await startLocalServer({ port: profile.port, webDir: path.join(process.resourcesPath, 'web'), api: myExpressApp });
+    const ipc = appIpc(electron.ipcMain, origin);
+    ipc.handle('auth:google', () => google.signIn());   // answers only the app's own page
+    win = createMainWindow(electron, { origin, preload: path.join(__dirname, 'preload.cjs'), title: 'SmakMal' });
+  });
+}
+```
+
+- **The loopback server** (`startLocalServer`): the built web app and the app's
+  API on 127.0.0.1 only, at a fixed port, since the page's origin keys its
+  Firebase session and storage. The API is a connect-style handler mounted on
+  `/api` (an express app is one); a request it does not answer is a JSON 404,
+  never the page. A route of the app (no extension) gets the page, a missing
+  asset a 404, and nothing outside the web folder is ever served.
+- **The main window** (`createMainWindow`): sandboxed, context-isolated, no
+  Node in the page. Links and navigation off the app's origin open in the
+  user's browser (http and https only) and nothing opens another window
+  (`guardNavigation`). Opt-in: `hideOnClose` for a tray app,
+  `backgroundThrottling: false` for a page's scheduled work while hidden.
+- **The app's channels** (`appIpc`): `handle`, `on` and `sync`, each answering
+  only the app's own page, compared as parsed origins, not as a prefix
+  (`assertFromApp`).
+- **One instance** (`singleInstance`): a second start focuses the first.
+- **The setup window** (`openSetupWindow`): a small window whose page only
+  collects text. The app gives the page, its preload and the channels, each
+  handler checking what the page sends; only that window may call them, it
+  cannot navigate, and it resolves with what was saved, or null when closed.
+  `saveSettingsFile` writes a settings file in the data folder atomically.
+- **Secret files** (`secretPath`): from the data folder when packaged (or in a
+  dev run with its own profile), from the dev folder otherwise. Secrets are
+  never packaged. `devProfile` reads a dev run's `<PREFIX>_USER_DATA` and
+  `<PREFIX>_PORT`, so it runs beside the installed app.
+- **The dev start** (`runElectron`, an app's `run.mjs`): Electron on the app
+  folder, without `ELECTRON_RUN_AS_NODE` (VS Code terminals export it, and it
+  makes Electron exit silently as plain Node); a debugging port or an
+  inspector argument is refused.
+
+  ```js
+  import { runElectron } from 'desktop-kit/shell';
+  process.exit(await runElectron({ appDir: import.meta.dirname, args: process.argv.slice(2) }));
+  ```
+- **Opt-in, off unless the app asks**: the tray (`createTray`, with a
+  "Start with Windows" checkbox for packaged apps, `setStartWithWindows`,
+  `startsWithWindows`, `trayTooltip`) and the hidden start (`HIDDEN_ARG`,
+  `startedHidden`). SmakMal wants a plain window.
+
+What the two apps did differently, and what the kit keeps:
+
+| | Brick Tracker (lego-tracker) | BrickBudget (budget-tracker) | The kit |
+| --- | --- | --- | --- |
+| Page | served on a fixed loopback port | `file://` or the Vite dev server | the loopback server |
+| IPC | every channel checks the sender | no sender checks | every channel checks the sender, by origin |
+| Close | hides to the tray, always | hides only in background mode; otherwise waits for the page's exit tasks (a Sheets sync, 15 s at most) | `hideOnClose` opt-in; exit tasks stay the app's |
+| Tray | always | only in background mode | opt-in |
+| Windows notifications | | `setAppUserModelId` | the app's (one line) |
 
 ## Building and testing
 
