@@ -47,6 +47,36 @@
         "default": "./dist/packaging/index.cjs"
       }
     },
+    "./store": {
+      "import": {
+        "types": "./dist/store/index.d.ts",
+        "default": "./dist/store/index.js"
+      },
+      "require": {
+        "types": "./dist/store/index.d.cts",
+        "default": "./dist/store/index.cjs"
+      }
+    },
+    "./drive": {
+      "import": {
+        "types": "./dist/drive/index.d.ts",
+        "default": "./dist/drive/index.js"
+      },
+      "require": {
+        "types": "./dist/drive/index.d.cts",
+        "default": "./dist/drive/index.cjs"
+      }
+    },
+    "./drive/desktop": {
+      "import": {
+        "types": "./dist/drive/desktop/index.d.ts",
+        "default": "./dist/drive/desktop/index.js"
+      },
+      "require": {
+        "types": "./dist/drive/desktop/index.d.cts",
+        "default": "./dist/drive/desktop/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [

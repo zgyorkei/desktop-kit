@@ -25,7 +25,7 @@ describe('inElectron', () => {
 // each test starts plain Node children; on a busy machine that takes longer than vitest's 5 s default
 describe('the built package', { timeout: 60_000 }, () => {
   it('ships ESM and CommonJS builds with their types, for each part', () => {
-    for (const part of ['', 'google-signin/', 'shell/', 'packaging/']) {
+    for (const part of ['', 'google-signin/', 'shell/', 'packaging/', 'store/', 'drive/', 'drive/desktop/']) {
       for (const f of ['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts']) expect(existsSync(path.join(root, 'dist', `${part}${f}`)), `${part}${f}`).toBe(true);
     }
   });
@@ -44,6 +44,15 @@ describe('the built package', { timeout: 60_000 }, () => {
   it('resolves desktop-kit/google-signin by its name from CommonJS and ESM', () => {
     expect(node(['-e', "const g = require('desktop-kit/google-signin'); console.log(typeof g.googleSignIn, typeof g.GoogleSession)"])).toBe('function function');
     expect(node(['--input-type=module', '-e', "const g = await import('desktop-kit/google-signin'); console.log(typeof g.googleSignIn, typeof g.GoogleSession)"])).toBe('function function');
+  });
+
+  it('resolves desktop-kit/store, desktop-kit/drive and desktop-kit/drive/desktop by their names from CommonJS and ESM', () => {
+    const cjs = "const s = require('desktop-kit/store'); const d = require('desktop-kit/drive'); const w = require('desktop-kit/drive/desktop');";
+    const esm = "const s = await import('desktop-kit/store'); const d = await import('desktop-kit/drive'); const w = await import('desktop-kit/drive/desktop');";
+    const probe = 'console.log(typeof s.AccountStore, typeof s.writeFileAtomic, typeof d.createDriveClient, d.SNAPSHOT_FILE, typeof w.DriveWorker, typeof w.Inbox)';
+    const want = 'function function function snapshot.json.gz function function';
+    expect(node(['-e', `${cjs} ${probe}`])).toBe(want);
+    expect(node(['--input-type=module', '-e', `${esm} ${probe}`])).toBe(want);
   });
 
   it('resolves by its name from CommonJS', () => {

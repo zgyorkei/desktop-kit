@@ -15,9 +15,11 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 | `desktop-kit/google-signin` | the desktop Google sign-in (PKCE on a loopback port) and the kept Google session | here |
 | `desktop-kit/shell` | the Electron shell around a web app: the loopback server, the main window, the app-only IPC, the setup window scaffold, the dev start, an opt-in tray | here |
 | `desktop-kit/packaging` | the Windows installer build (NSIS) with the installed 7-Zip 26.03+, the web build and package guards, the Squirrel stub | here |
-| `desktop-kit/store` | the app's local store | planned, DK.STORE |
+| `desktop-kit/store` | the local-first copy on this PC: atomic files, one folder per Google account, daily backups, the guard against an empty copy over a full one | here |
+| `desktop-kit/drive` | the Google Drive app-folder mailbox's client and layout, browser-safe (the desktop and its website share it) | here |
+| `desktop-kit/drive/desktop` | the desktop's side of the mailbox: the publisher, the inbox and the worker that runs them | here |
 
-A planned part gets its entry in `tsup.config.ts` and in the `exports` map of
+A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 `package.json` when it lands, never as an empty stub.
 
 Electron is a peer dependency, optional: the parts that use it import the
@@ -229,6 +231,109 @@ How the two apps packaged, and what the kit keeps:
 | Guards | the web build and the package | none | both |
 | Build folder | one per build | overwritten | one per build |
 | Signing | none | none | none, by decision |
+
+## The store (`desktop-kit/store`)
+
+Main process only, from lego-tracker's `desktop/src/store`. The app's data
+lives on this PC, one folder per Google account (`<root>/<sub>/`, the account
+id checked before it names a folder), and the app's own reducer decides what
+the data is: the kit keeps the files.
+
+```ts
+import { AccountStore } from 'desktop-kit/store';
+
+const store = new AccountStore<MyState>({
+  root: path.join(app.getPath('userData'), 'accounts'),
+  empty: () => ({ version: 1, items: {} }),
+  load: (raw) => migrate(raw), // null for a file the app cannot read
+  count: (s) => Object.keys(s.items).length,
+  noun: 'items',
+  warn: (m) => log.warn(m),
+});
+await store.open(session.account()!.sub);
+store.commit({ state: reduce(store.state, op), changed: [op.id] });
+app.on('before-quit', () => store.flushSync());
+```
+
+- **Atomic files** (`writeFileAtomic`, `writeFileAtomicSync`): a temporary
+  file, flushed, then renamed over the old one; the rename is retried while
+  Windows holds the file (`EPERM`, `EBUSY`, `EACCES`). The session file of
+  `desktop-kit/google-signin` is written by the same function.
+- **A broken file is kept** (`readJsonFile`): moved aside as
+  `<name>.corrupt-<ts>` and reported through the app's `warn`, never lost.
+- **Written after a quiet moment** (1 s by default), and synchronously by
+  `flushSync()` as the app quits; switching account writes the open one first.
+- **One backup a day** (`backup/state-<day>.bak`, the newest 7), made before
+  the day's first write.
+- **No empty copy over a full one**: a write that would replace N items with
+  none is refused and reported ("Did not replace the copy of N items on this
+  PC with an empty one."), unless the commit says the user emptied it
+  (`{ emptied: true }`).
+- **Change events** (`'change'`, coalesced, 150 ms by default) carry the ids
+  changed and removed and the store's status (written when, the backup day,
+  the last error), so a refused write reaches the page too.
+- **Side files** (`readSide`, `writeSide`, `setAside`, `run`): files beside
+  the copy (lego-tracker's price history), always inside the account folder,
+  written one task at a time; a removed one goes to `removed/`.
+
+The IPC between the store and the page is the app's own, on the shell's
+`appIpc`.
+
+## The Drive mailbox (`desktop-kit/drive`, `desktop-kit/drive/desktop`)
+
+From lego-tracker's `lib/drive` and `desktop/src/drive`: the desktop and the
+app's website (or a phone) share the account's Drive app-data folder
+(`drive.appdata`, private to the app; the user never sees it in Drive). One
+writer per file kind:
+
+| File | Writer | What it is |
+| --- | --- | --- |
+| `snapshot.json.gz` | the desktop | the copy as the app publishes it, the batches applied and the ops refused |
+| `status.json` | the desktop | the heartbeat (every 2 min): which PC publishes, its mode and version |
+| `<prefix><id>.json.gz` | the desktop | one thing's detail, loaded lazily (lego-tracker: `history-<setId>.json.gz`) |
+| `reply-<requestId>.json` | the desktop | how a request the website made went |
+| `ops-<ts>-<batchId>.json` | the website | a batch of changes |
+
+- **Applied once**: the inbox (every 15 s) checks each batch with the app's
+  validator, applies it through the app's reducer, publishes the snapshot
+  naming the batch, then deletes the file. A batch already named is only
+  deleted, and the applied ids are kept on disk (`drive.json` in the account
+  folder), so a retried batch never applies twice. A website overlays any
+  batch not yet named on the snapshot it has.
+- **One publisher**: a PC pauses while another's heartbeat is fresh (under
+  5 min) and takes over when it goes stale; a wiped folder is published again
+  from scratch.
+- **The protocol's fields win**: the snapshot is the app's payload with
+  `version`, `publisher`, `mode`, `applied`, `rejected` and the detail
+  summary written over it.
+
+The app gives the mailbox its copy as a `MailboxSource` (an `AccountStore`
+gives the account half), its validator as a `BatchCheck`, and runs it with a
+`DriveWorker` over desktop-kit's `GoogleSession`:
+
+```ts
+import { DriveWorker } from 'desktop-kit/drive/desktop';
+
+const worker = new DriveWorker(source, session, {
+  settings: () => ({ drive: settings.drive, mode: 'local' }),
+  validate: validateOpBatch,
+  selfFile: path.join(app.getPath('userData'), 'drive-publisher.json'),
+  appVersion: app.getVersion(),
+  detailPrefix: 'history-',
+  detailsKey: 'history',
+});
+worker.on('status', (s) => send('drive:status', s));
+worker.on('request', (r) => runRequest(r).then(() => worker.reply(r.requestId, 'done')));
+```
+
+`desktop-kit/drive` (the client, the layout, the page's status types) runs in
+a browser too, so the website reads the same layout. Who uses which part:
+
+| App | Store | Drive mailbox |
+| --- | --- | --- |
+| Brick Tracker (lego-tracker) | yes, its sets and price history | yes, with its website |
+| BrickBudget (budget-tracker) | no | no: its Drive use is a Google Picker link to one Sheets file the user sees (`drive.file`), and its gift-registry page is published to a git repository |
+| SmakMal | no (Firestore's own copy on disk) | no |
 
 ## Building and testing
 
