@@ -1,0 +1,52 @@
+{
+  "name": "desktop-kit",
+  "version": "0.1.0",
+  "description": "The desktop pieces SmakMal, Brick Tracker and BrickBudget share, one subpath per part, so an app imports only what it uses.",
+  "author": "zgyorkei",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "pretest": "tsup",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test"
+  },
+  "peerDependencies": {
+    "electron": ">=45"
+  },
+  "peerDependenciesMeta": {
+    "electron": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "tsup": "^9.0.0",
+    "typescript": "~5.8.2",
+    "vitest": "^3.2.7"
+  }
+}

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.log
+coverage/
+# secrets and per-machine state: never committed
+.env*
+oauth-client.json
+app-config.json
+google-session.bin

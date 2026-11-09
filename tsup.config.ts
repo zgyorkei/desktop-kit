@@ -1,0 +1,17 @@
+import { defineConfig } from 'tsup';
+
+// One entry per part, each its own subpath export in package.json, so an app
+// loads only the parts it imports. A part is added here and in "exports" when
+// it lands (planned: google-signin DK.SIGNIN, shell DK.SHELL, packaging
+// DK.PACKAGING, store DK.STORE), never as an empty stub.
+export default defineConfig({
+  entry: { index: 'src/index.ts' },
+  format: ['esm', 'cjs'],
+  dts: true,
+  target: 'node22',
+  clean: true,
+  sourcemap: false,
+  splitting: false,
+  // Electron is the app's own (a peer dependency): never bundled.
+  external: ['electron'],
+});
