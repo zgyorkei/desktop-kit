@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { assertCleanWebBuild, assertNoSecrets, assertSquirrelStubbed, secretValuesFrom } from './guards';
 import { locate7zip } from './sevenZip';
 
-// The Windows installer (electron-builder NSIS): one click, for the current user, no admin rights, never code-signed
-// (the user's decision). electron-builder and @electron/asar are the app's own dev dependencies, loaded from its
-// folder, so the kit carries neither. Each build gets its own folder; old ones are removed best-effort afterwards.
+// The Windows installer (electron-builder NSIS): one click or assisted (InstallerOptions.installer), for the current
+// user, no admin rights, never code-signed (the user's decision). electron-builder and @electron/asar are the app's
+// own dev dependencies, loaded from its folder, so the kit carries neither. Each build gets its own folder; old ones are removed best-effort afterwards.
 
 export interface InstallerOptions {
   /** The app's desktop package (its package.json gives the version and author, its node_modules electron-builder). */
@@ -32,6 +32,12 @@ export interface InstallerOptions {
   secretValues?: string[];
   /** The web build, checked before anything is built: it must not hold these values, any Google API key or client id. */
   web?: { dir: string; forbidden: string[]; hint?: string };
+  /**
+   * The installer's kind. 'oneClick' (the default): it installs without a page and starts the app. 'assisted': a
+   * welcome page, the install mode (only for the current user unless run as an administrator), the install folder,
+   * the progress and a finish page whose "Run <app>" box starts unticked: the app starts only if the user ticks it.
+   */
+  installer?: InstallerKind;
   /** Start with Windows (hidden) on a fresh install: desktop-kit's NSIS include. Off by default. */
   startWithWindows?: boolean;
   /** The app's own NSIS include, instead (it may !include desktop-kit's start-with-windows.nsh). */
@@ -43,6 +49,7 @@ export interface InstallerOptions {
   log?: (line: string) => void;
 }
 
+export type InstallerKind = 'oneClick' | 'assisted';
 export const DEFAULT_SECRET_NAMES = ['.env', 'oauth-client.json', 'app-config.json', 'google-session.bin'];
 export const TOOLSETS = { nsis: '1.2.1', winCodeSign: '1.1.0' } as const;
 
@@ -57,7 +64,13 @@ export function kitFolder(name: 'stubs' | 'installer'): string {
 /** The electron-builder configuration. Pure: the build folder and the Electron dist folder are given. */
 export function installerConfig(o: InstallerOptions, ctx: { buildDir: string; electronDist: string; version: string; author: string; afterPack?: (c: { appOutDir: string }) => Promise<void> | void }) {
   if (o.startWithWindows && o.nsisInclude) throw new Error('Give either startWithWindows or nsisInclude: an app\'s own include can !include desktop-kit\'s start-with-windows.nsh');
-  const include = o.nsisInclude ?? (o.startWithWindows ? path.join(kitFolder('installer'), 'start-with-windows.nsh') : undefined);
+  const kind = o.installer ?? 'oneClick';
+  if (kind !== 'oneClick' && kind !== 'assisted') throw new Error(`installer is 'oneClick' or 'assisted', not '${String(kind)}'`);
+  const assisted = kind === 'assisted';
+  // the assisted installer's welcome page and unticked "Run" box come from desktop-kit's include; an app's own include
+  // can !include assisted.nsh for them
+  const kitInclude = assisted ? (o.startWithWindows ? 'assisted-start-with-windows.nsh' : 'assisted.nsh') : o.startWithWindows ? 'start-with-windows.nsh' : undefined;
+  const include = o.nsisInclude ?? (kitInclude ? path.join(kitFolder('installer'), kitInclude) : undefined);
   const names = [...new Set([...DEFAULT_SECRET_NAMES, ...o.secretNames])];
   return {
     appId: o.appId,
@@ -78,11 +91,14 @@ export function installerConfig(o: InstallerOptions, ctx: { buildDir: string; el
     // never code-signed (the user's decision): no CSC_LINK, so electron-builder signs nothing
     win: { icon: o.icon, signtoolOptions: { signingHashAlgorithms: ['sha256'] } },
     nsis: {
-      oneClick: true,
+      oneClick: !assisted,
       perMachine: false,
+      // assisted: the current user's install unless an administrator runs it (no elevation asked), the folder chosen
+      ...(assisted ? { allowElevation: false, allowToChangeInstallationDirectory: true } : {}),
       createDesktopShortcut: false,
       createStartMenuShortcut: true,
       shortcutName: o.productName,
+      // one click: the app starts when setup ends; assisted: the finish page's "Run <app>" box (unticked, assisted.nsh)
       runAfterFinish: true,
       // the data folder (settings, sign-in) survives an uninstall, so a reinstall needs no new setup
       deleteAppDataOnUninstall: false,

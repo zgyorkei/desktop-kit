@@ -155,7 +155,8 @@ What the two apps did differently, and what the kit keeps:
 ## Packaging (`desktop-kit/packaging`)
 
 For the app's build script (Node), never the app. The Windows installer with
-electron-builder: NSIS, one click, for the current user, no admin rights,
+electron-builder: NSIS, one click (or assisted, below), for the current user,
+no admin rights,
 never code-signed (the user's decision: a signing variable in the
 environment is dropped, with a line saying so). electron-builder and
 `@electron/asar` are the app's own dev dependencies, loaded from its folder.
@@ -176,6 +177,7 @@ await buildInstaller({
   secretFiles: [path.join(desktopDir, '.env'), path.join(desktopDir, 'oauth-client.json')],
   web: { dir: webStage, forbidden: forbiddenValuesFrom({ configFiles: [firebaseConfig], envNames: ['VITE_FIREBASE_PROJECT_ID'] }) },
   // startWithWindows: true,                      // opt-in: start with Windows, hidden, on a fresh install
+  // installer: 'assisted',                      // opt-in: setup pages and a finish page; 'oneClick' by default
 });
 ```
 
@@ -202,6 +204,17 @@ await buildInstaller({
   desktop-kit's `installer/start-with-windows.nsh`, the same Run value the
   shell's `setStartWithWindows` writes). An app with its own include passes
   `nsisInclude` and may `!include` the kit's file.
+- **The installer's kind** (`installer`): `'oneClick'`, the default, installs
+  without a page and starts the app when it ends. `'assisted'` shows a welcome
+  page, the install mode (only for the current user: the all-users choice needs
+  an administrator, and none is asked for), the install folder, the progress,
+  and a finish page whose "Run <app>" box starts unticked, so the app starts
+  only when the user ticks it. It stays a per-user install, the data folder is
+  kept on an uninstall as before, and the uninstaller takes electron-builder's
+  assisted pages with it. The welcome page and the unticked box come from
+  desktop-kit's `installer/assisted.nsh` (with start with Windows,
+  `assisted-start-with-windows.nsh`, which includes both); an app with its own
+  include may `!include` it.
 
 **The Squirrel stub.** electron-builder depends on electron-winstaller
 (Squirrel.Windows), which vendors 7-Zip 16.04; the apps build NSIS only, so

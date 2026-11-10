@@ -171,4 +171,39 @@ describe('the electron-builder configuration', () => {
     expect(installerConfig({ ...base, nsisInclude: 'C:/apps/demo/installer.nsh' }, ctx).nsis.include).toBe('C:/apps/demo/installer.nsh');
     expect(() => installerConfig({ ...base, startWithWindows: true, nsisInclude: 'x.nsh' }, ctx)).toThrow(/either startWithWindows or nsisInclude/);
   });
+
+  // DK.INSTALLER-ASSIST (the user, 2026-11-10, of SmakMal's installer: 'it just completes without any notice then auto
+  // launches'): an assisted installer as an option; one click stays the default, so the apps built on it do not change.
+  it('stays one click by default, and with installer: oneClick', () => {
+    for (const c of [installerConfig(base, ctx), installerConfig({ ...base, installer: 'oneClick' }, ctx)]) {
+      expect(c.nsis).toMatchObject({ oneClick: true, perMachine: false, runAfterFinish: true, createDesktopShortcut: false, createStartMenuShortcut: true });
+      expect(c.nsis).not.toHaveProperty('allowToChangeInstallationDirectory');
+      expect(c.nsis).not.toHaveProperty('allowElevation');
+      expect(c.nsis).not.toHaveProperty('include');
+    }
+  });
+
+  it('is assisted when asked: the pages, the current user\'s install, a finish page whose Run box starts unticked', () => {
+    const c = installerConfig({ ...base, installer: 'assisted' }, ctx);
+    expect(c.nsis).toMatchObject({
+      oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true, runAfterFinish: true,
+      createDesktopShortcut: false, createStartMenuShortcut: true, shortcutName: 'Demo', deleteAppDataOnUninstall: false, artifactName: 'Demo-Setup.exe',
+    });
+    expect(c.nsis.include).toBe(path.join(kitFolder('installer'), 'assisted.nsh'));
+    const nsh = fs.readFileSync(c.nsis.include!, 'utf8');
+    expect(nsh).toMatch(/!macro customWelcomePage\s+!insertmacro MUI_PAGE_WELCOME\s+!macroend/);
+    expect(nsh).toMatch(/!ifndef BUILD_UNINSTALLER\s+;[^\n]*\n\s+!define MUI_FINISHPAGE_RUN_NOTCHECKED\s+!endif/);
+    expect(nsh).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  it('takes both of the kit\'s includes for an assisted installer that starts with Windows, and an app\'s own as given', () => {
+    const include = installerConfig({ ...base, installer: 'assisted', startWithWindows: true }, ctx).nsis.include!;
+    expect(include).toBe(path.join(kitFolder('installer'), 'assisted-start-with-windows.nsh'));
+    const nsh = fs.readFileSync(include, 'utf8');
+    expect(nsh).toContain('!include "${__FILEDIR__}\\assisted.nsh"');
+    expect(nsh).toContain('!include "${__FILEDIR__}\\start-with-windows.nsh"');
+    for (const f of ['assisted.nsh', 'start-with-windows.nsh']) expect(fs.existsSync(path.join(kitFolder('installer'), f))).toBe(true);
+    expect(installerConfig({ ...base, installer: 'assisted', nsisInclude: 'C:/apps/demo/installer.nsh' }, ctx).nsis.include).toBe('C:/apps/demo/installer.nsh');
+    expect(() => installerConfig({ ...base, installer: 'silent' as never }, ctx)).toThrow(/installer is 'oneClick' or 'assisted'/);
+  });
 });

@@ -16,4 +16,4 @@ export {
   webBuildLeaks,
   type PackageCheck,
 } from './guards';
-export { DEFAULT_SECRET_NAMES, TOOLSETS, buildInstaller, installerConfig, kitFolder, type InstallerOptions } from './installer';
+export { DEFAULT_SECRET_NAMES, TOOLSETS, buildInstaller, installerConfig, kitFolder, type InstallerKind, type InstallerOptions } from './installer';
