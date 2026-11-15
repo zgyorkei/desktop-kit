@@ -1,0 +1,466 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>desktop-kit: the sync standard (plan)</title><style>
+:root{--ink:#1d2433;--mute:#5b6478;--line:#d9dee8;--bg:#f6f7fb;--card:#fff;--acc:#2f6fdf;--ok:#1f8a5b;--fs:#fff4d6;--pc:#e6f0ff;--bk:#e9f7ef;--srv:#f3e8ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "Segoe UI",system-ui,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:32px 28px 64px}
+h1{font-size:28px;margin:0 0 8px}h2{font-size:21px;margin:36px 0 10px;padding-top:14px;border-top:1px solid var(--line)}h3{font-size:17px;margin:22px 0 6px}
+p,li{max-width:980px}code{background:#eef1f7;border-radius:4px;padding:1px 5px;font-size:13px}
+table{border-collapse:collapse;width:100%;margin:10px 0 18px;background:var(--card);font-size:13.5px}
+th,td{border:1px solid var(--line);padding:7px 9px;vertical-align:top;text-align:left}th{background:#eef1f7}
+tr td:first-child{font-weight:600}
+blockquote{margin:0;padding:8px 14px;border-left:4px solid var(--acc);background:#eef4ff}
+.opts{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin:12px 0 16px}
+.opt{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.opt.rec{border:2px solid var(--ok)}
+.oh{font-weight:700;margin-bottom:10px;display:flex;align-items:center;gap:8px}
+.oid{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--ink);color:#fff;font-size:13px}
+.tag{margin-left:auto;background:var(--ok);color:#fff;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:600}
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:58px}
+.b{border:1px solid #b9c2d3;border-radius:7px;padding:6px 9px;background:#f9fafc;font-size:13px;text-align:center}
+.b small{color:var(--mute)}.b.fs{background:var(--fs)}.b.pc{background:var(--pc)}.b.bk{background:var(--bk)}.b.srv{background:var(--srv)}
+.a{color:var(--mute);font-weight:700}.sub{flex-basis:100%;color:var(--mute);font-size:12.5px}
+.on{margin-top:8px;color:var(--mute);font-size:13px}
+</style></head><body><main><h1>The sync standard for the desktop apps</h1>
+<p><strong>Status: a proposal, waiting for the user&#39;s picks</strong> (DK.SYNC.AUDIT, 2026-11-15). The four decisions are in
+section 5, each with a recommendation; section 3 is written for the recommended choices. <code>sync-plan.html</code> beside
+this file is the same plan as a page.</p>
+<p>The user&#39;s words: &quot;desktop kit: every project has its own firebase so sync doesn&#39;t rely on the desktop app running
+(like lego-tracker), budget-tracker and smakmal follow same method (sync to firestore, local backup)&quot;.</p>
+<h2>1. In short</h2>
+<ul>
+<li><strong>SmakMal already works this way.</strong> The phone and the website read and write Firestore directly, with Firestore&#39;s
+offline copy on disk, and nothing needs the desktop. What it lacks is a local backup, and it shares its Firebase
+project with acn-ultra-balaton.</li>
+<li><strong>LEGO Tracker works this way only in its Firebase mode.</strong> Your installed app uses that mode: storage <code>both</code>, with
+Drive on. The app also has a Google Drive mailbox and an &quot;On this PC only&quot; mode, and in both of those the phone waits
+for the desktop or cannot reach the data at all. Its website keeps Firestore&#39;s copy in memory only, so a change made
+offline is lost if the page reloads.</li>
+<li><strong>BrickBudget does not use Firestore at all.</strong> The data lives in the desktop app&#39;s own browser storage. The phone
+reads a copy that the desktop publishes to Google Drive. Each phone edit is a request that waits for the desktop&#39;s
+next round: every 2 minutes, and only while the desktop runs, is signed in and shares.</li>
+<li><strong>BT.RECURRING-WAIT has the same cause</strong> (section 6). It was fixed in 0266472, but the design that produced it
+remains until BrickBudget moves.</li>
+<li><strong>The standard:</strong> each app has its own Firebase project, and Firestore is the store of record. Every device, the
+desktop included, reads and writes Firestore directly, and changes made offline are queued by Firestore itself.
+Every PC keeps a daily backup file. The desktop&#39;s background services (price scrapes, lookups, reminders) are
+optional helpers, never a precondition for editing.</li>
+</ul>
+<h2>2. How each app syncs today</h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>BrickBudget (budget-tracker)</th>
+<th>LEGO Tracker (lego-tracker)</th>
+<th>SmakMal (smakmal)</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Firebase / Google project</td>
+<td><code>project-4487989f-6cd2-44af-a40</code>. A Firebase web app exists, but Firebase Auth is used only when the desktop page runs in a plain browser. No Firestore.</td>
+<td><code>gen-lang-client-0093247413</code>, named database <code>ai-studio-1194a9a5-...</code>. Its own project.</td>
+<td><code>gen-lang-client-0703223976</code>, named database <code>ai-studio-3518b938-...</code>. <strong>Shared with acn-ultra-balaton</strong>, which has its own database in the same project.</td>
+</tr>
+<tr>
+<td>Store of record</td>
+<td>The desktop&#39;s localStorage (<code>%APPDATA%\BrickBudget\Local Storage\leveldb</code>, about 0.78 MB): <code>brickbudget_budgets_v2</code>, <code>_future_v2</code>, <code>_categories_v1</code>, <code>_group_versions_v1</code>, settings</td>
+<td>Firebase mode: Firestore, plus the desktop&#39;s local-first copy (<code>%APPDATA%\Brick Tracker\data\&lt;sub&gt;\state.json</code>), synced both ways. Local mode: the local copy only.</td>
+<td>Firestore only</td>
+</tr>
+<tr>
+<td>Where the phone&#39;s writes go</td>
+<td>One file per change (<code>change-&lt;time&gt;-&lt;id&gt;.json</code>) in the Drive folder &quot;Changes from the web page&quot; (<code>drive.file</code>)</td>
+<td>Firebase mode: Firestore (<code>updateDoc</code>, changed fields plus server time). Drive mode: an <code>ops-*.json</code> batch in the Drive app-data folder.</td>
+<td>Firestore (<code>updateDoc</code>, <code>onSnapshot</code> listeners)</td>
+</tr>
+<tr>
+<td>What the phone needs the desktop for</td>
+<td><strong>Every change</strong>: it shows as &quot;waiting&quot; until the desktop applies it and publishes <code>budget.json</code>. Also creating a month, editing loans, and reading a shop link.</td>
+<td>Firebase mode: only refreshes without Gemini and the 04:00 daily run (<code>desktopStatus</code> and <code>refreshRequests</code> handshake). Drive mode: every change. Local mode: no phone at all.</td>
+<td>Nothing. AI calls go to Vercel <code>/api</code>, and reminders come from Vercel&#39;s schedule; the desktop is a backup timer only.</td>
+</tr>
+<tr>
+<td>Offline edits</td>
+<td>Phone: pending changes in localStorage (<code>brickbudget_web_pending_v1</code>), replayed on every render</td>
+<td>Website: memory cache only (<code>src/lib/firebase.ts:25</code>, a deliberate choice, <code>src/data/firestoreSync.ts:45-48</code>), so an offline edit is lost on reload. Desktop: its local copy.</td>
+<td><code>persistentLocalCache</code> with multi-tab (<code>src/firebase.ts:12</code>)</td>
+</tr>
+<tr>
+<td>Conflicts</td>
+<td>Changes applied in the order they were made, with no version check, so the last write wins. Refused changes carry a reason (kept in memory only).</td>
+<td>Firestore: last write wins per field. Desktop copy: its own unsent field wins. A server snapshot that would remove more than max(3, 10%) of the sets is held.</td>
+<td>Field writes for items; the whole value is overwritten for <code>planData</code>, <code>itemsData</code> and preferences (last write wins on the whole plan or list)</td>
+</tr>
+<tr>
+<td>Local backup</td>
+<td><strong>None.</strong> One copy inside the same localStorage before BT.CATEGORY.MIGRATE, a partial Drive copy, and a one-way Sheets export.</td>
+<td>7 daily <code>backup/state-&lt;day&gt;.bak</code>, atomic writes, an empty copy never saved over a full one, registries and planned list every 6 h</td>
+<td><strong>None</strong>: Firestore&#39;s offline copy only, removed at sign-out</td>
+</tr>
+<tr>
+<td>desktop-kit</td>
+<td>not used</td>
+<td>not imported (still its own copy of the store and Drive mailbox)</td>
+<td><code>google-signin</code>, <code>shell</code>, <code>packaging</code></td>
+</tr>
+</tbody></table>
+<h2>3. The standard (recommended choices)</h2>
+<h3>3.1 Each app has its own Firebase project, its config read at run time</h3>
+<ul>
+<li>One Firebase project per app, with Google as the only sign-in. The desktop signs in with desktop-kit&#39;s
+<code>google-signin</code> and passes the ID token to Firebase (<code>signInWithCredential</code>), as SmakMal and LEGO Tracker already do.</li>
+<li>The Firebase config is read at run time (the desktop&#39;s <code>app-config.json</code>, the website&#39;s build variables on Vercel),
+never baked into the desktop&#39;s packaged web build. This is the packaging guard as it stands.</li>
+<li>The installed phone app signs in by redirect through the site&#39;s own <code>/__/auth</code> path, rewritten to the project&#39;s
+<code>firebaseapp.com</code> in <code>vercel.json</code>, as SmakMal does. A popup is unreliable in a Home Screen app.</li>
+</ul>
+<h3>3.2 Firestore is the store of record; every device reads and writes it directly</h3>
+<ul>
+<li>The phone, the website and the desktop all read and write Firestore through the SDK. No device applies another
+device&#39;s changes, and nothing waits for the desktop.</li>
+<li><strong>One document per thing a person edits</strong>: an expense, an income, a wishlist item, a set, a kitchen item. An edit is
+one field-level <code>updateDoc</code> with <code>updatedAt: serverTimestamp()</code>, and the rules require <code>updatedAt == request.time</code>,
+as LEGO Tracker&#39;s do. Editable lists are never stored as arrays, or as maps that a delete could leave half-filled.</li>
+<li><strong>A change that touches several documents</strong> (a fixed expense copied into later months, cooking that uses up several
+items) is one batched write from the device that makes it. Copies get ids derived from the change (BrickBudget&#39;s
+<code>fixedCopyId</code>), and amounts are changed with <code>increment()</code> or a transaction, never by reading a value and writing it
+back.</li>
+</ul>
+<h3>3.3 Offline edits</h3>
+<ul>
+<li><code>persistentLocalCache</code> with <code>persistentMultipleTabManager</code> on every device, the desktop included. Firestore keeps
+the changes made offline on disk and sends them when the device is online again.</li>
+<li>The page shows &quot;N changes not sent yet&quot;, read from Firestore&#39;s pending writes. This replaces &quot;N changes waiting for
+the desktop app&quot; and goes to zero as soon as the device is online, whether or not the desktop runs.</li>
+</ul>
+<h3>3.4 Conflicts</h3>
+<ul>
+<li>The last write wins per field, in the order the server receives them. Two devices editing different fields of one
+expense both keep their edit.</li>
+<li>An edit made offline to something deleted elsewhere fails with NOT_FOUND. The page names the change and what
+happened to it, and the reason survives a reload (it is kept on disk, not in memory).</li>
+<li>LEGO Tracker&#39;s mass-delete guard moves into the kit&#39;s backup writer: a copy that would drop more than max(3, 10%)
+of the items does not replace the day&#39;s backup until the user confirms.</li>
+</ul>
+<h3>3.5 Local backup on each machine</h3>
+<ul>
+<li>Every PC where the desktop app is signed in keeps <code>%APPDATA%\&lt;App&gt;\accounts\&lt;uid&gt;\state.json</code>. It is a copy of that
+account&#39;s Firestore data, written by desktop-kit&#39;s <code>AccountStore</code> after a quiet second. It also keeps
+<code>backup/state-&lt;day&gt;.bak</code>, one per day, the newest 7. The rules for writing it are the store&#39;s: atomic, a broken file
+set aside rather than overwritten, no empty copy over a full one.</li>
+<li>It is a backup, not a working copy. Restoring is an explicit menu action, &quot;Restore from a backup...&quot;. It shows the
+backup&#39;s counts, writes the current Firestore data to <code>backup/before-restore-&lt;stamp&gt;.json</code> first, then replaces the
+data.</li>
+<li>The phone and the website get &quot;Download a copy&quot; (JSON) in their settings. Firestore&#39;s offline copy is not a backup.</li>
+<li>A backup never holds a secret: push subscription keys and tokens are left out.</li>
+</ul>
+<h3>3.6 Background services talk through Firestore, and are optional</h3>
+<ul>
+<li>Price scrapes, product lookups and SmakMal&#39;s backup reminder timer run on whichever desktop has them switched on
+(DK.SERVICES-SWITCH: on the always-on mini PC, off elsewhere).</li>
+<li>They use LEGO Tracker&#39;s handshake, made general. The desktop writes a heartbeat document. The phone writes a job
+request. A desktop claims the request in a transaction and writes the result into Firestore.</li>
+<li>When no desktop runs, the phone can still edit everything. Only the job waits, and the page shows it as &quot;waiting for
+a PC with the service on&quot;.</li>
+</ul>
+<h3>3.7 What desktop-kit gets (DK.SYNC)</h3>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Runs in</th>
+<th>Holds</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>desktop-kit/sync</code></td>
+<td>browser (phone, website, desktop page)</td>
+<td><code>openFirestore(config)</code>: the persistent offline copy, multi-tab, the named database. <code>pendingWrites()</code>: the &quot;not sent yet&quot; count. A batch writer (at most 400 writes per batch). Field-update and <code>serverTimestamp</code> helpers. A <code>deleted elsewhere</code> outcome kept on disk. <code>downloadCopy()</code>.</td>
+</tr>
+<tr>
+<td><code>desktop-kit/sync/jobs</code></td>
+<td>browser</td>
+<td>The heartbeat and the job requests (claim, finish, cancel, in transactions), from LEGO Tracker&#39;s <code>useDesktopWorker</code>. The services switch is read here.</td>
+</tr>
+<tr>
+<td><code>desktop-kit/sync/desktop</code></td>
+<td>Electron main</td>
+<td>The backup writer on <code>AccountStore</code>, fed from the page over <code>appIpc</code>. Restore, with the copy written first. The mass-delete hold.</td>
+</tr>
+<tr>
+<td><code>desktop-kit/sync/migrate</code></td>
+<td>both</td>
+<td><code>migrateOnce</code>: the copy as it was, a batched upload, a read-back check of counts and sums, and a <code>meta/migration</code> marker so a second PC never uploads again. A failed check deletes what it wrote and leaves the old path in place.</td>
+</tr>
+<tr>
+<td>rules template</td>
+<td>docs</td>
+<td>Owner-only per-user rules, the <code>updatedAt == request.time</code> check, and the heartbeat and job rules, for each app to adapt</td>
+</tr>
+</tbody></table>
+<p><code>desktop-kit/drive</code> and <code>drive/desktop</code> (the Drive mailbox) stay until LEGO Tracker stops using them (decision D4),
+then they are removed.</p>
+<h2>4. Per app: what changes, the one-time move, the Firebase console</h2>
+<h3>4.1 BrickBudget (budget-tracker): the largest change</h3>
+<p><strong>What changes</strong></p>
+<ul>
+<li>Its data moves into Firestore, in the project from D3:<ul>
+<li><code>users/{uid}/months/{YYYY-MM}</code>: the month&#39;s own fields</li>
+<li><code>users/{uid}/entries/{id}</code>: one per income, fixed expense, variable expense, loan or pulled-in wishlist item, with
+its month and its <code>recurringId</code></li>
+<li><code>users/{uid}/wishlist/{id}</code></li>
+<li><code>users/{uid}/meta/{categories | groupVersions | settings}</code></li>
+</ul>
+</li>
+<li>BT.SYNC.ON-KIT sorts the other localStorage keys (feeds, movies, recipes): data the user made moves, caches the
+desktop can rebuild stay local.</li>
+<li><strong>The phone writes Firestore directly.</strong> These are removed: the Drive folder &quot;BrickBudget web&quot;, <code>budget.json</code>, the
+change files, <code>sendQueue</code>, <code>useWebSync</code>, <code>waitingRows</code>, the double apply, and the replay on every render.</li>
+<li><strong>New on the phone:</strong> Firebase Auth with a kept session. This also replaces the one-hour Google token for data
+access; coordinate with BT.SIGNIN-LASTS, which is under way.</li>
+<li><strong>Fixed-expense propagation</strong> becomes one batched write by the editing device, using <code>fixedCopyId</code>. <code>propagateLoans</code>
+gets derived ids too; today they are random (<code>recurringExpenses.ts:237</code>).</li>
+<li><strong>Reading a shop link</strong> for a wishlist item added on the phone becomes a job (3.6). Creating a month and editing
+loans stay desktop-only, as a choice in the page rather than a technical limit.</li>
+<li><strong>Unchanged:</strong> the Sheets export (one way, on close), which now reads from Firestore, and the gift registry page
+published by git.</li>
+</ul>
+<p><strong>The one-time move</strong> (on the desktop, the only machine that holds the data)</p>
+<ol>
+<li>Empty the queue: the phone&#39;s waiting count is 0 (one last desktop round), or what still waits is listed and kept.</li>
+<li>The copy as it was: every <code>brickbudget_*</code> key goes to <code>%APPDATA%\BrickBudget\backup\before-firestore-&lt;stamp&gt;.json</code>,
+together with the Drive folder&#39;s <code>budget.json</code> and any <code>change-*.json</code>. The copy is read back. If that fails, the
+move stops.</li>
+<li>Upload with <code>migrateOnce</code>: the existing ids are kept, and the <code>meta/migration</code> record holds the counts and a hash
+of the source.</li>
+<li>Check: the count and sum per month, and the number of wishlist items, read back from Firestore, must equal the
+copy. Otherwise what was written is deleted and the app stays on the old path.</li>
+<li>Switch: the desktop runs on Firestore. The phone build is deployed <strong>on the user&#39;s go</strong>, and so is the desktop
+rebuild. The Drive folder is kept for 30 days, then the desktop asks whether to remove it.</li>
+</ol>
+<p><strong>In the Firebase console</strong> (with D3&#39;s recommendation)</p>
+<ol>
+<li>Open <a href="https://console.firebase.google.com">https://console.firebase.google.com</a> and select project <code>project-4487989f-6cd2-44af-a40</code>.</li>
+<li>Build &gt; Firestore Database &gt; Create database: production mode, a European location (for example <code>europe-west3</code>,
+Frankfurt). The location cannot be changed later.</li>
+<li>Build &gt; Authentication &gt; Sign-in method &gt; Google &gt; Enable.</li>
+<li>Authentication &gt; Settings &gt; Authorized domains: add <code>brickbudget.gykovacszoltan.hu</code>.</li>
+<li>Firestore &gt; Rules: paste the <code>firestore.rules</code> that BT.SYNC.ON-KIT writes, then Publish.</li>
+<li>In Vercel (the BrickBudget project): add the web app&#39;s config as the <code>VITE_WEB_FIREBASE_*</code> variables that
+BT.SYNC.ON-KIT names.</li>
+</ol>
+<h3>4.2 LEGO Tracker (lego-tracker)</h3>
+<p><strong>What changes</strong> (with D1-A and D4-A)</p>
+<ul>
+<li>The website and phone keep their Firestore path, which is already the standard&#39;s. They switch to the persistent
+offline copy (today: memory only).</li>
+<li>The desktop stops being local-first. Its page reads and writes Firestore like the website, and its local copy
+becomes the kit&#39;s backup (same folder, same 7 daily backups).</li>
+<li>The Drive mailbox is removed, along with the Drive checkbox in setup.</li>
+<li>&quot;On this PC only&quot; stays as the choice for an install with no Firebase project. In that mode there is no phone, as
+today.</li>
+<li><code>desktopStatus</code> and <code>refreshRequests</code> move onto <code>desktop-kit/sync/jobs</code> under their current names, so the rules do
+not change.</li>
+<li>The setup defaults are made to agree. Today a first run preselects &quot;On this PC only&quot;, while a saved config without
+<code>storage</code> counts as <code>both</code>.</li>
+<li><strong>This is a behaviour change on the desktop.</strong> LT.SYNC.ON-KIT&#39;s &quot;behaviour unchanged&quot; holds only with D1-B.</li>
+</ul>
+<p><strong>The one-time move:</strong> there is no data to move, because Firestore is already the store.</p>
+<ol>
+<li>Send what is not sent yet: the desktop&#39;s unsent local edits are pushed first (<code>planPush</code> drained), and the
+switch waits until that is done.</li>
+<li>The copy as it was: <code>state.json</code>, <code>history/</code> and a Firestore export go to <code>backup/before-kit-&lt;stamp&gt;/</code>.</li>
+<li>The Drive app-data files are kept for 30 days, then removed.</li>
+</ol>
+<p><strong>In the Firebase console:</strong> nothing. The rules are unchanged.</p>
+<h3>4.3 SmakMal (smakmal)</h3>
+<p><strong>What changes:</strong> the desktop gains the kit&#39;s backup and restore (3.5), and the phone and website get &quot;Download a
+copy&quot;. Everything else stays: the Firestore path, the rules and the offline copy. SmakMal moves onto the kit&#39;s
+<code>openFirestore</code> and <code>pendingWrites</code>, which match what it does now.</p>
+<p><strong>The one-time move:</strong> none with D2-A. The first backup is written as soon as the desktop opens on the new version.</p>
+<p><strong>In the Firebase console:</strong> nothing with D2-A.</p>
+<h2>5. Decisions for the user</h2>
+<p><strong>D1. Where each device&#39;s working copy lives</strong></p><div class="opts">
+
+  <div class="opt rec">
+    <div class="oh"><span class="oid">A</span>Firestore first<span class="tag">recommended</span></div>
+    <div class="flow"><span class="b ">Phone</span><span class="a">&harr;</span><span class="b fs">Firestore<br><small>offline copy on each device</small></span><span class="a">&harr;</span><span class="b ">PC</span><span class="a">&rarr;</span><span class="b bk">backup file</span></div>
+    <div class="on">Every device writes Firestore directly; the PC also keeps a daily backup file. One sync path.</div>
+  </div>
+
+  <div class="opt">
+    <div class="oh"><span class="oid">B</span>The PC first</div>
+    <div class="flow"><span class="b ">Phone</span><span class="a">&harr;</span><span class="b fs">Firestore</span><span class="a">&harr;</span><span class="b pc">PC working copy<br><small>desktop-kit/store</small></span><span class="a">&rarr;</span><span class="b bk">backups</span></div>
+    <div class="on">LEGO Tracker's both mode as the standard: the PC's own copy syncs both ways with Firestore. Two engines.</div>
+  </div>
+
+  <div class="opt">
+    <div class="oh"><span class="oid">C</span>A change log</div>
+    <div class="flow"><span class="b ">Phone</span><span class="a">&rarr;</span><span class="b fs">change log<br><small>in Firestore</small></span><span class="a">&larr;</span><span class="b ">PC</span><span class="sub">each device folds the log into its view; a snapshot compacts it</span></div>
+    <div class="on">Ordered merges, history, undo; every data layer rewritten.</div>
+  </div>
+
+  <div class="opt">
+    <div class="oh"><span class="oid">D</span>A server applies changes</div>
+    <div class="flow"><span class="b ">Phone / PC</span><span class="a">&rarr;</span><span class="b fs">requests</span><span class="a">&rarr;</span><span class="b srv">Cloud Function</span><span class="a">&rarr;</span><span class="b fs">Firestore data</span></div>
+    <div class="on">BrickBudget's desktop applier moved to Google; needs the Blaze plan, and the phone still waits.</div>
+  </div>
+</div>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Option</th>
+<th>Gains</th>
+<th>Costs</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>A (recommended)</strong></td>
+<td><strong>Firestore first</strong>: Firestore with its offline copy is the working copy on every device; each PC writes a backup file</td>
+<td>One sync path, the same code on the phone and the PC; nothing waits for the desktop; the least code to keep correct</td>
+<td>LEGO Tracker&#39;s desktop loses its local-first engine; a wiped app profile downloads the data again</td>
+</tr>
+<tr>
+<td>B</td>
+<td><strong>The PC first</strong> (LEGO Tracker&#39;s <code>both</code> mode, made the standard): each desktop keeps the working copy in <code>desktop-kit/store</code> and syncs it both ways with Firestore; the phone writes Firestore directly</td>
+<td>LEGO Tracker unchanged; the PC works offline for any length of time from its own file</td>
+<td>Two sync engines (push queue, unsent fields, mass-delete hold) to bring into BrickBudget and SmakMal; the most code</td>
+</tr>
+<tr>
+<td>C</td>
+<td><strong>A change log</strong>: every device appends its changes to a log in Firestore and folds the log into its view; a periodic snapshot compacts it</td>
+<td>Merges in a fixed order, full history, undo</td>
+<td>Every app&#39;s data layer rewritten; reads grow with the log until it is compacted</td>
+</tr>
+<tr>
+<td>D</td>
+<td><strong>A server applies the changes</strong> (Cloud Functions): devices write requests, a function checks and applies them</td>
+<td>Keeps BrickBudget&#39;s validator and refusal reasons, on Google&#39;s servers instead of the desktop</td>
+<td>The Blaze pay-as-you-go plan (a card) on each project, the Firebase CLI for every deploy, and the phone still waits, now for the function</td>
+</tr>
+</tbody></table>
+<p><strong>D2. SmakMal&#39;s own Firebase project.</strong> SmakMal shares <code>gen-lang-client-0703223976</code> with acn-ultra-balaton. Each app
+has its own database and rules there; what they share is the sign-in user list, the authorized domains and the
+quotas.</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Gains</th>
+<th>Costs</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>A (recommended)</strong> Keep the project as SmakMal&#39;s; acn-ultra-balaton moves out later</td>
+<td>No move for SmakMal: household members, invites, push subscriptions and its OAuth client stay</td>
+<td>The project is shared until acn-ultra-balaton moves (a separate item)</td>
+</tr>
+<tr>
+<td>B Move SmakMal to a new project now</td>
+<td>A clean project of its own at once</td>
+<td>A new project gives every Google user a new uid, so <code>users/</code>, <code>members/</code> and <code>ownerId</code> must be re-keyed by email. Every household member signs in again, push subscriptions are made again, and the Vercel settings, the <code>vercel.json</code> rewrites and the desktop OAuth client all change.</td>
+</tr>
+<tr>
+<td>C Keep sharing</td>
+<td>No work</td>
+<td>The standard&#39;s &quot;its own project&quot; does not hold for SmakMal</td>
+</tr>
+</tbody></table>
+<p><strong>D3. BrickBudget&#39;s Firebase project</strong></p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Gains</th>
+<th>Costs</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>A (recommended)</strong> Add Firestore to its existing project <code>project-4487989f-...</code></td>
+<td>It already has the Firebase web app, the desktop OAuth client and the phone&#39;s client id, so the desktop&#39;s sign-in works with Firebase without safelisting</td>
+<td>The project keeps its generated name (the display name can be changed)</td>
+</tr>
+<tr>
+<td>B A new Firebase project named for BrickBudget</td>
+<td>A readable project id</td>
+<td>A new web app, desktop OAuth client and consent screen; the phone&#39;s client id changes</td>
+</tr>
+</tbody></table>
+<p><strong>D4. LEGO Tracker&#39;s Drive mailbox and &quot;On this PC only&quot; mode</strong></p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Gains</th>
+<th>Costs</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>A (recommended)</strong> Remove the Drive mailbox; keep &quot;On this PC only&quot; for an install with no Firebase</td>
+<td>The mode that depends on the desktop is gone; someone without Firebase can still use the app</td>
+<td>LEGO Tracker keeps two data paths (Firebase, and local with no phone)</td>
+</tr>
+<tr>
+<td>B Remove both: Firebase is required</td>
+<td>One data path in the app</td>
+<td>An install with no Firebase project can no longer start</td>
+</tr>
+<tr>
+<td>C Keep all three</td>
+<td>No change</td>
+<td>The Drive path still makes the phone wait for the desktop</td>
+</tr>
+</tbody></table>
+<h2>6. BT.RECURRING-WAIT shares today&#39;s cause</h2>
+<p>The bug: an edited fixed recurring expense stays &quot;waiting&quot; on the phone. It was fixed in 0266472; the test is
+<code>test/recurringWait.test.ts</code>. Its causes come from the design in which <strong>the phone only proposes changes and the
+desktop alone applies them</strong>:</p>
+<ul>
+<li>One change is replayed on different data three times: in the phone&#39;s preview on every render, and in the desktop&#39;s
+two applies (<code>useWebSync.ts:153</code> and <code>:156</code>). Any id not derived from the change differs between them. Random copy
+ids made a later edit be refused as &quot;deleted on the desktop&quot;.</li>
+<li>&quot;Waiting&quot; can only end when the desktop publishes a copy that names the change. That needs the desktop running,
+signed in and sharing. A change it never answers waits forever, and today &quot;Forget it&quot; is the way out.</li>
+</ul>
+<p>Still open after the fix:</p>
+<ul>
+<li>the double apply</li>
+<li><code>propagateLoans</code>&#39;s random ids (dormant: the phone cannot edit loans)</li>
+<li>no test of the user&#39;s exact case (a recurring expense created on the desktop and edited on the phone, through
+<code>useWebSync</code>)</li>
+<li>refusal reasons kept in memory only</li>
+</ul>
+<p>Under the standard all of these go away: the edit is one Firestore write, confirmed by Firestore, and nothing waits
+for the desktop. BT.SYNC.ON-KIT checks the user&#39;s exact case on the phone.</p>
+<h2>7. Found on the way (not part of this plan; candidates for their own items)</h2>
+<ul>
+<li><strong>SmakMal reminders:</strong> <code>pushStore.ts:32</code> replaces the whole subscription document, which drops the sender&#39;s <code>sent</code>
+field. Changing a reminder switch can send a reminder a second time on the same day.</li>
+<li><strong>SmakMal cooking:</strong> amounts are read and then written back, with no transaction or <code>increment()</code>
+(<code>cookStore.ts:50-54</code>). Two devices cooking at once can lose one deduction.</li>
+<li><strong>SmakMal plans and lists:</strong> <code>planData</code> and <code>itemsData</code> are JSON strings overwritten whole, so the last write wins on
+the entire plan or list.</li>
+<li><strong>SmakMal docs:</strong> <code>firebase-blueprint.json</code> is stale (missing containers, pushSubscriptions, ranOut,
+global_library). The research note RQ.26d317 still says the website uses a memory cache.</li>
+<li><strong>LEGO Tracker:</strong> the README describes Firestore only, and the setup defaults disagree (4.2).</li>
+<li><strong>BrickBudget:</strong> it has no file backup today. Its only full copy is the desktop&#39;s localStorage, so the move&#39;s first
+step (the copy as it was) is also its first real backup.</li>
+</ul>
+<h2>8. Effect on the queued items</h2>
+<ul>
+<li><strong>DK.SYNC</strong> takes &quot;LEGO Tracker&#39;s working method as the reference&quot;. With D1-A, that means:<ul>
+<li>LEGO Tracker&#39;s website path: direct Firestore, field updates, server time, its rules</li>
+<li>its desktop job handshake</li>
+<li>its store&#39;s backup rules
+It does not mean its Drive mailbox or its local-first engine. With D1-B, the reference is LEGO Tracker&#39;s <code>both</code>
+mode as a whole.</li>
+</ul>
+</li>
+<li><strong>LT.SYNC.ON-KIT</strong>: &quot;behaviour unchanged&quot; holds with D1-B only. With D1-A, its prompt should say that the desktop
+becomes a Firestore client with a backup.</li>
+<li><strong>BT.SYNC.ON-KIT</strong> needs the console steps in 4.1 (it is marked needs: environment). It touches the same phone
+sign-in as BT.SIGNIN-LASTS.</li>
+<li><strong>SM.SYNC.ON-KIT</strong>: the rules are unchanged under every option; the backup only reads.</li>
+</ul>
+</main></body></html>
