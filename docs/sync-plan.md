@@ -1,8 +1,12 @@
 # The sync standard for the desktop apps
 
-**Status: a proposal, waiting for the user's picks** (DK.SYNC.AUDIT, 2026-11-15). The four decisions are in
-section 5, each with a recommendation; section 3 is written for the recommended choices. `sync-plan.html` beside
-this file is the same plan as a page.
+**Status: approved, 2026-11-15** (DK.SYNC.AUDIT). The user's picks:
+- **D1-A**: Firestore first.
+- **D2-C**: SmakMal keeps sharing its project.
+- **D3-A**: BrickBudget uses its existing project.
+- **D4-A**: LEGO Tracker drops the Drive mailbox and keeps "On this PC only".
+
+Sections 3 and 4 are written for these picks. `sync-plan.html` beside this file is the same plan as a page.
 
 The user's words: "desktop kit: every project has its own firebase so sync doesn't rely on the desktop app running
 (like lego-tracker), budget-tracker and smakmal follow same method (sync to firestore, local backup)".
@@ -21,7 +25,8 @@ The user's words: "desktop kit: every project has its own firebase so sync doesn
   next round: every 2 minutes, and only while the desktop runs, is signed in and shares.
 - **BT.RECURRING-WAIT has the same cause** (section 6). It was fixed in 0266472, but the design that produced it
   remains until BrickBudget moves.
-- **The standard:** each app has its own Firebase project, and Firestore is the store of record. Every device, the
+- **The standard:** each app has its own Firebase project, except that SmakMal keeps sharing its project with
+  acn-ultra-balaton (the user's pick, D2). Firestore is the store of record. Every device, the
   desktop included, reads and writes Firestore directly, and changes made offline are queued by Firestore itself.
   Every PC keeps a daily backup file. The desktop's background services (price scrapes, lookups, reminders) are
   optional helpers, never a precondition for editing.
@@ -39,10 +44,12 @@ The user's words: "desktop kit: every project has its own firebase so sync doesn
 | Local backup | **None.** One copy inside the same localStorage before BT.CATEGORY.MIGRATE, a partial Drive copy, and a one-way Sheets export. | 7 daily `backup/state-<day>.bak`, atomic writes, an empty copy never saved over a full one, registries and planned list every 6 h | **None**: Firestore's offline copy only, removed at sign-out |
 | desktop-kit | not used | not imported (still its own copy of the store and Drive mailbox) | `google-signin`, `shell`, `packaging` |
 
-## 3. The standard (recommended choices)
+## 3. The standard (as picked)
 
 ### 3.1 Each app has its own Firebase project, its config read at run time
-- One Firebase project per app, with Google as the only sign-in. The desktop signs in with desktop-kit's
+- One Firebase project per app, with Google as the only sign-in. The exception is SmakMal: it keeps sharing
+  `gen-lang-client-0703223976` with acn-ultra-balaton (D2-C). Each has its own named database and rules there, so the
+  kit treats a database id, not a project, as an app's store. The desktop signs in with desktop-kit's
   `google-signin` and passes the ID token to Firebase (`signInWithCredential`), as SmakMal and LEGO Tracker already do.
 - The Firebase config is read at run time (the desktop's `app-config.json`, the website's build variables on Vercel),
   never baked into the desktop's packaged web build. This is the packaging guard as it stands.
@@ -103,8 +110,8 @@ The user's words: "desktop kit: every project has its own firebase so sync doesn
 | `desktop-kit/sync/migrate` | both | `migrateOnce`: the copy as it was, a batched upload, a read-back check of counts and sums, and a `meta/migration` marker so a second PC never uploads again. A failed check deletes what it wrote and leaves the old path in place. |
 | rules template | docs | Owner-only per-user rules, the `updatedAt == request.time` check, and the heartbeat and job rules, for each app to adapt |
 
-`desktop-kit/drive` and `drive/desktop` (the Drive mailbox) stay until LEGO Tracker stops using them (decision D4),
-then they are removed.
+`desktop-kit/drive` and `drive/desktop` (the Drive mailbox) are removed once LT.SYNC.ON-KIT has taken LEGO Tracker
+off them (D4-A). No other app uses them.
 
 ## 4. Per app: what changes, the one-time move, the Firebase console
 
@@ -179,11 +186,16 @@ then they are removed.
 copy". Everything else stays: the Firestore path, the rules and the offline copy. SmakMal moves onto the kit's
 `openFirestore` and `pendingWrites`, which match what it does now.
 
-**The one-time move:** none with D2-A. The first backup is written as soon as the desktop opens on the new version.
+**Its project:** it stays in `gen-lang-client-0703223976`, shared with acn-ultra-balaton (D2-C). Its database, rules,
+OAuth client and Vercel settings do not change.
 
-**In the Firebase console:** nothing with D2-A.
+**The one-time move:** none. The first backup is written as soon as the desktop opens on the new version.
+
+**In the Firebase console:** nothing.
 
 ## 5. Decisions for the user
+
+Each decision's recommended option is marked. The user's pick follows each table.
 
 **D1. Where each device's working copy lives**
 
@@ -193,6 +205,8 @@ copy". Everything else stays: the Firestore path, the rules and the offline copy
 | B | **The PC first** (LEGO Tracker's `both` mode, made the standard): each desktop keeps the working copy in `desktop-kit/store` and syncs it both ways with Firestore; the phone writes Firestore directly | LEGO Tracker unchanged; the PC works offline for any length of time from its own file | Two sync engines (push queue, unsent fields, mass-delete hold) to bring into BrickBudget and SmakMal; the most code |
 | C | **A change log**: every device appends its changes to a log in Firestore and folds the log into its view; a periodic snapshot compacts it | Merges in a fixed order, full history, undo | Every app's data layer rewritten; reads grow with the log until it is compacted |
 | D | **A server applies the changes** (Cloud Functions): devices write requests, a function checks and applies them | Keeps BrickBudget's validator and refusal reasons, on Google's servers instead of the desktop | The Blaze pay-as-you-go plan (a card) on each project, the Firebase CLI for every deploy, and the phone still waits, now for the function |
+
+**Picked: A, Firestore first.**
 
 **D2. SmakMal's own Firebase project.** SmakMal shares `gen-lang-client-0703223976` with acn-ultra-balaton. Each app
 has its own database and rules there; what they share is the sign-in user list, the authorized domains and the
@@ -204,12 +218,17 @@ quotas.
 | B Move SmakMal to a new project now | A clean project of its own at once | A new project gives every Google user a new uid, so `users/`, `members/` and `ownerId` must be re-keyed by email. Every household member signs in again, push subscriptions are made again, and the Vercel settings, the `vercel.json` rewrites and the desktop OAuth client all change. |
 | C Keep sharing | No work | The standard's "its own project" does not hold for SmakMal |
 
+**Picked: C, keep sharing.** SmakMal stays in `gen-lang-client-0703223976` with acn-ultra-balaton. No move is
+planned, and no item is queued for one.
+
 **D3. BrickBudget's Firebase project**
 
 | Option | Gains | Costs |
 | --- | --- | --- |
 | **A (recommended)** Add Firestore to its existing project `project-4487989f-...` | It already has the Firebase web app, the desktop OAuth client and the phone's client id, so the desktop's sign-in works with Firebase without safelisting | The project keeps its generated name (the display name can be changed) |
 | B A new Firebase project named for BrickBudget | A readable project id | A new web app, desktop OAuth client and consent screen; the phone's client id changes |
+
+**Picked: A, its existing project.**
 
 **D4. LEGO Tracker's Drive mailbox and "On this PC only" mode**
 
@@ -218,6 +237,8 @@ quotas.
 | **A (recommended)** Remove the Drive mailbox; keep "On this PC only" for an install with no Firebase | The mode that depends on the desktop is gone; someone without Firebase can still use the app | LEGO Tracker keeps two data paths (Firebase, and local with no phone) |
 | B Remove both: Firebase is required | One data path in the app | An install with no Firebase project can no longer start |
 | C Keep all three | No change | The Drive path still makes the phone wait for the desktop |
+
+**Picked: A, remove the Drive mailbox and keep "On this PC only".**
 
 ## 6. BT.RECURRING-WAIT shares today's cause
 
@@ -256,14 +277,17 @@ for the desktop. BT.SYNC.ON-KIT checks the user's exact case on the phone.
 
 ## 8. Effect on the queued items
 
-- **DK.SYNC** takes "LEGO Tracker's working method as the reference". With D1-A, that means:
+- **DK.SYNC** takes "LEGO Tracker's working method as the reference". Under D1-A, that means:
   - LEGO Tracker's website path: direct Firestore, field updates, server time, its rules
   - its desktop job handshake
   - its store's backup rules
-  It does not mean its Drive mailbox or its local-first engine. With D1-B, the reference is LEGO Tracker's `both`
-  mode as a whole.
-- **LT.SYNC.ON-KIT**: "behaviour unchanged" holds with D1-B only. With D1-A, its prompt should say that the desktop
-  becomes a Firestore client with a backup.
-- **BT.SYNC.ON-KIT** needs the console steps in 4.1 (it is marked needs: environment). It touches the same phone
-  sign-in as BT.SIGNIN-LASTS.
-- **SM.SYNC.ON-KIT**: the rules are unchanged under every option; the backup only reads.
+
+  It does not mean its Drive mailbox or its local-first engine. The parts are listed in 3.7.
+- **LT.SYNC.ON-KIT**: its prompt says "behaviour unchanged", but that no longer holds. Under D1-A and D4-A:
+  - the desktop becomes a Firestore client with a backup, after its unsent edits are pushed
+  - the Drive mailbox and its setup checkbox go
+  - the website keeps a persistent offline copy
+  - the setup defaults are made to agree
+- **BT.SYNC.ON-KIT** needs the console steps in 4.1, in project `project-4487989f-6cd2-44af-a40` (it is marked needs:
+  environment). It touches the same phone sign-in as BT.SIGNIN-LASTS.
+- **SM.SYNC.ON-KIT** stays in the shared project (D2-C). The rules are unchanged; the backup only reads.

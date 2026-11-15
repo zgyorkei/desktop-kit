@@ -21,9 +21,14 @@ blockquote{margin:0;padding:8px 14px;border-left:4px solid var(--acc);background
 .a{color:var(--mute);font-weight:700}.sub{flex-basis:100%;color:var(--mute);font-size:12.5px}
 .on{margin-top:8px;color:var(--mute);font-size:13px}
 </style></head><body><main><h1>The sync standard for the desktop apps</h1>
-<p><strong>Status: a proposal, waiting for the user&#39;s picks</strong> (DK.SYNC.AUDIT, 2026-11-15). The four decisions are in
-section 5, each with a recommendation; section 3 is written for the recommended choices. <code>sync-plan.html</code> beside
-this file is the same plan as a page.</p>
+<p><strong>Status: approved, 2026-11-15</strong> (DK.SYNC.AUDIT). The user&#39;s picks:</p>
+<ul>
+<li><strong>D1-A</strong>: Firestore first.</li>
+<li><strong>D2-C</strong>: SmakMal keeps sharing its project.</li>
+<li><strong>D3-A</strong>: BrickBudget uses its existing project.</li>
+<li><strong>D4-A</strong>: LEGO Tracker drops the Drive mailbox and keeps &quot;On this PC only&quot;.</li>
+</ul>
+<p>Sections 3 and 4 are written for these picks. <code>sync-plan.html</code> beside this file is the same plan as a page.</p>
 <p>The user&#39;s words: &quot;desktop kit: every project has its own firebase so sync doesn&#39;t rely on the desktop app running
 (like lego-tracker), budget-tracker and smakmal follow same method (sync to firestore, local backup)&quot;.</p>
 <h2>1. In short</h2>
@@ -40,7 +45,8 @@ reads a copy that the desktop publishes to Google Drive. Each phone edit is a re
 next round: every 2 minutes, and only while the desktop runs, is signed in and shares.</li>
 <li><strong>BT.RECURRING-WAIT has the same cause</strong> (section 6). It was fixed in 0266472, but the design that produced it
 remains until BrickBudget moves.</li>
-<li><strong>The standard:</strong> each app has its own Firebase project, and Firestore is the store of record. Every device, the
+<li><strong>The standard:</strong> each app has its own Firebase project, except that SmakMal keeps sharing its project with
+acn-ultra-balaton (the user&#39;s pick, D2). Firestore is the store of record. Every device, the
 desktop included, reads and writes Firestore directly, and changes made offline are queued by Firestore itself.
 Every PC keeps a daily backup file. The desktop&#39;s background services (price scrapes, lookups, reminders) are
 optional helpers, never a precondition for editing.</li>
@@ -104,10 +110,12 @@ optional helpers, never a precondition for editing.</li>
 <td><code>google-signin</code>, <code>shell</code>, <code>packaging</code></td>
 </tr>
 </tbody></table>
-<h2>3. The standard (recommended choices)</h2>
+<h2>3. The standard (as picked)</h2>
 <h3>3.1 Each app has its own Firebase project, its config read at run time</h3>
 <ul>
-<li>One Firebase project per app, with Google as the only sign-in. The desktop signs in with desktop-kit&#39;s
+<li>One Firebase project per app, with Google as the only sign-in. The exception is SmakMal: it keeps sharing
+<code>gen-lang-client-0703223976</code> with acn-ultra-balaton (D2-C). Each has its own named database and rules there, so the
+kit treats a database id, not a project, as an app&#39;s store. The desktop signs in with desktop-kit&#39;s
 <code>google-signin</code> and passes the ID token to Firebase (<code>signInWithCredential</code>), as SmakMal and LEGO Tracker already do.</li>
 <li>The Firebase config is read at run time (the desktop&#39;s <code>app-config.json</code>, the website&#39;s build variables on Vercel),
 never baked into the desktop&#39;s packaged web build. This is the packaging guard as it stands.</li>
@@ -198,8 +206,8 @@ a PC with the service on&quot;.</li>
 <td>Owner-only per-user rules, the <code>updatedAt == request.time</code> check, and the heartbeat and job rules, for each app to adapt</td>
 </tr>
 </tbody></table>
-<p><code>desktop-kit/drive</code> and <code>drive/desktop</code> (the Drive mailbox) stay until LEGO Tracker stops using them (decision D4),
-then they are removed.</p>
+<p><code>desktop-kit/drive</code> and <code>drive/desktop</code> (the Drive mailbox) are removed once LT.SYNC.ON-KIT has taken LEGO Tracker
+off them (D4-A). No other app uses them.</p>
 <h2>4. Per app: what changes, the one-time move, the Firebase console</h2>
 <h3>4.1 BrickBudget (budget-tracker): the largest change</h3>
 <p><strong>What changes</strong></p>
@@ -277,13 +285,16 @@ switch waits until that is done.</li>
 <p><strong>What changes:</strong> the desktop gains the kit&#39;s backup and restore (3.5), and the phone and website get &quot;Download a
 copy&quot;. Everything else stays: the Firestore path, the rules and the offline copy. SmakMal moves onto the kit&#39;s
 <code>openFirestore</code> and <code>pendingWrites</code>, which match what it does now.</p>
-<p><strong>The one-time move:</strong> none with D2-A. The first backup is written as soon as the desktop opens on the new version.</p>
-<p><strong>In the Firebase console:</strong> nothing with D2-A.</p>
+<p><strong>Its project:</strong> it stays in <code>gen-lang-client-0703223976</code>, shared with acn-ultra-balaton (D2-C). Its database, rules,
+OAuth client and Vercel settings do not change.</p>
+<p><strong>The one-time move:</strong> none. The first backup is written as soon as the desktop opens on the new version.</p>
+<p><strong>In the Firebase console:</strong> nothing.</p>
 <h2>5. Decisions for the user</h2>
+<p>Each decision&#39;s recommended option is marked. The user&#39;s pick follows each table.</p>
 <p><strong>D1. Where each device&#39;s working copy lives</strong></p><div class="opts">
 
   <div class="opt rec">
-    <div class="oh"><span class="oid">A</span>Firestore first<span class="tag">recommended</span></div>
+    <div class="oh"><span class="oid">A</span>Firestore first<span class="tag">picked</span></div>
     <div class="flow"><span class="b ">Phone</span><span class="a">&harr;</span><span class="b fs">Firestore<br><small>offline copy on each device</small></span><span class="a">&harr;</span><span class="b ">PC</span><span class="a">&rarr;</span><span class="b bk">backup file</span></div>
     <div class="on">Every device writes Firestore directly; the PC also keeps a daily backup file. One sync path.</div>
   </div>
@@ -340,6 +351,7 @@ copy&quot;. Everything else stays: the Firestore path, the rules and the offline
 <td>The Blaze pay-as-you-go plan (a card) on each project, the Firebase CLI for every deploy, and the phone still waits, now for the function</td>
 </tr>
 </tbody></table>
+<p><strong>Picked: A, Firestore first.</strong></p>
 <p><strong>D2. SmakMal&#39;s own Firebase project.</strong> SmakMal shares <code>gen-lang-client-0703223976</code> with acn-ultra-balaton. Each app
 has its own database and rules there; what they share is the sign-in user list, the authorized domains and the
 quotas.</p>
@@ -367,6 +379,8 @@ quotas.</p>
 <td>The standard&#39;s &quot;its own project&quot; does not hold for SmakMal</td>
 </tr>
 </tbody></table>
+<p><strong>Picked: C, keep sharing.</strong> SmakMal stays in <code>gen-lang-client-0703223976</code> with acn-ultra-balaton. No move is
+planned, and no item is queued for one.</p>
 <p><strong>D3. BrickBudget&#39;s Firebase project</strong></p>
 <table>
 <thead>
@@ -387,6 +401,7 @@ quotas.</p>
 <td>A new web app, desktop OAuth client and consent screen; the phone&#39;s client id changes</td>
 </tr>
 </tbody></table>
+<p><strong>Picked: A, its existing project.</strong></p>
 <p><strong>D4. LEGO Tracker&#39;s Drive mailbox and &quot;On this PC only&quot; mode</strong></p>
 <table>
 <thead>
@@ -412,6 +427,7 @@ quotas.</p>
 <td>The Drive path still makes the phone wait for the desktop</td>
 </tr>
 </tbody></table>
+<p><strong>Picked: A, remove the Drive mailbox and keep &quot;On this PC only&quot;.</strong></p>
 <h2>6. BT.RECURRING-WAIT shares today&#39;s cause</h2>
 <p>The bug: an edited fixed recurring expense stays &quot;waiting&quot; on the phone. It was fixed in 0266472; the test is
 <code>test/recurringWait.test.ts</code>. Its causes come from the design in which <strong>the phone only proposes changes and the
@@ -449,18 +465,26 @@ step (the copy as it was) is also its first real backup.</li>
 </ul>
 <h2>8. Effect on the queued items</h2>
 <ul>
-<li><strong>DK.SYNC</strong> takes &quot;LEGO Tracker&#39;s working method as the reference&quot;. With D1-A, that means:<ul>
+<li><p><strong>DK.SYNC</strong> takes &quot;LEGO Tracker&#39;s working method as the reference&quot;. Under D1-A, that means:</p>
+<ul>
 <li>LEGO Tracker&#39;s website path: direct Firestore, field updates, server time, its rules</li>
 <li>its desktop job handshake</li>
-<li>its store&#39;s backup rules
-It does not mean its Drive mailbox or its local-first engine. With D1-B, the reference is LEGO Tracker&#39;s <code>both</code>
-mode as a whole.</li>
+<li>its store&#39;s backup rules</li>
+</ul>
+<p>It does not mean its Drive mailbox or its local-first engine. The parts are listed in 3.7.</p>
+</li>
+<li><p><strong>LT.SYNC.ON-KIT</strong>: its prompt says &quot;behaviour unchanged&quot;, but that no longer holds. Under D1-A and D4-A:</p>
+<ul>
+<li>the desktop becomes a Firestore client with a backup, after its unsent edits are pushed</li>
+<li>the Drive mailbox and its setup checkbox go</li>
+<li>the website keeps a persistent offline copy</li>
+<li>the setup defaults are made to agree</li>
 </ul>
 </li>
-<li><strong>LT.SYNC.ON-KIT</strong>: &quot;behaviour unchanged&quot; holds with D1-B only. With D1-A, its prompt should say that the desktop
-becomes a Firestore client with a backup.</li>
-<li><strong>BT.SYNC.ON-KIT</strong> needs the console steps in 4.1 (it is marked needs: environment). It touches the same phone
-sign-in as BT.SIGNIN-LASTS.</li>
-<li><strong>SM.SYNC.ON-KIT</strong>: the rules are unchanged under every option; the backup only reads.</li>
+<li><p><strong>BT.SYNC.ON-KIT</strong> needs the console steps in 4.1, in project <code>project-4487989f-6cd2-44af-a40</code> (it is marked needs:
+environment). It touches the same phone sign-in as BT.SIGNIN-LASTS.</p>
+</li>
+<li><p><strong>SM.SYNC.ON-KIT</strong> stays in the shared project (D2-C). The rules are unchanged; the backup only reads.</p>
+</li>
 </ul>
 </main></body></html>
