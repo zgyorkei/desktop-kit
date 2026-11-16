@@ -1,0 +1,234 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Proper applications: SmakMal, Brick Tracker, BrickBudget and every later app (APPS.PLAN)</title><style>
+:root{--ink:#1d2433;--mute:#5b6478;--line:#d9dee8;--bg:#f6f7fb;--card:#fff;--acc:#2f6fdf;--ok:#1f8a5b;--warn:#b5651d;--no:#b42318;--fs:#fff4d6;--pc:#e6f0ff;--bk:#e9f7ef;--srv:#f3e8ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "Segoe UI",system-ui,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:32px 28px 64px}
+h1{font-size:28px;margin:0 0 8px}h2{font-size:21px;margin:36px 0 10px;padding-top:14px;border-top:1px solid var(--line)}h3{font-size:17px;margin:22px 0 6px}
+p,li{max-width:980px}code{background:#eef1f7;border-radius:4px;padding:1px 5px;font-size:13px}
+table{border-collapse:collapse;width:100%;margin:10px 0 18px;background:var(--card);font-size:13.5px}
+th,td{border:1px solid var(--line);padding:7px 9px;vertical-align:top;text-align:left}th{background:#eef1f7}
+tr td:first-child{font-weight:600}
+blockquote{margin:0;padding:8px 14px;border-left:4px solid var(--acc);background:#eef4ff}
+.y{color:var(--ok);font-weight:600}.n{color:var(--no);font-weight:600}.p{color:var(--warn);font-weight:600}
+.opts{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin:12px 0 16px}
+.opt{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.opt.rec{border:2px solid var(--ok)}
+.oh{font-weight:700;margin-bottom:8px;display:flex;align-items:center;gap:8px}
+.oid{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--ink);color:#fff;font-size:13px}
+.tag{margin-left:auto;background:var(--ok);color:#fff;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:600}
+.tag.no{background:var(--no)}
+.opt p,.opt ul{margin:6px 0;font-size:14px}.opt ul{padding-left:20px}
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
+.b{border:1px solid #b9c2d3;border-radius:7px;padding:6px 9px;background:#f9fafc;font-size:13px;text-align:center}
+.b small{color:var(--mute);display:block}.b.pc{background:var(--pc)}.b.bk{background:var(--bk)}.b.srv{background:var(--srv)}.b.fs{background:var(--fs)}
+.b.old{border-style:dashed;background:#fff}
+.a{color:var(--mute);font-weight:700}.lane{color:var(--mute);font-size:12.5px;width:120px}
+.note{color:var(--mute);font-size:13px}
+</style></head>
+<body><main>
+<h1>Proper applications for SmakMal, Brick Tracker and BrickBudget, and every later app</h1>
+<p><strong>Status: for your pick, 2026-11-16</strong> (APPS.PLAN). Written from the Lone Gunmen&#39;s research RQ.715d16
+(<code>docs/research/RQ.715d16-desktop-stack.md</code> in desktop-kit, with its local and online halves and 102 dated sources).
+Your scope picks: Windows now, macOS prepared; private installs, unsigned, no store accounts; one codebase with the website on Vercel.</p>
+<blockquote>Your words: &quot;I also need a research and work prepared to turn SmakMal, budget-tracker and lego-tracker into proper
+applications (and any future application made as a proper application, it can later replace the desktop-kit)&quot;.</blockquote>
+
+<h2>1. In short</h2>
+<ul>
+<li><strong>Recommendation: stay on Electron, and let desktop-kit become its own successor.</strong> It gains auto-update, background
+services and one scraper module, and a template for new apps. No app is rewritten.</li>
+<li><strong>What the apps lack is not the window.</strong> None of the three updates itself; BrickBudget has no installer at all (it runs
+from its repository&#39;s <code>release</code> folder); two of the three still carry their own copies of the kit&#39;s parts.</li>
+<li><strong>Why not Tauri 2 for these three:</strong> their desktop side runs Node: Playwright scraping, SmakMal&#39;s Express API and its
+Claude Code child process, Gemini calls, git publishing. Tauri has no Node, so each of those becomes a separate sidecar
+executable or a Rust rewrite. On Windows it saves no memory (an empty app: about 312 MB against Electron&#39;s 279 MB), and
+every Rust build runs fresh executables on this machine, each one an audit reported to IT.</li>
+<li><strong>Where Tauri does win:</strong> size (a 3 MB shell against 373 MB), a free, mandatory update signature, and a better route to
+macOS. So the plan keeps a place for it: a Tauri 2 trial, built on GitHub&#39;s machines, for a new app that has no Node behind
+its window (option C in section 9).</li>
+<li><strong>Prepared, not started:</strong> nine items, each waiting for your pick (section 7), plus the Tauri trial for option C. The
+desktop-kit items already planned keep running as they are; none is undone.</li>
+</ul>
+
+<h2>2. What &quot;proper application&quot; means here</h2>
+<table>
+<tr><th>A proper application</th><th>SmakMal today</th><th>Brick Tracker today</th><th>BrickBudget today</th><th>Target, and which item does it</th></tr>
+<tr><td>Installs from one installer, per user, no administrator</td><td class="y">yes: the kit&#39;s NSIS, 107 MB</td><td class="y">yes: its own NSIS, 237 MB</td><td class="n">no: runs from <code>release/BrickBudget-win32-x64</code> (zip 160 MB)</td><td>the kit&#39;s installer for all three (BT.DESKTOP-KIT gives BrickBudget its first)</td></tr>
+<tr><td>Updates itself: asks, installs when you quit</td><td class="n">no</td><td class="n">no</td><td class="n">no</td><td><code>desktop-kit/update</code> (APPS.UPDATE), then each app</td></tr>
+<tr><td>Signs in once and stays signed in</td><td class="y">yes (the kit)</td><td class="p">yes (its own copy)</td><td class="p">yes (its own copy)</td><td><code>desktop-kit/google-signin</code> in all three</td></tr>
+<tr><td>Tray and start with Windows, where the app wants it</td><td>no, by design (a plain window)</td><td class="y">yes</td><td class="y">yes</td><td>the kit&#39;s shell, opt-in per app</td></tr>
+<tr><td>Data: Firestore direct, offline edits queued, a daily backup on each PC (the sync standard of 2026-11-15)</td><td class="p">Firestore; no backup yet</td><td class="p">Firestore plus its own local copy; the Drive mailbox goes</td><td class="n">the desktop&#39;s own browser storage</td><td><code>desktop-kit/sync</code> (the three SYNC.ON-KIT items)</td></tr>
+<tr><td>Background services, on or off per PC</td><td>a reminder timer while it runs</td><td>04:00 refresh, always</td><td>daily price checks, always</td><td>DK.SERVICES-SWITCH, then <code>desktop-kit/services</code> (APPS.SERVICES)</td></tr>
+<tr><td>One codebase with the website on Vercel</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes (a web companion build)</td><td>unchanged</td></tr>
+<tr><td>Built on desktop-kit</td><td class="y">yes: sign-in, shell, packaging</td><td class="n">no (LT.DESKTOP-KIT)</td><td class="n">no (BT.DESKTOP-KIT)</td><td>all three, and every new app through the template</td></tr>
+<tr><td>macOS</td><td class="n">no</td><td class="n">no</td><td class="n">no</td><td>prepared, not built: no Mac here (APPS.MACOS)</td></tr>
+<tr><td>Unsigned (your decision of 2026-10-22)</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td>unchanged</td></tr>
+</table>
+<p class="note">Measured 2026-11-16: Brick Tracker installed is 818 MB, 436 MB of it the Chromium its scraper ships; in the tray it uses
+488 MB, BrickBudget 496 MB.</p>
+
+<h2>3. The stacks compared</h2>
+<table>
+<tr><th>Criterion</th><th>Electron 45 + electron-builder 26</th><th>Tauri 2</th><th>Wails v3</th></tr>
+<tr><td>Reuse of React, Vite and Firebase</td><td class="y">full; already running</td><td class="p">full in WebView2; Firebase sign-in refuses the built app&#39;s origin (<code>auth/unauthorized-domain</code>) until worked around</td><td>full web code; backend in Go</td></tr>
+<tr><td>Node work on the desktop side</td><td class="y">as it is</td><td class="n">a sidecar executable per Node part, or Rust</td><td class="n">a Go rewrite</td></tr>
+<tr><td>Memory / size, empty app on Windows</td><td>~279 MB / ~373 MB</td><td>~312 MB / ~3 MB</td><td>~330 MB / ~11 MB</td></tr>
+<tr><td>Tray, start at logon, single instance, deep links, notifications</td><td>built in</td><td>core tray plus official plugins</td><td>built in</td></tr>
+<tr><td>Long-running services</td><td>Node main process or <code>utilityProcess</code></td><td>sidecars</td><td>Go services</td></tr>
+<tr><td>Update without code signing</td><td class="p">26: installs unverified updates; 27: an Ed25519 manifest (not Windows signing)</td><td class="y">a signature, required and free (not Windows signing)</td><td>optional Ed25519</td></tr>
+<tr><td>Building on this machine</td><td class="y">no new toolchain; the installed 7-Zip 26.03</td><td class="n">Rust and MSVC; fresh executables run on every build</td><td class="p">Go 1.26+</td></tr>
+<tr><td>macOS without notarisation</td><td class="p">runs; no auto-update unsigned</td><td class="y">reachable through GitHub&#39;s macOS runners</td><td>needs a Mac</td></tr>
+<tr><td>Maturity</td><td>45.3.3 (2026-11-14); a major every 8 weeks, 3 supported</td><td>2.12.5 (2026-10-21)</td><td>3.0.0 since 2026-10-26</td></tr>
+</table>
+<p class="note">Not recommended at all: Neutralino (no update integrity), a .NET WebView2 host (no macOS), Flutter and React Native
+(a UI rewrite, gaps in Firebase on desktop), Electrobun (one maintainer). Figures from the research&#39;s sources [1], [10], [23], [43],
+[48], [78]; the size and memory benchmark gives no date and no versions.</p>
+
+<h2>4. The recommendation, and why</h2>
+<table>
+<tr><th>Rank</th><th>Stack</th><th>For</th></tr>
+<tr><td>1</td><td>Electron 45 + electron-builder 26, on an evolved desktop-kit</td><td>the three apps, and the template for new ones</td></tr>
+<tr><td>2</td><td>Tauri 2</td><td>a new app with no Node work behind its window, once a trial built on GitHub&#39;s machines passes</td></tr>
+<tr><td>3</td><td>Wails v3</td><td>watch only</td></tr>
+</table>
+<p>The online half of the research ranked Tauri 2 first for new apps. Your apps&#39; own facts turn it round for them:</p>
+<ol>
+<li><strong>The shell is not what is missing.</strong> Updates, BrickBudget&#39;s installer and the shared parts can all be done in Electron
+in days, with no rewrite.</li>
+<li><strong>The Node code carries the weight</strong> (scraping, the local API, the AI calls, publishing), and it stays in Electron as it is.</li>
+<li><strong>No memory gain on Windows</strong>; the size gain does not reach Brick Tracker, whose bulk is its scraper&#39;s Chromium in any stack.</li>
+<li><strong>This machine audits every fresh unsigned executable.</strong> Electron&#39;s development loop runs the same <code>electron.exe</code>
+from npm every time; a Rust build makes new ones.</li>
+<li><strong>Firebase sign-in already works</strong> (the system browser, a loopback port, PKCE); in a built Tauri app it needs a workaround that
+rests on two forum replies, or a plugin its own page calls a considerable security risk.</li>
+<li><strong>A later move stays open.</strong> The sync standard keeps the data logic in the page (<code>sync</code>, <code>sync/jobs</code>,
+<code>sync/migrate</code> run in any shell), so a Tauri shell part can be added later without touching it.</li>
+</ol>
+<p class="note">You asked, for Skuggbyr&aring;n, why we are still talking about an Electron app. That question is SKB.STACK&#39;s and is
+answered there separately; for these three apps the answer is points 2 and 4: their Node code, and this machine&#39;s audits.</p>
+
+<h2>5. desktop-kit: its own successor</h2>
+<p>Today: v0.1.0 on GitHub, 124 tests, parts <code>shell</code>, <code>google-signin</code>, <code>packaging</code>, <code>store</code>,
+<code>drive</code>, <code>sync</code> (with <code>jobs</code>, <code>migrate</code> and <code>desktop</code>, the backup on each PC). Its parts are the right
+ones; a new repository with a new name would hold the same code, re-link three apps and re-aim every item that names
+desktop-kit, for no gain. If you want the new name anyway, option B does it once, after the running items finish.</p>
+<table>
+<tr><th>Stage</th><th>What changes</th></tr>
+<tr><td>Gains</td><td><code>update</code> (APPS.UPDATE), <code>services</code> (APPS.SERVICES), <code>scraper</code> (APPS.SCRAPER), the new-app template
+(APPS.TEMPLATE), a macOS target in <code>packaging</code> (APPS.MACOS)</td></tr>
+<tr><td>Retires, in stages (APPS.RETIRE)</td><td><code>drive</code> and <code>drive/desktop</code> once Brick Tracker leaves the Drive mailbox (LT.SYNC.ON-KIT,
+your pick D4-A); the apps&#39; own copies as each app moves (lego-tracker <code>desktop/src/{store,drive,oauth,googleSession}</code>,
+budget-tracker <code>electron/{googleAuth,background,lifecycle}.cjs</code>)</td></tr>
+<tr><td>Stays</td><td>the Electron parts, as long as an app uses them; the browser-safe parts unchanged in any shell</td></tr>
+<tr><td>Only if a Tauri trial passes</td><td>a Tauri shell part beside the Electron one; nothing else moves</td></tr>
+</table>
+
+<h2>6. The items already running on desktop-kit</h2>
+<table>
+<tr><th>Item</th><th>Where it stands</th><th>Under the recommendation</th></tr>
+<tr><td>DK.SYNC</td><td>done (desktop-kit af09e14)</td><td>unchanged; the apps take it in their SYNC.ON-KIT items</td></tr>
+<tr><td>SM.SYNC.ON-KIT, LT.SYNC.ON-KIT, BT.SYNC.ON-KIT</td><td>queued or waiting</td><td>unchanged; each app&#39;s new item waits for its own</td></tr>
+<tr><td>LT.DESKTOP-KIT</td><td>waits for today&#39;s rebuilds (your pick)</td><td>unchanged; APPS.LT follows it</td></tr>
+<tr><td>BT.DESKTOP-KIT</td><td>after LT.DESKTOP-KIT</td><td>unchanged; its packaging step gives BrickBudget its first installer; APPS.BT follows it</td></tr>
+<tr><td>DK.SERVICES-SWITCH</td><td>after the two DESKTOP-KIT items</td><td>unchanged; <code>desktop-kit/services</code> starts a service only when its switch is on</td></tr>
+<tr><td>DK.BUNDLE</td><td>after the switch and the three SYNC.ON-KIT items</td><td>unchanged and private, as you picked; the apps it installs then update from the feed you pick in Q2, so the mini PC stays current without another bundle</td></tr>
+<tr><td>DK.RELEASE</td><td>needs your push</td><td>unchanged; the template pins desktop-kit by its release tag once it exists</td></tr>
+<tr><td>SKB.STACK</td><td>needs your decision</td><td>not part of this plan; it reuses the same research, and a Tauri trial (option C) would inform it</td></tr>
+</table>
+
+<h2>7. The prepared work (queued, not started)</h2>
+<div class="flow"><span class="lane">the kit</span>
+<span class="b srv">APPS.UPDATE<small>auto-update, the feed</small></span>
+<span class="b srv">APPS.SERVICES<small>after DK.SERVICES-SWITCH</small></span>
+<span class="b srv">APPS.SCRAPER<small>one Playwright module</small></span>
+<span class="a">&rarr;</span>
+<span class="b srv">APPS.TEMPLATE<small>every new app</small></span>
+<span class="b srv">APPS.MACOS<small>prepared, GitHub&#39;s Mac</small></span></div>
+<div class="flow"><span class="lane">the apps</span>
+<span class="b old">SM.SYNC.ON-KIT</span><span class="a">&rarr;</span><span class="b pc">APPS.SM</span>
+<span class="b old">LT.DESKTOP-KIT, LT.SYNC.ON-KIT</span><span class="a">&rarr;</span><span class="b pc">APPS.LT</span>
+<span class="b old">BT.DESKTOP-KIT, BT.SYNC.ON-KIT</span><span class="a">&rarr;</span><span class="b pc">APPS.BT</span>
+<span class="a">&rarr;</span><span class="b bk">APPS.RETIRE<small>the kit&#39;s old parts</small></span></div>
+<div class="flow"><span class="lane">option C only</span><span class="b fs">APPS.TAURI-SPIKE<small>a new app, built on GitHub&#39;s Windows runner</small></span></div>
+<p class="note">Dashed: items already planned. Each new item waits for your pick, and the update items also for the feed (Q2).</p>
+<table>
+<tr><th>Item</th><th>What</th><th>After</th><th>Size</th></tr>
+<tr><td>APPS.UPDATE</td><td><code>desktop-kit/update</code>: electron-updater on electron-builder 26 (kept below 27 for the 7-Zip rule), NSIS with differential downloads, the feed you pick, asks before installing and installs on quit; the feed&#39;s server half; tests against a stand-in feed, no packaged build launched</td><td>your picks</td><td>c4, ~150 min</td></tr>
+<tr><td>APPS.SERVICES</td><td><code>desktop-kit/services</code>: each background service in its own <code>utilityProcess</code>, started only when its switch is on, its jobs through <code>sync/jobs</code>, restarted with a pause after a crash, its state in the tray menu</td><td>DK.SERVICES-SWITCH</td><td>c3, ~90 min</td></tr>
+<tr><td>APPS.SCRAPER</td><td><code>desktop-kit/scraper</code>: one Playwright module from BrickBudget&#39;s (installed Edge or Chrome) and Brick Tracker&#39;s (its own Chromium), chosen per shop; Playwright starts the browser over its pipe only</td><td>your pick</td><td>c4, ~150 min</td></tr>
+<tr><td>APPS.TEMPLATE</td><td>the starter for every new app: Vite and React, <code>api/</code> for Vercel, <code>desktop/</code> on the kit (shell, sign-in, packaging, update, backup, services), the PWA from pwa-kit, Firestore from <code>sync</code>, a fixed loopback port per app; a create command</td><td>APPS.UPDATE, APPS.SERVICES</td><td>c4, ~120 min</td></tr>
+<tr><td>APPS.SM</td><td>SmakMal updates itself from its feed</td><td>SM.SYNC.ON-KIT, APPS.UPDATE</td><td>c2, ~60 min</td></tr>
+<tr><td>APPS.LT</td><td>Brick Tracker updates itself; its scraper on the shared module (its Chromium kept for Amazon); its 04:00 refresh as a service under the switch</td><td>LT.DESKTOP-KIT, LT.SYNC.ON-KIT, APPS.UPDATE, APPS.SERVICES, APPS.SCRAPER</td><td>c3, ~90 min</td></tr>
+<tr><td>APPS.BT</td><td>BrickBudget updates itself; its lookups on the shared scraper; its daily price checks as a service; the move from the <code>release</code> folder to the installed app, written for you</td><td>BT.DESKTOP-KIT, BT.SYNC.ON-KIT, APPS.UPDATE, APPS.SERVICES, APPS.SCRAPER</td><td>c4, ~150 min</td></tr>
+<tr><td>APPS.MACOS</td><td>the macOS target in <code>packaging</code> (no identity, no notarisation), the &quot;a newer version is available&quot; path there, a GitHub Actions workflow for a macOS runner, written and not run (no Mac here)</td><td>APPS.UPDATE</td><td>c3, ~90 min</td></tr>
+<tr><td>APPS.RETIRE</td><td>desktop-kit&#39;s old parts retired (<code>drive</code>, the apps&#39; own copies), the next minor version and its changelog; with option B, desktop-kit frozen and pointing at the new repository</td><td>APPS.SM, APPS.LT, APPS.BT, LT.SYNC.ON-KIT</td><td>c2, ~45 min</td></tr>
+<tr><td>APPS.TAURI-SPIKE</td><td>option C only: one small new app with no Node behind its window, built on GitHub&#39;s Windows runner; shows Firebase sign-in in the built app, the signed updater, the audits on install and update, its memory beside Electron</td><td>your pick of C</td><td>c4, ~180 min</td></tr>
+</table>
+<p>In all: about 16 hours of agent time for the nine (about 19 with the trial). The apps&#39; items follow the desktop-kit items
+already planned, so most of it lands after them.</p>
+
+<h2>8. Risks on this machine</h2>
+<ul>
+<li><strong>Defender&#39;s prevalence rule (ASR 01443614) audits the first run of every fresh unsigned executable, and IT sees each
+audit.</strong> No agent launches a freshly built installer or app; you install the builds. Every new version starts without
+reputation in any stack, so release less often; the app installs an update on quit, when you expect it.</li>
+<li><strong>No remote debugging port.</strong> Playwright starts the browser itself over its pipe; never
+<code>--remote-debugging-port</code>, <code>connectOverCDP</code> or Playwright&#39;s <code>_electron.launch</code>. App checks are a short
+<code>npm start</code>.</li>
+<li><strong>Only the installed 7-Zip 26.03+</strong> (<code>C:\Program Files\7-Zip\7z.exe</code>, through <code>ELECTRON_BUILDER_7ZIP_PATH</code>).
+This keeps electron-builder on 26: version 27 removes that variable and its replacement is unproven with <code>7z.exe</code>.</li>
+<li><strong>The update channel is unprotected on 26</strong>: it installs updates without verifying them, so the feed&#39;s HTTPS (and your
+sign-in, with Q2&#39;s recommended answer) is the only protection until 27&#39;s Ed25519 manifest.</li>
+<li><strong>Smart App Control</strong> blocks unsigned apps wherever they come from, and its only remedy is turning it off. Check it on
+each PC and the mini PC before the first install there (Q3).</li>
+<li><strong>Electron moves fast</strong>: a major every 8 weeks, only 3 supported; 46 is due 2027-01-05. Plan a kit upgrade each
+quarter or so.</li>
+<li><strong>macOS</strong>: an unsigned Electron app cannot update itself there; the Mac build only says a newer version is available.</li>
+<li><strong>Installs stay large</strong>: 107 MB to 818 MB.</li>
+</ul>
+
+<h2>9. Your picks</h2>
+<h3>Q1. The stack</h3>
+<div class="opts">
+<div class="opt rec"><div class="oh"><span class="oid">A</span>Electron, desktop-kit evolved in place<span class="tag">Recommended</span></div>
+<p>The nine items as written; nothing renamed; the items already running unchanged. About 16 hours.</p></div>
+<div class="opt"><div class="oh"><span class="oid">B</span>Electron, a new successor repository (app-kit)</div>
+<p>The same nine items aimed at app-kit; desktop-kit frozen once the running items finish, its parts moved over, the three
+apps re-linked. One more item, about 90 minutes.</p></div>
+<div class="opt"><div class="oh"><span class="oid">C</span>A, plus a Tauri 2 trial now</div>
+<p>A, and APPS.TAURI-SPIKE (about 3 hours; built on GitHub&#39;s Windows runner, so it needs your push). Its result decides the
+stack of the next new app, and informs SKB.STACK.</p></div>
+<div class="opt"><div class="oh"><span class="oid">D</span>Tauri 2 for all three apps<span class="tag no">Not recommended</span></div>
+<p>The Node parts become sidecar executables or Rust; Firebase sign-in needs its workaround; a new plan instead of these
+items. Weeks, not hours.</p></div>
+</div>
+<h3>Q2. Where updates come from</h3>
+<div class="opts">
+<div class="opt rec"><div class="oh"><span class="oid">A</span>Each app&#39;s Vercel site, for you only<span class="tag">Recommended</span></div>
+<p>The app asks its own site, signed in as you; the site hands over the build from private storage. Nothing public, no token
+kept on each PC. Unverified until APPS.UPDATE checks it first: that the updater follows the site&#39;s short-lived download link.</p></div>
+<div class="opt"><div class="oh"><span class="oid">B</span>GitHub Releases in private repositories</div>
+<p>A read-only token on each PC (kept encrypted); publishing a version becomes a push.</p></div>
+<div class="opt"><div class="oh"><span class="oid">C</span>A public folder on each Vercel site</div>
+<p>The simplest; anyone with the link can download the builds, against DK.BUNDLE&#39;s &quot;only me&quot;.</p></div>
+</div>
+<h3>Q3. Smart App Control on your PCs</h3>
+<div class="opts">
+<div class="opt rec"><div class="oh"><span class="oid">A</span>I will check each PC and the mini PC<span class="tag">Recommended</span></div>
+<p>Windows Security, App &amp; browser control, Smart App Control: it must say Off before an unsigned build goes there.</p></div>
+<div class="opt"><div class="oh"><span class="oid">B</span>It is off everywhere</div><p>Checked already; nothing changes.</p></div>
+<div class="opt"><div class="oh"><span class="oid">C</span>It is on somewhere</div><p>That PC cannot run unsigned builds; it uses the website.</p></div>
+</div>
+
+<h2>10. Sources</h2>
+<ul>
+<li>The research: <code>docs/research/RQ.715d16-desktop-stack.md</code>, <code>RQ.715d16-local.md</code> (the four repositories at smakmal a019ff3,
+budget-tracker ef0911b, lego-tracker 2a824e6, desktop-kit af09e14, with file and line) and <code>RQ.715d16-online.md</code> (the full
+comparison and 102 dated sources), John of the Lone Gunmen, 2026-11-16.</li>
+<li>The ones this page leans on: [1] Electron&#39;s release schedule; [10] electron-builder&#39;s v27 changes (unsigned updates, the
+7-Zip variable); [23] Tauri&#39;s updater; [25] Tauri&#39;s Node sidecar; [43] Firebase sign-in in Tauri (forum, 2022 to 2025); [78] the
+size and memory benchmark (undated); [84] Microsoft&#39;s ASR FAQ (2026-08-14); [86] SmartScreen reputation (2026-05-04);
+[87] Smart App Control (2026-09-30).</li>
+<li>The sync standard: <code>docs/sync-plan.md</code> (approved 2026-11-15).</li>
+</ul>
+</main></body></html>
