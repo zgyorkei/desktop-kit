@@ -117,6 +117,16 @@
         "default": "./dist/sync/desktop/index.cjs"
       }
     },
+    "./scraper": {
+      "import": {
+        "types": "./dist/scraper/index.d.ts",
+        "default": "./dist/scraper/index.js"
+      },
+      "require": {
+        "types": "./dist/scraper/index.d.cts",
+        "default": "./dist/scraper/index.cjs"
+      }
+    },
     "./update": {
       "import": {
         "types": "./dist/update/index.d.ts",
@@ -155,13 +165,15 @@
     "typecheck": "tsc --noEmit",
     "pretest": "tsup",
     "test": "vitest run",
+    "test:browser": "vitest run --config vitest.browser.config.ts",
     "check": "npm run typecheck && npm test"
   },
   "peerDependencies": {
     "electron": ">=45",
     "electron-builder": "^26",
     "electron-updater": "^6.8",
-    "firebase": ">=12"
+    "firebase": ">=12",
+    "playwright-core": ">=1.64"
   },
   "peerDependenciesMeta": {
     "electron": {
@@ -175,6 +187,9 @@
     },
     "firebase": {
       "optional": true
+    },
+    "playwright-core": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -182,6 +197,7 @@
     "electron": "^45.2.3",
     "electron-updater": "^6.8.11",
     "firebase": "^12.19.0",
+    "playwright-core": "^1.64.1",
     "tsup": "^9.0.0",
     "typescript": "~5.8.2",
     "vitest": "^3.2.7"

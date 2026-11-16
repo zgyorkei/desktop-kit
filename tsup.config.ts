@@ -17,6 +17,7 @@ export default defineConfig({
     'sync/jobs/index': 'src/sync/jobs.ts',
     'sync/migrate/index': 'src/sync/migrate.ts',
     'sync/desktop/index': 'src/sync/desktop/index.ts',
+    'scraper/index': 'src/scraper/index.ts',
     'update/index': 'src/update/index.ts',
     'update/server/index': 'src/update/server-index.ts',
   },
@@ -30,5 +31,6 @@ export default defineConfig({
   splitting: false,
   // Electron and Firebase are the app's own (peer dependencies): never bundled. The sync part only imports Firebase's
   // types; the app passes its module in.
-  external: ['electron', 'firebase', /^firebase\//],
+  // playwright-core likewise (the scraper part loads it on its first launch).
+  external: ['electron', 'firebase', /^firebase\//, 'playwright-core'],
 });

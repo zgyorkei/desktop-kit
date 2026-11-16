@@ -25,7 +25,7 @@ describe('inElectron', () => {
 // each test starts plain Node children; on a busy machine that takes longer than vitest's 5 s default
 describe('the built package', { timeout: 60_000 }, () => {
   it('ships ESM and CommonJS builds with their types, for each part', () => {
-    for (const part of ['', 'google-signin/', 'shell/', 'packaging/', 'store/', 'drive/', 'drive/desktop/', 'sync/', 'sync/jobs/', 'sync/migrate/', 'sync/desktop/', 'update/', 'update/server/']) {
+    for (const part of ['', 'google-signin/', 'shell/', 'packaging/', 'store/', 'drive/', 'drive/desktop/', 'sync/', 'sync/jobs/', 'sync/migrate/', 'sync/desktop/', 'scraper/', 'update/', 'update/server/']) {
       for (const f of ['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts']) expect(existsSync(path.join(root, 'dist', `${part}${f}`)), `${part}${f}`).toBe(true);
     }
   });
@@ -66,6 +66,14 @@ describe('the built package', { timeout: 60_000 }, () => {
     for (const part of ['sync/', 'sync/jobs/', 'sync/migrate/', 'sync/desktop/']) {
       for (const f of ['index.js', 'index.cjs']) expect(readFileSync(path.join(root, 'dist', `${part}${f}`), 'utf8'), `${part}${f}`).not.toMatch(/(from|require\()\s*['"]firebase/);
     }
+  });
+
+  it('resolves desktop-kit/scraper by its name from CommonJS and ESM, and loads playwright-core only on a launch', () => {
+    const probe = 'console.log(typeof s.Scraper, typeof s.stageBundledChromium, s.DEFAULT_PLAN.default.join(","))';
+    const want = 'function function chrome,msedge,bundled';
+    expect(node(['-e', `const s = require('desktop-kit/scraper'); ${probe}; console.log(Object.keys(require.cache).some((k) => k.includes('playwright-core')))`])).toBe(`${want}\nfalse`);
+    expect(node(['--input-type=module', '-e', `const s = await import('desktop-kit/scraper'); ${probe}`])).toBe(want);
+    for (const f of ['index.js', 'index.cjs']) expect(readFileSync(path.join(root, 'dist', 'scraper', f), 'utf8'), f).not.toMatch(/^(import .* from|.*= require\()\s*['"]playwright-core/m);
   });
 
   it('resolves desktop-kit/update and desktop-kit/update/server by their names from CommonJS and ESM, neither loading electron-updater', () => {

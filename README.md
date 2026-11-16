@@ -24,6 +24,7 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 | `desktop-kit/sync/desktop` | the local backup on each PC (main process), keyed by store and account, and its IPC | here |
 | `desktop-kit/update` | the app's updates without code signing (main process): electron-updater on the app's own feed, a check at start and once a day, the user asked before any download, installed when the app quits and never sooner; on macOS, "a newer version is available" | here |
 | `desktop-kit/update/server` | the feed on the app's own site (a Vercel function or an Express route): only the signed-in owner, each file handed over by a short-lived link into private storage | here |
+| `desktop-kit/scraper` | the one Playwright scraping module (main process): each shop in the browser its rule names (the installed Chrome or Edge, or the Chromium the installer ships), one page at a time at a person's pace, bot checks and cookie banners waited out, one result shape, errors that name the shop and the reason | here |
 
 A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 `package.json` when it lands, never as an empty stub.
@@ -543,6 +544,72 @@ service cloud.firestore {
 
 Each app checks its own fields and payload on top. Rules are published in the Firebase console (Firestore > Rules).
 
+## The scraper (`desktop-kit/scraper`)
+
+Main process only, from BrickBudget's `electron/productLookup.cjs` and Brick
+Tracker's `desktop/src/scraper/engine.ts` (APPS.SCRAPER). The app keeps what
+it reads off a page (shop-teacher's recipes, its own extractor); the kit
+starts the browser, opens the page and hands it over. `playwright-core` is the
+app's own (an optional peer dependency), loaded on the first launch, never when
+the part is imported.
+
+```ts
+import { Scraper, useBundledChromium, isScraperError } from 'desktop-kit/scraper';
+
+useBundledChromium(path.join(process.resourcesPath, 'ms-playwright')); // packaged app only; false in development
+const scraper = new Scraper({
+  profileRoot: path.join(app.getPath('userData'), 'scraper'),
+  browsers: { default: ['chrome', 'msedge'], shops: [{ match: /(^|\.)amazon\.[a-z.]+$/, use: ['bundled'], name: 'Amazon' }] },
+  locale: 'en-US',
+});
+const result = await scraper.scrape(url, ({ page }) => page.evaluate(readProduct), { consent: '#onetrust-accept-btn-handler' });
+// { shop, url, title, price, currency, image, source }; or a ScraperError: isScraperError(e, 'blocked')
+app.on('before-quit', () => void scraper.close());
+```
+
+- **The browser per shop** (`browsers`): a list tried in order, `'chrome'` and
+  `'msedge'` (the installed ones, by Playwright's channel) or `'bundled'` (the
+  Chromium the installer ships: Amazon served its 503 page to the installed
+  Chrome). A rule matches a host by a RegExp, or by a domain and its
+  subdomains. The default is BrickBudget's: Chrome, Edge, then a bundled one.
+  A browser that failed to start is skipped for a minute (`launchRetryMs`), so
+  the jobs behind it fail at once rather than each waiting out a launch.
+- **Started by Playwright over its pipe only.** A debugging port or an
+  inspector flag among `args` is refused (`launchArgs` throws). The window is
+  real and parked off-screen (Cloudflare never cleared in headless mode), with
+  no automation tells; `revealWindow(page)` brings it on-screen for the user
+  to get past a consent wall or an "are you human" check.
+- **One job at a time** (`withPage`, `scrape`), across every browser: a
+  profile can be open only once, and one page at a time is a person's pace. A
+  newcomer hears that it waits (`report`); `waiting` counts the queue. Each job
+  has a limit (`timeouts.jobMs`, 4 minutes; `limitMs` per job): past it the job
+  is given up (`'timed-out'`) and the browsers closed, so one that stopped
+  answering cannot hold up the rest. The browsers close after 2 minutes idle
+  (`idleCloseMs`; 0 closes them after every job, BrickBudget's way).
+- **Opening a page** (`session.open`, `openPage`): a person-paced gap first
+  (`pace`, 1.5 to 3.5 s), then the load; a Cloudflare challenge waited out; with
+  `realPageMinChars` (BrickBudget: 200), a near-empty bot check page waited for
+  until it reloads into the page; the cookie banner's button clicked (a
+  selector, or the app's own step such as shop-teacher's `acceptConsent`); then
+  `'bot-check'`, `'blocked'` (a captcha, Akamai's block page, the app's own
+  `blocked` check) or `'http-error'` (a 5xx or 403 no challenge explains;
+  `httpErrorBlocks: false` reads such pages anyway). A job that reads several
+  pages (a search, then a product) calls `open` for each.
+- **One result shape** (`ScrapeResult`): `shop`, `url` (after redirects),
+  `title`, `price` (a number; `parsePrice` reads "38.990 Ft" or "1.234,56 €"),
+  `currency` (ISO 4217), `image`, `source`.
+- **Errors that say which shop and why** (`ScraperError`: `shop`, `reason`,
+  `status`, `detail`): "amazon.de: the shop answered with an HTTP error (HTTP
+  503)". `isScraperError(e, reason)` holds across the ESM and CommonJS builds.
+
+**The bundled Chromium.** At build time, `stageBundledChromium({ target })`
+stages the build the pinned `playwright-core` expects (`chromiumBuild()`) into
+the folder the installer carries as `resources/ms-playwright`, copied from
+Playwright's per-user cache; it downloads nothing itself (pass the app's own
+`download` for a machine whose cache lacks it). At start, the packaged app
+calls `useBundledChromium(folder)` before its first scrape. The bundled build
+is for a headed browser (headless needs Playwright's separate headless shell).
+
 ## Updates (`desktop-kit/update`, `desktop-kit/update/server`)
 
 From APPS.PLAN (the user's picks: Electron, desktop-kit grown in place; the feed private, behind each app's own
@@ -643,10 +710,13 @@ npm run build       # dist/
 npm run dev         # rebuilds on every change, while an app links the kit
 npm test            # builds first, then runs the tests (vitest)
 npm run typecheck
+npm run test:browser # the scraper in the installed Edge, against pages served on 127.0.0.1
 ```
 
 The tests also load the built package by its name from CommonJS and from ESM,
-so a broken export map fails them.
+so a broken export map fails them. `npm test` starts no browser; the browser
+tests (`test/browser/`) start the installed Edge headless through Playwright's
+pipe, never through a debugging port.
 
 ## Linking it from an app
 
