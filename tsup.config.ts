@@ -17,6 +17,8 @@ export default defineConfig({
     'sync/jobs/index': 'src/sync/jobs.ts',
     'sync/migrate/index': 'src/sync/migrate.ts',
     'sync/desktop/index': 'src/sync/desktop/index.ts',
+    'update/index': 'src/update/index.ts',
+    'update/server/index': 'src/update/server-index.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,

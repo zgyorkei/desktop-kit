@@ -25,7 +25,7 @@ describe('inElectron', () => {
 // each test starts plain Node children; on a busy machine that takes longer than vitest's 5 s default
 describe('the built package', { timeout: 60_000 }, () => {
   it('ships ESM and CommonJS builds with their types, for each part', () => {
-    for (const part of ['', 'google-signin/', 'shell/', 'packaging/', 'store/', 'drive/', 'drive/desktop/', 'sync/', 'sync/jobs/', 'sync/migrate/', 'sync/desktop/']) {
+    for (const part of ['', 'google-signin/', 'shell/', 'packaging/', 'store/', 'drive/', 'drive/desktop/', 'sync/', 'sync/jobs/', 'sync/migrate/', 'sync/desktop/', 'update/', 'update/server/']) {
       for (const f of ['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts']) expect(existsSync(path.join(root, 'dist', `${part}${f}`)), `${part}${f}`).toBe(true);
     }
   });
@@ -65,6 +65,16 @@ describe('the built package', { timeout: 60_000 }, () => {
     // The app passes its own firebase/firestore: the built sync parts never load one.
     for (const part of ['sync/', 'sync/jobs/', 'sync/migrate/', 'sync/desktop/']) {
       for (const f of ['index.js', 'index.cjs']) expect(readFileSync(path.join(root, 'dist', `${part}${f}`), 'utf8'), `${part}${f}`).not.toMatch(/(from|require\()\s*['"]firebase/);
+    }
+  });
+
+  it('resolves desktop-kit/update and desktop-kit/update/server by their names from CommonJS and ESM, neither loading electron-updater', () => {
+    const probe = 'console.log(typeof u.createUpdater, u.compareVersions("1.1.0", "1.0.0"), typeof s.createFeedHandler, s.feedFileName("latest.yml"))';
+    const want = 'function 1 function latest.yml';
+    expect(node(['-e', `const u = require('desktop-kit/update'); const s = require('desktop-kit/update/server'); ${probe}`])).toBe(want);
+    expect(node(['--input-type=module', '-e', `const u = await import('desktop-kit/update'); const s = await import('desktop-kit/update/server'); ${probe}`])).toBe(want);
+    for (const part of ['update/', 'update/server/']) {
+      for (const f of ['index.js', 'index.cjs']) expect(readFileSync(path.join(root, 'dist', `${part}${f}`), 'utf8'), `${part}${f}`).not.toMatch(/(from\s*|require\(\s*|import\(\s*)['"]electron(-updater)?['"]/);
     }
   });
 

@@ -22,6 +22,8 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 | `desktop-kit/sync/jobs` | the desktop's background services as jobs through Firestore: heartbeat, claim, delegate, the daily job | here |
 | `desktop-kit/sync/migrate` | the one-time move of an app's stored data into Firestore, after a copy of the data as it was | here |
 | `desktop-kit/sync/desktop` | the local backup on each PC (main process), keyed by store and account, and its IPC | here |
+| `desktop-kit/update` | the app's updates without code signing (main process): electron-updater on the app's own feed, a check at start and once a day, the user asked before any download, installed when the app quits and never sooner; on macOS, "a newer version is available" | here |
+| `desktop-kit/update/server` | the feed on the app's own site (a Vercel function or an Express route): only the signed-in owner, each file handed over by a short-lived link into private storage | here |
 
 A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 `package.json` when it lands, never as an empty stub.
@@ -540,6 +542,96 @@ service cloud.firestore {
 ```
 
 Each app checks its own fields and payload on top. Rules are published in the Firebase console (Firestore > Rules).
+
+## Updates (`desktop-kit/update`, `desktop-kit/update/server`)
+
+From APPS.PLAN (the user's picks: Electron, desktop-kit grown in place; the feed private, behind each app's own
+Vercel site). Three pieces: the app asks its site, the site answers only its owner, the build writes the feed.
+
+**In the app** (main process). electron-updater is the app's own dependency, passed in as Electron is:
+
+```ts
+import { autoUpdater } from 'electron-updater';
+import { createUpdater } from 'desktop-kit/update';
+
+const updates = createUpdater({
+  updater: autoUpdater,
+  feedUrl: 'https://smakmal.example/api/updates',
+  currentVersion: app.getVersion(),
+  token: async () => (await auth.currentUser?.getIdToken()) ?? null, // fresh each time; null when signed out
+  ask: async ({ version, manual }) =>
+    (await dialog.showMessageBox({ message: `${manual ? 'A newer version is available' : 'Update available'}: ${version}`, buttons: [manual ? 'Open the download page' : 'Download', 'Not now'] })).response === 0,
+  downloadPage: 'https://smakmal.example/download', // macOS
+  openExternal: (url) => shell.openExternal(url),
+  log,
+});
+updates.start(); // 15 s after start, then once a day; updates.check() for a menu's "Check for updates"
+```
+
+- **Never without the user**: nothing downloads until `ask` says yes (`autoDownload` off); a version the user
+  declined is not offered again until the app starts again; a newer one is.
+- **Installed when the app quits, never sooner** (`autoInstallOnAppQuit`): the kit never calls `quitAndInstall`, so
+  the app never restarts by itself. The new version's first run is a fresh unsigned executable, so on a machine
+  with Defender's prevalence rule it is audited then, when the user expects a change.
+- **The token on every request**: the signed-in owner's Firebase ID token in `Authorization`, fetched again before
+  the download (the question may outlast it). No token is kept on the PC; signed out, nothing is asked.
+- **One request per range** (`useMultipleRangeRequest: false`): differential downloads (the blockmap) against
+  storage that need not answer multi-range requests; a failed differential download falls back to the full one.
+- **The state** (`onState`, `updates.state`): `checking`, `signed-out`, `up-to-date`, `available` (asking),
+  `declined`, `downloading` (with its percent), `ready` (installs on quit), `newer-available` (macOS), `error` (the
+  message with any token taken out).
+- **macOS**: an unsigned app cannot update itself there (Squirrel.Mac needs signing). The kit reads
+  `<channel>-mac.yml` itself, with the token, and on a newer version asks; yes opens the download page.
+
+**On the site** (`desktop-kit/update/server`), e.g. `api/updates/[file].ts` on Vercel, with firebase-admin:
+
+```ts
+import { createFeedHandler, nodeFeedHandler } from 'desktop-kit/update/server';
+
+const feed = createFeedHandler({
+  verifyIdToken: (t) => getAuth().verifyIdToken(t),
+  owners: { uids: [process.env.OWNER_UID!] },
+  signedUrl: async (file) => {
+    const f = getStorage().bucket().file(`updates/${file}`);
+    if (!(await f.exists())[0]) return null;
+    return (await f.getSignedUrl({ action: 'read', expires: Date.now() + 5 * 60_000 }))[0];
+  },
+});
+export default nodeFeedHandler(feed); // Express: app.get('/api/updates/:file', nodeFeedHandler(feed, (req) => req.params.file))
+```
+
+GET or HEAD of a feed file (`<channel>.yml`, the installer, its `.blockmap`, a `.dmg` or `.zip`; no folders, no
+`..`): no token is 401, a token Firebase refuses is 401, anyone but an owner (by user id, or a verified e-mail) is
+403, an owner gets a 302 to the file's short-lived link, `Cache-Control: private, no-store`. electron-updater
+follows that redirect and drops the token on the way to another origin (`authorization` and cookies are stripped
+on a cross-origin redirect), so the storage never sees it. Checked on 2026-11-16 with Electron 45.0.0 and
+electron-updater 6.8.11 against stand-in servers on 127.0.0.1: `latest.yml`, the blockmap and the installer each
+redirected, the token at the site every time and never at the storage.
+
+**In the build** (`desktop-kit/packaging`). `buildInstaller({ ..., update: { url, channel } })` gives
+electron-builder the generic feed (it writes `<channel>.yml`, the installer's `.blockmap` and the app's
+`app-update.yml`; `publish: 'never'` keeps it from uploading). Then:
+
+```ts
+import { collectFeed } from 'desktop-kit/packaging';
+const { version, files } = collectFeed({ buildDir, outDir: path.join(projectDir, 'release-feed', version) });
+```
+
+It copies `latest.yml`, the installer and its blockmap into `outDir` under versioned names ("SmakMal-Setup.exe"
+becomes "SmakMal-Setup-0.2.0.exe", the yml rewritten to match): electron-updater finds the previous version's
+blockmap by putting the old version into the new name, so a name without its version would compare the installer
+with itself. Each file is checked against the yml's sha512 and size. **It uploads nothing: the upload is the
+user's step.** Copy the folder's files into the app's private storage under `updates/`, keeping the earlier
+versions' installers and blockmaps there (the differential download reads the previous blockmap), and
+`latest.yml` last, so no PC is offered a version whose installer is not there yet.
+
+**Unsigned, by the user's decision (2026-10-22).** With no `publisherName`, electron-updater verifies no signature,
+and electron-builder 26 installs updates it has not verified: **the feed's HTTPS and the owner check are the only
+protection**. electron-builder 27 adds an Ed25519-signed update manifest (not Windows code signing), but it also
+removes `ELECTRON_BUILDER_7ZIP_PATH`, the only way to hand it the installed 7-Zip 26.03+; so the kit builds with 26
+only (`assertElectronBuilder26`, in every `buildInstaller`), and the apps pin `"electron-builder": "^26"`. When the
+manifest is taken up: **once an app has shipped a signed manifest it must never drop it**, since installs holding
+the key refuse an unsigned one.
 
 ## Building and testing
 

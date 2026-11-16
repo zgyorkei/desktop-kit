@@ -17,3 +17,12 @@ export {
   type PackageCheck,
 } from './guards';
 export { DEFAULT_SECRET_NAMES, TOOLSETS, buildInstaller, installerConfig, kitFolder, type InstallerKind, type InstallerOptions } from './installer';
+export {
+  assertElectronBuilder26,
+  collectFeed,
+  feedPublishConfig,
+  versionedName,
+  type CollectFeedOptions,
+  type FeedFile,
+  type UpdateFeedOptions,
+} from './feed';

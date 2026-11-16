@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertElectronBuilder26, feedPublishConfig, type UpdateFeedOptions } from './feed';
 import { assertCleanWebBuild, assertNoSecrets, assertSquirrelStubbed, secretValuesFrom } from './guards';
 import { locate7zip } from './sevenZip';
 
@@ -42,6 +43,11 @@ export interface InstallerOptions {
   startWithWindows?: boolean;
   /** The app's own NSIS include, instead (it may !include desktop-kit's start-with-windows.nsh). */
   nsisInclude?: string;
+  /**
+   * The app updates itself from this feed (desktop-kit/update): the build writes <channel>.yml, the installer's
+   * blockmap (differential downloads) and the app's app-update.yml; collectFeed gathers them for the upload.
+   */
+  update?: UpdateFeedOptions;
   /** Where the builds go; <projectDir>/release by default. */
   releaseDir?: string;
   /** 7-Zip's compression level, 7 by default (9 needs more memory than a busy machine has). */
@@ -102,11 +108,13 @@ export function installerConfig(o: InstallerOptions, ctx: { buildDir: string; el
       runAfterFinish: true,
       // the data folder (settings, sign-in) survives an uninstall, so a reinstall needs no new setup
       deleteAppDataOnUninstall: false,
-      differentialPackage: false,
+      // a blockmap for differential updates only when the app updates itself (electron-builder's default, true)
+      ...(o.update ? {} : { differentialPackage: false }),
       artifactName: o.setupName,
       uninstallDisplayName: o.productName,
       ...(include ? { include } : {}),
     },
+    ...(o.update ? { publish: feedPublishConfig(o.update) } : {}),
     ...(ctx.afterPack ? { afterPack: ctx.afterPack } : {}),
   };
 }
@@ -125,6 +133,7 @@ export async function buildInstaller(o: InstallerOptions): Promise<{ buildDir: s
   const sevenZip = locate7zip();
   log(`Using 7-Zip ${sevenZip.version} at ${sevenZip.exe}`);
 
+  assertElectronBuilder26((appRequire('electron-builder/package.json') as { version: string }).version);
   const { build } = appRequire('electron-builder') as { build: (opts: Record<string, unknown>) => Promise<string[]> };
   const { listPackage } = appRequire('@electron/asar') as { listPackage: (p: string, o: { isPack: boolean }) => string[] };
   const electronDist = path.join(path.dirname(appRequire.resolve('electron/package.json')), 'dist');

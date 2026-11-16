@@ -117,6 +117,26 @@
         "default": "./dist/sync/desktop/index.cjs"
       }
     },
+    "./update": {
+      "import": {
+        "types": "./dist/update/index.d.ts",
+        "default": "./dist/update/index.js"
+      },
+      "require": {
+        "types": "./dist/update/index.d.cts",
+        "default": "./dist/update/index.cjs"
+      }
+    },
+    "./update/server": {
+      "import": {
+        "types": "./dist/update/server/index.d.ts",
+        "default": "./dist/update/server/index.js"
+      },
+      "require": {
+        "types": "./dist/update/server/index.d.cts",
+        "default": "./dist/update/server/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -139,10 +159,18 @@
   },
   "peerDependencies": {
     "electron": ">=45",
+    "electron-builder": "^26",
+    "electron-updater": "^6.8",
     "firebase": ">=12"
   },
   "peerDependenciesMeta": {
     "electron": {
+      "optional": true
+    },
+    "electron-builder": {
+      "optional": true
+    },
+    "electron-updater": {
       "optional": true
     },
     "firebase": {
@@ -152,6 +180,7 @@
   "devDependencies": {
     "@types/node": "^22.14.0",
     "electron": "^45.2.3",
+    "electron-updater": "^6.8.11",
     "firebase": "^12.19.0",
     "tsup": "^9.0.0",
     "typescript": "~5.8.2",
