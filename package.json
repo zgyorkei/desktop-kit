@@ -77,6 +77,46 @@
         "default": "./dist/drive/desktop/index.cjs"
       }
     },
+    "./sync": {
+      "import": {
+        "types": "./dist/sync/index.d.ts",
+        "default": "./dist/sync/index.js"
+      },
+      "require": {
+        "types": "./dist/sync/index.d.cts",
+        "default": "./dist/sync/index.cjs"
+      }
+    },
+    "./sync/jobs": {
+      "import": {
+        "types": "./dist/sync/jobs/index.d.ts",
+        "default": "./dist/sync/jobs/index.js"
+      },
+      "require": {
+        "types": "./dist/sync/jobs/index.d.cts",
+        "default": "./dist/sync/jobs/index.cjs"
+      }
+    },
+    "./sync/migrate": {
+      "import": {
+        "types": "./dist/sync/migrate/index.d.ts",
+        "default": "./dist/sync/migrate/index.js"
+      },
+      "require": {
+        "types": "./dist/sync/migrate/index.d.cts",
+        "default": "./dist/sync/migrate/index.cjs"
+      }
+    },
+    "./sync/desktop": {
+      "import": {
+        "types": "./dist/sync/desktop/index.d.ts",
+        "default": "./dist/sync/desktop/index.js"
+      },
+      "require": {
+        "types": "./dist/sync/desktop/index.d.cts",
+        "default": "./dist/sync/desktop/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -98,16 +138,21 @@
     "check": "npm run typecheck && npm test"
   },
   "peerDependencies": {
-    "electron": ">=45"
+    "electron": ">=45",
+    "firebase": ">=12"
   },
   "peerDependenciesMeta": {
     "electron": {
+      "optional": true
+    },
+    "firebase": {
       "optional": true
     }
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
     "electron": "^45.2.3",
+    "firebase": "^12.19.0",
     "tsup": "^9.0.0",
     "typescript": "~5.8.2",
     "vitest": "^3.2.7"

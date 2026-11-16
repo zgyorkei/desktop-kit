@@ -17,7 +17,11 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 | `desktop-kit/packaging` | the Windows installer build (NSIS) with the installed 7-Zip 26.03+, the web build and package guards, the Squirrel stub | here |
 | `desktop-kit/store` | the local-first copy on this PC: atomic files, one folder per Google account, daily backups, the guard against an empty copy over a full one | here |
 | `desktop-kit/drive` | the Google Drive app-folder mailbox's client and layout, browser-safe (the desktop and its website share it) | here |
-| `desktop-kit/drive/desktop` | the desktop's side of the mailbox: the publisher, the inbox and the worker that runs them | here |
+| `desktop-kit/drive/desktop` | the desktop's side of the mailbox: the publisher, the inbox and the worker that runs them (removed once LEGO Tracker is off it, docs/sync-plan.md D4) | here |
+| `desktop-kit/sync` | the standard sync, browser-safe: Firestore opened with its offline copy on disk, changes not sent yet, refused changes kept, batched writes, copies, the backup feed | here |
+| `desktop-kit/sync/jobs` | the desktop's background services as jobs through Firestore: heartbeat, claim, delegate, the daily job | here |
+| `desktop-kit/sync/migrate` | the one-time move of an app's stored data into Firestore, after a copy of the data as it was | here |
+| `desktop-kit/sync/desktop` | the local backup on each PC (main process), keyed by store and account, and its IPC | here |
 
 A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 `package.json` when it lands, never as an empty stub.
@@ -347,6 +351,195 @@ a browser too, so the website reads the same layout. Who uses which part:
 | Brick Tracker (lego-tracker) | yes, its sets and price history | yes, with its website |
 | BrickBudget (budget-tracker) | no | no: its Drive use is a Google Picker link to one Sheets file the user sees (`drive.file`), and its gift-registry page is published to a git repository |
 | SmakMal | no (Firestore's own copy on disk) | no |
+
+## Sync (`desktop-kit/sync`, `/sync/jobs`, `/sync/migrate`, `/sync/desktop`)
+
+The standard every app follows (docs/sync-plan.md, approved 2026-11-15):
+
+- **Firestore is the store of record, and every device writes it directly.** That means the phone, the website and
+  the desktop's page.
+- **Changes made offline are queued by Firestore itself**, in its offline copy on disk.
+- **Nothing waits for a desktop.** The desktop's background services are jobs that only the job waits for.
+- **Every PC keeps a daily backup file.**
+
+Each app has its own Firebase project, except that SmakMal shares one with acn-ultra-balaton, each with its own
+database. So everything the kit keeps per store is keyed by project and database (`storeOf`, `storeKey`,
+`storeFolder`).
+
+**The app passes its own Firestore module** (`import * as firestore from 'firebase/firestore'`, typed `FirestoreApi`).
+The kit only imports Firebase's types, so a bundle never holds two copies of the SDK. Two copies refuse each other's
+references.
+
+### The page: phone, website and the desktop's window
+
+```ts
+import * as firestore from 'firebase/firestore';
+import { initializeApp } from 'firebase/app';
+import { openFirestore, parseFirebaseConfig, storeOf, storeKey, PendingWrites, OutcomeLog, outcomeKey, sendWrite, stamped } from 'desktop-kit/sync';
+
+const config = parseFirebaseConfig(runtimeConfig);           // app-config.json on the desktop, build variables on the website
+const db = openFirestore(firestore, initializeApp(config), { databaseId: config.firestoreDatabaseId });
+const store = storeOf(config);
+
+const pending = new PendingWrites();                         // "N changes not sent yet"
+void pending.start(firestore, db);                           // what an earlier session queued
+pending.onChange((n) => setNotSent(n));
+const outcomes = new OutcomeLog({ key: outcomeKey(storeKey(store), uid) });   // refusals, kept on disk
+
+// one document per thing a person edits; one field-level update, stamped with the server's time
+const ref = firestore.doc(db, 'users', uid, 'entries', entry.id);
+sendWrite(firestore.updateDoc(ref, stamped(firestore, { amount: 120 })), { what: 'Amount of Rent, March', path: ref.path }, { pending, outcomes });
+
+// listeners report their documents' local changes
+firestore.onSnapshot(entriesQuery, { includeMetadataChanges: true }, (snap) => {
+  pending.observe('entries', snap);
+  render(snap.docs);
+});
+```
+
+- **`openFirestore`** opens Firestore with `persistentLocalCache` and the multi-tab manager, on the named database.
+  `cache: 'memory'` is only for where a copy on disk is unwanted.
+- **`PendingWrites`** counts what this device changed and Firestore has not confirmed: the documents shown with local
+  changes, the writes in flight, and what an earlier session queued. These are never added together; the largest
+  wins. The count goes to zero as soon as the device is online, whether or not a desktop runs.
+- **`sendWrite`** sends a write without waiting for it (offline, it settles only when the device is online again).
+  A refusal goes to the `OutcomeLog`, which keeps it in localStorage so the reason survives a reload:
+  - an edit to something deleted elsewhere: `deleted-elsewhere`, from `not-found`
+  - a write the rules refused: `refused`
+
+  A page closed before Firestore answers never hears the answer. The log holds what this page heard.
+- **`commitWrites`** commits a change that touches several documents (copies into later months, cooking that uses
+  several items) as batches of at most 400. A failed batch rejects with `written`: what the batches before it wrote.
+  Copies get ids derived from the change, and amounts change with `increment()` or a transaction.
+- **`readCopy`** reads an account's data from the server, never from the offline copy, because offline a plain read
+  can answer partly or wholly empty. `downloadCopy` saves it as JSON ("Download a copy"). `restoreBatch` turns a
+  backup into the writes that make the store hold exactly it.
+
+### The local backup on each PC
+
+The desktop's page feeds the backup from the listeners it already has, so it costs no extra reads. The main process
+keeps it with `desktop-kit/store`'s `AccountStore`.
+
+```ts
+// page (desktop only)
+import { BackupFeed } from 'desktop-kit/sync';
+const feed = new BackupFeed({
+  source: { ...store, uid },
+  collections: [`users/${uid}/entries`, `users/${uid}/wishlist`],
+  docs: [`kitchens/${kitchenId}`],
+  send: (copy) => window.backup.put(copy),                  // the preload's backupBridge
+});
+firestore.onSnapshot(entriesQuery, { includeMetadataChanges: true }, (snap) => feed.collection(`users/${uid}/entries`, snap));
+
+// preload
+import { backupBridge } from 'desktop-kit/sync';
+contextBridge.exposeInMainWorld('backup', backupBridge((channel, ...args) => ipcRenderer.invoke(channel, ...args)));
+
+// main
+import { BackupWriter, handleBackupIpc } from 'desktop-kit/sync/desktop';
+const backup = new BackupWriter({ root: path.join(app.getPath('userData'), 'backup'), store: storeOf(config) });
+await backup.open(session.account()!.sub);
+handleBackupIpc(appIpc(electron.ipcMain, origin), backup);
+backup.on('held', (h) => askUser(`The newest copy would drop ${h.removed} of ${h.total}. Keep it?`));
+app.on('before-quit', () => backup.flushSync());
+```
+
+- **What it sends:** only answers from the server count; a snapshot `fromCache` is ignored. Nothing is sent until
+  every named collection and document has had one server answer, and then the whole copy is sent after a quiet
+  moment (10 s).
+- **Where it is kept:** `<userData>/backup/<project>~<database>/<uid>/`, holding:
+  - `state.json`: the newest copy
+  - `backup/state-<day>.bak`: one a day, the newest 7
+  - `backup/before-<label>-<stamp>.json`: kept for good (`saveNamed`), for a restore or a migration
+
+  AccountStore's rules apply: atomic writes, a broken file set aside, no empty copy over a full one.
+- **What it refuses:** a copy from another project, database or account.
+- **What it holds:** a copy that drops more than max(3, 10%) of the documents, or all of them, is held until the
+  user confirms it (`confirmHeld`) or keeps the backup (`dropHeld`).
+- **It is a backup, not a working copy.** To restore:
+  1. `saveNamed('before-restore', await readCopy(...))`
+  2. `commitWrites(firestore, db, restoreBatch(firestore, db, current, chosen))`
+
+### Background services as jobs (`desktop-kit/sync/jobs`)
+
+LEGO Tracker's handshake, made general:
+1. The desktop writes a heartbeat to `<status>/{uid}`.
+2. A page writes a pending job to `<jobs>/{id}`, as `{userId, kind, status, requestedAt, ...payload}`.
+3. One desktop claims it in a transaction, runs it, and marks it `done` or `failed`.
+4. A page that is not answered in time cancels the job and goes its own way.
+
+A desktop whose services are switched off on that machine (`enabled`) neither beats nor claims, so pages never wait
+for it. When the switch changes, start `serve` again.
+
+```ts
+import { createJobs } from 'desktop-kit/sync/jobs';
+const jobs = createJobs<{ setIds: string[] }>(firestore, db, { jobsCollection: 'refreshRequests', appVersion });
+const stop = jobs.serve(uid, (job) => refresh(job.kind, job.setIds), { enabled: () => servicesOn() });   // desktop
+const outcome = await jobs.delegate(uid, 'prices', { setIds }, lastSeenAt);                              // page: 'done' | 'failed' | 'unavailable'
+await jobs.scheduleDaily(uid, today, 'prices', { setIds });                                              // once a day, whichever desktops are on
+```
+
+LEGO Tracker keeps its collection names (`desktopStatus`, `refreshRequests`) and its payload (`setIds`), so its
+rules stay as they are.
+
+### The one-time move (`desktop-kit/sync/migrate`)
+
+`migrateOnce(name, ports)` runs these steps in order, and each one stops the move when it fails:
+1. **Marker:** if this PC or another already made the move, there is nothing to do.
+2. **The copy as it was:** saved, and read back equal. Nothing is written to Firestore before this holds.
+3. **Upload:** in batches.
+4. **Check:** what was written is read back from the server and checked with the app's `check`, for example counts
+   and sums. A failed check deletes what was written.
+5. **Marker:** written last, with the document count and the source's SHA-256.
+
+`firestorePorts` gives the Firestore half of the ports. The app gives the old store's half: `readSource`, `saveCopy`,
+`readCopy`, `toDocs` and `check`.
+
+Under the rules below, each document carries `updatedAt: serverTimestamp()`. Compare with
+`sameDocs(docs, back, { ignore: ['updatedAt'] })`, and add the app's own sums on top.
+
+A restore restamps those fields the same way (`restoreBatch(..., { restamp: ['updatedAt'] })`, the default).
+
+### Rules (a template for each app to adapt)
+
+```
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function stamped() { return request.resource.data.updatedAt == request.time; }
+
+    // the account's data: one document per thing a person edits, stamped with the server's time
+    match /users/{uid}/{coll}/{id} {
+      function isMarker() { return coll == 'meta' && id == 'migration'; }
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && !isMarker() && stamped();
+      allow delete: if isOwner(uid) && !isMarker();
+      // the migration marker: written once, never changed, so a second PC never uploads again
+      allow create: if isOwner(uid) && isMarker();
+    }
+
+    // jobs (desktop-kit/sync/jobs)
+    match /desktopStatus/{uid} {
+      allow get, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && request.resource.data.keys().hasOnly(['lastSeenAt', 'appVersion']);
+    }
+    match /desktopJobs/{id} {
+      function valid(d) {
+        return d.status in ['pending', 'running', 'done', 'failed', 'cancelled'] && d.requestedAt is string;
+      }
+      allow get: if signedIn() && (resource == null || isOwner(resource.data.userId));
+      allow list: if isOwner(resource.data.userId);
+      allow create: if isOwner(request.resource.data.userId) && valid(request.resource.data) && request.resource.data.status == 'pending';
+      allow update: if isOwner(resource.data.userId) && request.resource.data.userId == resource.data.userId && valid(request.resource.data);
+      allow delete: if isOwner(resource.data.userId);
+    }
+  }
+}
+```
+
+Each app checks its own fields and payload on top. Rules are published in the Firebase console (Firestore > Rules).
 
 ## Building and testing
 

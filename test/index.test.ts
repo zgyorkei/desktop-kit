@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -25,7 +25,7 @@ describe('inElectron', () => {
 // each test starts plain Node children; on a busy machine that takes longer than vitest's 5 s default
 describe('the built package', { timeout: 60_000 }, () => {
   it('ships ESM and CommonJS builds with their types, for each part', () => {
-    for (const part of ['', 'google-signin/', 'shell/', 'packaging/', 'store/', 'drive/', 'drive/desktop/']) {
+    for (const part of ['', 'google-signin/', 'shell/', 'packaging/', 'store/', 'drive/', 'drive/desktop/', 'sync/', 'sync/jobs/', 'sync/migrate/', 'sync/desktop/']) {
       for (const f of ['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts']) expect(existsSync(path.join(root, 'dist', `${part}${f}`)), `${part}${f}`).toBe(true);
     }
   });
@@ -53,6 +53,19 @@ describe('the built package', { timeout: 60_000 }, () => {
     const want = 'function function function snapshot.json.gz function function';
     expect(node(['-e', `${cjs} ${probe}`])).toBe(want);
     expect(node(['--input-type=module', '-e', `${esm} ${probe}`])).toBe(want);
+  });
+
+  it('resolves the sync parts by their names from CommonJS and ESM, and their built files never load Firebase', () => {
+    const cjs = "const s = require('desktop-kit/sync'); const j = require('desktop-kit/sync/jobs'); const m = require('desktop-kit/sync/migrate'); const d = require('desktop-kit/sync/desktop');";
+    const esm = "const s = await import('desktop-kit/sync'); const j = await import('desktop-kit/sync/jobs'); const m = await import('desktop-kit/sync/migrate'); const d = await import('desktop-kit/sync/desktop');";
+    const probe = 'console.log(typeof s.openFirestore, typeof s.BackupFeed, typeof j.createJobs, typeof m.migrateOnce, typeof d.BackupWriter, d.BACKUP_CHANNELS.put)';
+    const want = 'function function function function function desktop-kit:backup:put';
+    expect(node(['-e', `${cjs} ${probe}`])).toBe(want);
+    expect(node(['--input-type=module', '-e', `${esm} ${probe}`])).toBe(want);
+    // The app passes its own firebase/firestore: the built sync parts never load one.
+    for (const part of ['sync/', 'sync/jobs/', 'sync/migrate/', 'sync/desktop/']) {
+      for (const f of ['index.js', 'index.cjs']) expect(readFileSync(path.join(root, 'dist', `${part}${f}`), 'utf8'), `${part}${f}`).not.toMatch(/(from|require\()\s*['"]firebase/);
+    }
   });
 
   it('resolves by its name from CommonJS', () => {

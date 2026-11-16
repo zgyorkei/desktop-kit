@@ -13,6 +13,10 @@ export default defineConfig({
     'store/index': 'src/store/index.ts',
     'drive/index': 'src/drive/index.ts',
     'drive/desktop/index': 'src/drive/desktop/index.ts',
+    'sync/index': 'src/sync/index.ts',
+    'sync/jobs/index': 'src/sync/jobs.ts',
+    'sync/migrate/index': 'src/sync/migrate.ts',
+    'sync/desktop/index': 'src/sync/desktop/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,
@@ -22,6 +26,7 @@ export default defineConfig({
   clean: true,
   sourcemap: false,
   splitting: false,
-  // Electron is the app's own (a peer dependency): never bundled.
-  external: ['electron'],
+  // Electron and Firebase are the app's own (peer dependencies): never bundled. The sync part only imports Firebase's
+  // types; the app passes its module in.
+  external: ['electron', 'firebase', /^firebase\//],
 });
