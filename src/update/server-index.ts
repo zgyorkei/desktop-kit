@@ -4,6 +4,7 @@ export {
   feedFileName,
   isOwner,
   nodeFeedHandler,
+  type FeedHandler,
   type FeedRequest,
   type FeedResponse,
   type FeedServerOptions,

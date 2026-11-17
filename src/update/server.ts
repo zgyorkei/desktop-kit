@@ -58,17 +58,27 @@ const answer = (status: number, body: string, headers: Record<string, string> = 
   body,
 });
 
+/** The feed's handler; `log` is where its failures go, and where nodeFeedHandler writes its own. */
+export type FeedHandler = ((req: FeedRequest) => Promise<FeedResponse>) & { readonly log?: (line: string) => void };
+
+const errorText = (e: unknown): string => (e instanceof Error ? (e.stack ?? e.message) : String(e));
+const consoleLog = (line: string): void => console.error(line);
+
 export function isOwner(user: VerifiedUser, owners: FeedServerOptions['owners']): boolean {
   if (owners.uids?.includes(user.uid)) return true;
   const email = user.email?.toLowerCase();
   return !!email && user.email_verified === true && (owners.emails ?? []).some((e) => e.toLowerCase() === email);
 }
 
-/** The feed's handler, free of any framework: GET or HEAD a feed file, signed in as an owner, gets a 302 to storage. */
-export function createFeedHandler(o: FeedServerOptions): (req: FeedRequest) => Promise<FeedResponse> {
+/**
+ * The feed's handler, free of any framework: GET or HEAD a feed file, signed in as an owner, gets a 302 to storage; a
+ * failed storage call is a 500 with no detail, its error in the log (the console without one).
+ */
+export function createFeedHandler(o: FeedServerOptions): FeedHandler {
   if (!o.owners.uids?.length && !o.owners.emails?.length) throw new Error('desktop-kit/update/server: name at least one owner');
   const log = o.log ?? (() => {});
-  return async (req) => {
+  const fail = o.log ?? consoleLog;
+  const handle = async (req: FeedRequest): Promise<FeedResponse> => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return answer(405, 'Method not allowed', { allow: 'GET, HEAD' });
     const file = feedFileName(req.file);
     if (!file) return answer(404, 'Not found');
@@ -84,24 +94,51 @@ export function createFeedHandler(o: FeedServerOptions): (req: FeedRequest) => P
       log(`update feed: ${file} refused to ${user.uid}`);
       return answer(403, 'Not yours');
     }
-    const url = await o.signedUrl(file);
+    let url: string | null;
+    try {
+      url = await o.signedUrl(file);
+    } catch (e) {
+      fail(`update feed: ${file} failed at the storage: ${errorText(e)}`);
+      return answer(500, 'Try again later');
+    }
     if (!url) return answer(404, 'Not found');
     log(`update feed: ${file} to ${user.uid}`);
     return answer(302, '', { location: url });
   };
+  return Object.assign(handle, { log: fail });
 }
 
 /**
  * The handler on Node's request and response (a Vercel Node function, Express): the file is the last part of the
- * path unless `fileOf` says (Express: `(req) => req.params.file`).
+ * path unless `fileOf` says (Express: `(req) => req.params.file`). The listener returns nothing: a throw or a rejection
+ * anywhere in it is caught, written to the handler's log (the console without one), and answered 500 with no detail,
+ * so the server keeps serving and no response is left open.
  */
 export function nodeFeedHandler(
-  handler: (req: FeedRequest) => Promise<FeedResponse>,
+  handler: FeedHandler,
   fileOf: (req: IncomingMessage) => string = (req) => (req.url ?? '').split('?')[0].split('/').pop() ?? ''
-): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
-  return async (req, res) => {
-    const r = await handler({ method: req.method ?? 'GET', file: fileOf(req), authorization: req.headers.authorization ?? null });
+): (req: IncomingMessage, res: ServerResponse) => void {
+  const log = handler.log ?? consoleLog;
+  const send = (req: IncomingMessage, res: ServerResponse, r: FeedResponse): void => {
     res.writeHead(r.status, r.headers);
     res.end(req.method === 'HEAD' ? undefined : r.body);
+  };
+  const serve = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    send(req, res, await handler({ method: req.method ?? 'GET', file: fileOf(req), authorization: req.headers.authorization ?? null }));
+  };
+  return (req, res) => {
+    serve(req, res).catch((e: unknown) => {
+      try {
+        log(`update feed: ${req.method ?? 'GET'} ${(req.url ?? '').split('?')[0]} failed: ${errorText(e)}`);
+      } catch {
+        // a failing log must not leave the response open
+      }
+      try {
+        if (!res.headersSent) send(req, res, answer(500, 'Try again later'));
+        else if (!res.writableEnded) res.end();
+      } catch {
+        res.destroy();
+      }
+    });
   };
 }

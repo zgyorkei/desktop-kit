@@ -96,4 +96,55 @@ describe('the feed on a Node server (a Vercel function or an Express route)', ()
     const head = await fetch(`${base}/latest.yml`, { method: 'HEAD', headers: { authorization: 'Bearer owner-token' }, redirect: 'manual' });
     expect(head.status).toBe(302);
   });
+
+  const listen = async (listener: http.RequestListener) => {
+    const s = http.createServer(listener);
+    await new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve));
+    return { base: `http://127.0.0.1:${(s.address() as AddressInfo).port}/api/updates`, close: () => new Promise((resolve) => s.close(resolve)) };
+  };
+  const owner = { headers: { authorization: 'Bearer owner-token' }, redirect: 'manual' as const };
+
+  it('answers 500 with no detail when the storage fails, logs why, and keeps serving', async () => {
+    const lines: string[] = [];
+    const failing = createFeedHandler(
+      options({
+        log: (l) => lines.push(l),
+        signedUrl: async (file) => {
+          if (file.startsWith('Broken')) throw new Error('storage: 503 Service Unavailable (backend error)');
+          return `https://storage.example/feed/${file}`;
+        },
+      })
+    );
+    const s = await listen(nodeFeedHandler(failing));
+    try {
+      const r = await fetch(`${s.base}/Broken-1.0.0.exe`, owner);
+      expect(r.status).toBe(500);
+      expect(r.headers.get('cache-control')).toBe('private, no-store');
+      expect(await r.text()).toBe('Try again later');
+      expect(lines).toEqual([expect.stringMatching(/^update feed: Broken-1\.0\.0\.exe failed at the storage: Error: storage: 503 Service Unavailable/)]);
+      const next = await fetch(`${s.base}/latest.yml`, owner);
+      expect(next.status).toBe(302);
+      expect(next.headers.get('location')).toBe('https://storage.example/feed/latest.yml');
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('answers 500 and keeps serving when the listener itself fails (a throwing fileOf), the error in the handler log', async () => {
+    const lines: string[] = [];
+    const fileOf = (req: http.IncomingMessage) => {
+      if (req.url?.includes('boom')) throw new Error('no file in the route');
+      return (req.url ?? '').split('/').pop() ?? '';
+    };
+    const s = await listen(nodeFeedHandler(createFeedHandler(options({ log: (l) => lines.push(l) })), fileOf));
+    try {
+      const r = await fetch(`${s.base}/boom.yml?x=1`, owner);
+      expect(r.status).toBe(500);
+      expect(await r.text()).toBe('Try again later');
+      expect(lines).toEqual([expect.stringMatching(/^update feed: GET \/api\/updates\/boom\.yml failed: Error: no file in the route/)]);
+      expect((await fetch(`${s.base}/latest.yml`, owner)).status).toBe(302);
+    } finally {
+      await s.close();
+    }
+  });
 });

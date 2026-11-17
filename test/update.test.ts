@@ -16,6 +16,7 @@ class FakeUpdater implements UpdaterLike {
   allowPrerelease = true;
   disableWebInstaller = false;
   requestHeaders: UpdaterLike['requestHeaders'] = null;
+  logger: UpdaterLike['logger'] = null;
   feed: GenericFeed | null = null;
   offered: string | null = '1.1.0';
   failCheck: Error | null = null;
@@ -27,12 +28,15 @@ class FakeUpdater implements UpdaterLike {
   }
   async checkForUpdates() {
     this.checks.push(String(this.requestHeaders?.authorization));
+    this.logger?.info('Checking for update');
     await new Promise((r) => setTimeout(r, 1));
     if (this.failCheck) throw this.failCheck;
     return this.offered ? { updateInfo: { version: this.offered, releaseDate: '2026-11-16T10:00:00.000Z', releaseNotes: 'Fixes' } } : null;
   }
   async downloadUpdate() {
     this.downloads.push(String(this.requestHeaders?.authorization));
+    // what electron-updater 6.8.11 logs when the blockmap download fails (the probe's case)
+    this.logger?.error('Cannot download differentially, fallback to full download: Error: Maximum allowed size is 50 MB');
     this.progress.forEach((f) => f({ percent: 50.4 }));
     return ['C:/cache/pending/App-Setup-1.1.0.exe'];
   }
@@ -77,6 +81,25 @@ describe('the app updates', () => {
     const { updater } = setup({ channel: 'beta' });
     expect(updater.feed).toEqual({ provider: 'generic', url: 'https://app.example/api/updates', channel: 'beta', useMultipleRangeRequest: false });
     expect(updater).toMatchObject({ autoDownload: false, autoInstallOnAppQuit: true, allowDowngrade: false, allowPrerelease: false, disableWebInstaller: true });
+    // no app log given: electron-updater keeps its own (the console)
+    expect(updater.logger).toBeNull();
+  });
+
+  it("writes electron-updater's own messages to the app's log, beside the kit's lines, with any token taken out", async () => {
+    const lines: string[] = [];
+    const log = { info: (l: string) => lines.push(`info ${l}`), warn: (l: string) => lines.push(`warn ${l}`), error: (l: string) => lines.push(`error ${l}`) };
+    const { u, updater } = setup({ log });
+    expect(await u.check()).toEqual({ kind: 'ready', version: '1.1.0' });
+    updater.logger?.warn('retrying with Bearer eyJhbGciOi.secret.part');
+    updater.logger?.error(new Error('net::ERR_CONNECTION_RESET'));
+    expect(lines.slice(0, 4)).toEqual([
+      'info electron-updater: Checking for update',
+      'error electron-updater: Cannot download differentially, fallback to full download: Error: Maximum allowed size is 50 MB',
+      'info Update 1.1.0 downloaded; it installs when the app quits',
+      'warn electron-updater: retrying with Bearer [redacted]',
+    ]);
+    expect(lines[4]).toMatch(/^error electron-updater: Error: net::ERR_CONNECTION_RESET\n/);
+    expect(lines).toHaveLength(5);
   });
 
   it('asks nothing of the feed when nobody is signed in', async () => {

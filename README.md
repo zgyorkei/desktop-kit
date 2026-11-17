@@ -647,6 +647,9 @@ updates.start(); // 15 s after start, then once a day; updates.check() for a men
 - **The state** (`onState`, `updates.state`): `checking`, `signed-out`, `up-to-date`, `available` (asking),
   `declined`, `downloading` (with its percent), `ready` (installs on quit), `newer-available` (macOS), `error` (the
   message with any token taken out).
+- **The app's log** (`log`): the kit's own lines and electron-updater's own messages (its `logger` pointed at the
+  app's log, each prefixed `electron-updater:`, any token taken out), so a differential download that fell back to
+  the full one shows there. Without `log`, electron-updater keeps writing to the console.
 - **macOS**: an unsigned app cannot update itself there (Squirrel.Mac needs signing). The kit reads
   `<channel>-mac.yml` itself, with the token, and on a newer version asks; yes opens the download page.
 
@@ -669,7 +672,10 @@ export default nodeFeedHandler(feed); // Express: app.get('/api/updates/:file', 
 
 GET or HEAD of a feed file (`<channel>.yml`, the installer, its `.blockmap`, a `.dmg` or `.zip`; no folders, no
 `..`): no token is 401, a token Firebase refuses is 401, anyone but an owner (by user id, or a verified e-mail) is
-403, an owner gets a 302 to the file's short-lived link, `Cache-Control: private, no-store`. electron-updater
+403, an owner gets a 302 to the file's short-lived link, `Cache-Control: private, no-store`. A failed storage
+call, or any other throw in the listener (a failing `fileOf`), is a 500 `Try again later` with no detail; the error
+goes to the handler's `log` (the console without one), the response is always ended and the server keeps serving
+(`nodeFeedHandler` returns a listener that returns nothing, so no promise reaches Node or Express). electron-updater
 follows that redirect and drops the token on the way to another origin (`authorization` and cookies are stripped
 on a cross-origin redirect), so the storage never sees it. Checked on 2026-11-16 with Electron 45.0.0 and
 electron-updater 6.8.11 against stand-in servers on 127.0.0.1: `latest.yml`, the blockmap and the installer each

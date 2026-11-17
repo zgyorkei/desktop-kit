@@ -11,10 +11,19 @@ export interface UpdaterLike {
   allowPrerelease: boolean;
   disableWebInstaller: boolean;
   requestHeaders: Record<string, string | number | readonly string[] | undefined> | null;
+  /** Where electron-updater writes its own messages (the console by default); the kit points it at the app's log. */
+  logger: UpdaterLogger | null;
   setFeedURL(options: GenericFeed): void;
   checkForUpdates(): Promise<{ updateInfo: { version: string; releaseDate?: string; releaseNotes?: unknown } } | null>;
   downloadUpdate(): Promise<string[]>;
   on(event: 'download-progress', listener: (progress: { percent: number }) => void): unknown;
+}
+
+/** electron-updater's logger: each call a string or an Error. */
+export interface UpdaterLogger {
+  info(message?: unknown): void;
+  warn(message?: unknown): void;
+  error(message?: unknown): void;
 }
 
 /** electron-updater's generic feed, as the kit configures it (also written into app-update.yml by packaging). */
@@ -77,6 +86,7 @@ export interface UpdaterOptions {
   /** The first check this long after start (default 15 s), then one every `everyMs` (default a day). */
   firstCheckMs?: number;
   everyMs?: number;
+  /** The app's log: the kit's own lines and electron-updater's messages (without one, electron-updater keeps its console). */
   log?: UpdateLog;
   onState?: (state: UpdateState) => void;
   /** Tests: the macOS feed read (default fetch). */
@@ -94,6 +104,15 @@ export interface AppUpdates {
 
 const DAY = 24 * 60 * 60 * 1000;
 const redact = (text: string): string => text.replace(/Bearer\s+[^\s"',]+/gi, 'Bearer [redacted]');
+const logText = (m: unknown): string => redact(m instanceof Error ? (m.stack ?? m.message) : String(m ?? ''));
+
+/** electron-updater's messages to the app's log, prefixed, with any token taken out. */
+const updaterLogger = (log: UpdateLog): UpdaterLogger => ({
+  info: (m) => log.info(`electron-updater: ${logText(m)}`),
+  warn: (m) => log.warn(`electron-updater: ${logText(m)}`),
+  error: (m) => log.error(`electron-updater: ${logText(m)}`),
+});
+
 const notes = (n: unknown): string | null =>
   typeof n === 'string' ? n : Array.isArray(n) ? n.map((x) => (x as { note?: string })?.note ?? '').join('\n') || null : null;
 
@@ -131,6 +150,7 @@ export function createUpdater(o: UpdaterOptions): AppUpdates {
     u.allowDowngrade = false;
     u.allowPrerelease = false;
     u.disableWebInstaller = true;
+    if (o.log) u.logger = updaterLogger(o.log);
     u.setFeedURL({ provider: 'generic', url: feed, channel, useMultipleRangeRequest: false });
     u.on('download-progress', (p) => {
       if (state.kind === 'downloading') set({ ...state, percent: Math.round(p.percent ?? 0) });

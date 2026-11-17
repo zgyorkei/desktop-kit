@@ -7,6 +7,7 @@ export {
   type UpdateLog,
   type UpdateOffer,
   type UpdaterLike,
+  type UpdaterLogger,
   type UpdaterOptions,
   type UpdateState,
 } from './updater';
