@@ -1,0 +1,125 @@
+{
+  "source": "APPS.CHROME.PLAN (docs/research/APPS.CHROME.md). NOT added to the store: M adds these once the user okays the plan.",
+  "items": [
+    {
+      "key": "CHROME.KIT",
+      "title": "A shared Chrome launcher: Chrome first, Edge when Chrome is absent, one window per installed app",
+      "repository": "C:/git_personal/pwa-kit",
+      "complexity": 2,
+      "minutes": 60,
+      "after": ["SKB.V1.CHROME-APP"],
+      "needs": [],
+      "prompt": "Repository: C:/git_personal/pwa-kit (commit locally, never push). Move the Chrome launcher that Skuggbyrån uses into a shared module: appBrowser(deps: {chrome?, edge?, find?}) returns the installed Chrome first and Microsoft Edge when Chrome is absent (the code is in commit a32a92d on branch item/SKB.V1.CHROME-APP of C:/git_accenture/ai-agent-orchestrator, src/windowLaunch.ts; read it there with git show, do not check that branch out in its main checkout). Add openApp({url, appId, width, height}) that starts the browser with --app=<url> (or --app-id for an installed app), --window-size and --profile-directory, never a debugging flag (refuse any argument that starts with --remote-debugging or --inspect). Tests: the Chrome-first and Edge-fallback choice with fake finders, and a refusal of debugging flags. Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.SM.INSTALL",
+      "title": "SmakMal opens as a Chrome app: installed from its site, one window, the same behaviour",
+      "repository": "C:/git_personal/smakmal",
+      "complexity": 3,
+      "minutes": 90,
+      "after": ["CHROME.KIT", "SM.PWA.ON-KIT"],
+      "needs": ["the user's first install check in Chrome (CHROME.LIVE-CHECK)"],
+      "prompt": "Repository: C:/git_personal/smakmal (commit locally, never push). SmakMal's website is already its PWA (after SM.PWA.ON-KIT, pwa-kit's manifest and service worker). Add a small install step: a script-free launch helper that opens https://<the site> with the shared launcher (CHROME.KIT's openApp from pwa-kit) as an installed app with its own app-id, Chrome first and Edge when Chrome is absent. The install steps on the page say: open the site in Chrome, install from the address bar, then the launcher. Nothing is packaged, no Electron code is removed in this item. Keep the sign-in and the Gemini /api unchanged; the local Claude route (SM.CLAUDE-LOCAL) is not part of this item. Tests and typecheck green; npm run lint and npm run build last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.LT.INSTALL",
+      "title": "Brick Tracker opens as a Chrome app: installed from its site, one window, sign-in and offline unchanged",
+      "repository": "C:/git_personal/lego-tracker",
+      "complexity": 3,
+      "minutes": 90,
+      "after": ["CHROME.KIT", "LT.PWA.ON-KIT"],
+      "needs": ["the user's first install check in Chrome (CHROME.LIVE-CHECK)"],
+      "prompt": "Repository: C:/git_personal/lego-tracker (commit locally, never push). Brick Tracker's site is its PWA (after LT.PWA.ON-KIT). Add the same install step as SmakMal's: the shared launcher (openApp from pwa-kit, CHROME.KIT) opens the site as an installed Chrome app with its own app-id, Chrome first and Edge when Chrome is absent. Sign-in (Firebase, the browser flow), offline reading from the Firestore cache and the install steps stay unchanged. The desktop/ folder is not removed in this item. Tests and typecheck green; npm run lint and npm run build last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.BT.INSTALL",
+      "title": "BrickBudget opens as a Chrome app: installed from its phone page's site, one window",
+      "repository": "C:/git_personal/budget-tracker",
+      "complexity": 3,
+      "minutes": 90,
+      "after": ["CHROME.KIT", "BT.PWA.ACTIONS"],
+      "needs": ["the user's first install check in Chrome (CHROME.LIVE-CHECK)"],
+      "prompt": "Repository: C:/git_personal/budget-tracker (commit locally, never push). BrickBudget's phone page is its PWA (after BT.PWA.ACTIONS, pwa-kit's manifest and service worker). Add the same install step: the shared launcher (openApp from pwa-kit, CHROME.KIT) opens the site as an installed Chrome app with its own app-id, Chrome first and Edge when Chrome is absent. Sign-in (the lasting sign-in of BT.SIGNIN-LASTS), the move and undo (BT.MOVE.WEB) and the install steps stay unchanged. The electron/ folder is not removed in this item. Tests and typecheck green; npm run lint and npm run build last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.SERVICE",
+      "title": "A small local Node service started at sign-in, on 127.0.0.1 only, with the per-machine switch",
+      "repository": "C:/git_personal/desktop-kit",
+      "complexity": 4,
+      "minutes": 150,
+      "after": ["APPS.SERVICES", "DK.SERVICES-SWITCH", "CHROME.KIT"],
+      "needs": ["the user picks the machine that runs it first (the mini PC, Recommended), CHROME.LIVE-CHECK"],
+      "prompt": "Repository: C:/git_personal/desktop-kit (commit locally, never push). Build the local service that the Chrome apps use for scraping and timed jobs: a plain Node program (not a packaged exe; the unsigned-installer rule applies), listening on 127.0.0.1 only, started at sign-in the way SKB's broker starts (a Task Scheduler entry or a Startup entry that runs node on a script in the repository). Its services are registered by name (each app adds its own), and each service is on or off through the per-machine switch (DK.SERVICES-SWITCH, a file in the user's profile, never in the repository). Provide: start, stop, status, a log file, and a health route for the Chrome app (GET only, no secrets in responses). It never starts a browser with a debugging port and never uses connectOverCDP; scrapers run through desktop-kit/scraper (Playwright over its pipe). Tests: the switch, the health route, the refusal to bind anything but 127.0.0.1, and that a disabled service never starts. Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.LT.REFRESH",
+      "title": "Brick Tracker's 04:00 refresh and shop scraper run in the local service, not in an Electron window",
+      "repository": "C:/git_personal/lego-tracker",
+      "complexity": 4,
+      "minutes": 150,
+      "after": ["CHROME.SERVICE", "CHROME.LT.INSTALL", "APPS.SCRAPER"],
+      "needs": ["the user's OK on the 04:00 time and the machine (CHROME.LIVE-CHECK)"],
+      "prompt": "Repository: C:/git_personal/lego-tracker (commit locally, never push). Move the 04:00 refresh (desktop/src/App.tsx around line 776, and the scraper in desktop/src/scraper/engine.ts) into a service registered with the local service (CHROME.SERVICE in desktop-kit): the scraping uses desktop-kit/scraper (installed Edge or Chrome, or the staged Chromium; Playwright over its pipe, never a debugging port, never _electron.launch). The Chrome app shows the last refresh and a Refresh now button that calls the local health-checked route on 127.0.0.1. Results go to Firestore as today. The desktop/ Electron window is not removed in this item. Tests with fixture pages on 127.0.0.1 (run as one heavy job: node C:/git_accenture/ai-agent-orchestrator/out/cli/aao.cjs run --heavy -- <test command>). Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.BT.JOBS",
+      "title": "BrickBudget's price checks and lookups run in the local service; the movie check and deal alerts on Vercel",
+      "repository": "C:/git_personal/budget-tracker",
+      "complexity": 4,
+      "minutes": 180,
+      "after": ["CHROME.SERVICE", "CHROME.BT.INSTALL", "BT.NOTIFY.PUSH-BASE", "BT.NOTIFY.MOVIES", "BT.NOTIFY.DEALS"],
+      "needs": ["the user's OK on which jobs run where (the split in APPS.CHROME.md section 2)"],
+      "prompt": "Repository: C:/git_personal/budget-tracker (commit locally, never push). Split BrickBudget's background work out of electron/background.cjs: (1) the shop lookups and price checks (electron/productLookup.cjs, shopSearch.cjs, arukereso.cjs) run as a service in the local service (CHROME.SERVICE), using desktop-kit/scraper; (2) the movie check (src/services/movies.ts, TMDB) and the deal alerts (src/services/dealNotifications.ts) run as Vercel functions on a schedule, with Web Push through pwa-kit push/server (404/410 treated as gone). No credential is written in code or in a file in the repository; keys stay in Vercel's environment and the local profile. The electron/ folder is not removed in this item. Tests with fixture pages on 127.0.0.1 and mocked TMDB; heavy browser tests as one job (node C:/git_accenture/ai-agent-orchestrator/out/cli/aao.cjs run --heavy -- <test command>). Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.SM.CLAUDE",
+      "title": "SmakMal's Claude route answered by the local service on the PC, only where a local Claude login exists",
+      "repository": "C:/git_personal/smakmal",
+      "complexity": 3,
+      "minutes": 90,
+      "after": ["CHROME.SERVICE", "CHROME.SM.INSTALL"],
+      "needs": ["the user's yes that the PC keeps the Claude route (otherwise this item is dropped)"],
+      "prompt": "Repository: C:/git_personal/smakmal (commit locally, never push). Only if the user chose it: the local service (CHROME.SERVICE) answers SmakMal's /api with the Claude route (the same route SM.CLAUDE-LOCAL builds in lib/server-api.ts) when a local Claude login exists on that PC, and otherwise forwards to the website's /api (Gemini, SM.SEC-KEY). The Chrome app calls the local service on 127.0.0.1 when it is up and the website's /api when it is not. Never a key or a credential in code, a package or a log; no credential file is copied to any other machine (the mini PC gets Gemini only, decision 3 of 2026-11-17). Tests with the credential route stubbed. Typecheck, lint and build green. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.DATA",
+      "title": "The one-time data moves: Brick Tracker's local files into Firestore, BrickBudget's Drive data into its Firestore project",
+      "repository": "C:/git_personal/lego-tracker",
+      "complexity": 4,
+      "minutes": 150,
+      "after": ["BT.SYNC.ON-KIT", "LT.SYNC.ON-KIT", "SM.SYNC.ON-KIT", "CHROME.LT.INSTALL", "CHROME.BT.INSTALL"],
+      "needs": ["the user's OK on keeping the Drive copy as a backup until he says drop", "the user runs the import once on his PC (CHROME.LIVE-CHECK)"],
+      "prompt": "Repository: C:/git_personal/lego-tracker (commit locally, never push); then the same for C:/git_personal/budget-tracker in its own commit. Brick Tracker: an import in the Chrome app's first run ('import from this PC') reads the local file store (desktop-kit store, files.ts export) into Firestore once, with a marker in Firestore so it never imports twice; the Drive mailbox is not read (dropped by the user's pick). BrickBudget: a one-time import of the Drive data (the data webSync.ts reads) into its own Firestore project (BT.SYNC.ON-KIT); Drive is left untouched. Firestore rules are not changed (a rules change is published by the user). No credential in code or logs. Tests with the Firestore calls mocked. Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.BADGE",
+      "title": "The icon counts: new films, deals and magazines on the installed Chrome app's icon (Badging API)",
+      "repository": "C:/git_personal/pwa-kit",
+      "complexity": 2,
+      "minutes": 45,
+      "after": ["CHROME.BT.INSTALL", "BT.NOTIFY.DESIGN"],
+      "needs": ["the user's pick of the look (BT.NOTIFY.DESIGN)"],
+      "prompt": "Repository: C:/git_personal/pwa-kit (commit locally, never push). Add a small badge module: setBadge(count) and clearBadge() around navigator.setAppBadge and navigator.clearAppBadge, with feature detection (no badge where the API is absent, such as iPhone home screens, and no error). Tests with a fake navigator. Then BrickBudget uses it for the count of new films and current deals (BT.NOTIFY.MOVIES, BT.NOTIFY.DEALS) in a separate commit in C:/git_personal/budget-tracker, only after the user's pick of the look. Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.RETIRE",
+      "title": "The Electron builds and their updater retired from the three apps, after the user's go",
+      "repository": "C:/git_personal/desktop-kit",
+      "complexity": 3,
+      "minutes": 90,
+      "after": ["CHROME.LT.REFRESH", "CHROME.BT.JOBS", "CHROME.SM.INSTALL", "CHROME.LIVE-CHECK", "APPS.RETIRE"],
+      "needs": ["the user's go on the retirement, and his drop picks for the items in APPS.CHROME.md section 4"],
+      "prompt": "Repository: C:/git_personal/desktop-kit (commit locally, never push), then each app's own repository in its own commit (smakmal, lego-tracker, budget-tracker): remove the Electron builds and their packaging scripts, the electron-updater wiring (desktop-kit/update) and the desktop-only sign-in (desktop-kit google-signin) from the three apps, only for the parts the user has dropped in his answers. Keep the local service, the scraper and the store's export. Nothing is packaged, no installer is built, no freshly packaged exe is launched. Typecheck, tests, lint and build last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.LIVE-CHECK",
+      "title": "The user's own check of each Chrome app: install, sign in, the data shows, a scrape or a refresh runs on the mini PC",
+      "repository": "none (the user's own check)",
+      "complexity": 1,
+      "minutes": 30,
+      "after": ["CHROME.SM.INSTALL", "CHROME.LT.INSTALL", "CHROME.BT.INSTALL", "CHROME.SERVICE"],
+      "needs": ["the user, at the PC: install each app in Chrome, sign in, check the data and one refresh or price check"],
+      "prompt": "The user does this check himself; no agent launches a browser with a debugging port or a freshly packaged exe. For each Chrome app (SmakMal, Brick Tracker, BrickBudget): install it from its site in Chrome (Edge when Chrome is absent), sign in, check the data is there, and run one refresh or price check through the local service on the mini PC. Report the result through M's chat; the agent records the user's words and closes the item only on them. No em or en dash."
+    }
+  ]
+}

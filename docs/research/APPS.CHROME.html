@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>APPS.CHROME.PLAN: SmakMal, Brick Tracker and BrickBudget as Chrome apps</title>
+<style>
+  :root { --ink:#1d2330; --muted:#5b6475; --line:#d9dee8; --bg:#f6f7fb; --card:#ffffff; --accent:#2f6fde; --rec:#1f8a4c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.55 system-ui, "Segoe UI", Arial, sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width: 900px; margin: 0 auto; padding: 32px 20px 80px; }
+  h1 { font-size: 26px; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 36px 0 10px; border-bottom: 2px solid var(--line); padding-bottom: 4px; }
+  h3 { font-size: 17px; margin: 20px 0 6px; }
+  p, li { margin: 6px 0; }
+  .lede { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 12px 0; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { background: #eef1f7; }
+  code { background: #eef1f7; padding: 1px 5px; border-radius: 4px; font-size: 14px; }
+  .tag { display:inline-block; font-size:12px; padding:1px 7px; border-radius:10px; background:#eef1f7; color:var(--muted); }
+  .q { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 14px 0; }
+  .q h3 { margin-top: 0; }
+  .opt { display:block; border:1px solid var(--line); border-radius:8px; padding:9px 12px; margin:7px 0; cursor:pointer; }
+  .opt input { margin-right: 8px; }
+  .opt .rec { color: var(--rec); font-weight: 600; font-size: 13px; margin-left: 6px; }
+  .opt small { display:block; color: var(--muted); margin-left: 24px; }
+  textarea { width: 100%; min-height: 56px; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; margin-top: 8px; }
+  label.cm { display:block; font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .bar { position: sticky; bottom: 0; background: var(--card); border-top: 1px solid var(--line); padding: 12px 0; margin-top: 30px; display:flex; gap:10px; align-items:center; flex-wrap: wrap; }
+  button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.alt { background: #fff; color: var(--accent); }
+  #status { color: var(--muted); font-size: 14px; }
+  .note { font-size: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>SmakMal, Brick Tracker and BrickBudget as Chrome apps</h1>
+  <p class="lede">Item APPS.CHROME.PLAN. Research and plan only: no app code was changed, nothing was packaged, nothing was pushed. The full analysis is in <code>docs/research/APPS.CHROME.md</code>; the new items are in <code>docs/research/APPS.CHROME.plan.json</code> and are not in the store yet.</p>
+
+  <h2>The short version</h2>
+  <div class="card">
+    <p><b>Why:</b> you said, 2026-11-20, "I want my apps moved to chrome app as well", following the Electron updater question. Skuggbyrån already installs as a Chrome app (SKB v1), and your apps would follow the same way.</p>
+    <p><b>What moves:</b> the window, the lists, sign-in and offline reading all work as an installed Chrome app from each app's own site. The site is the update, so the Electron updater goes.</p>
+    <p><b>What cannot run in a browser:</b> the shop scraping (Brick Tracker's 04:00 refresh, BrickBudget's lookups and price checks) and the desktop tray. These need one small local Node service started at sign-in, on the always-on mini PC. The movie check, deal alerts and reminders can run on Vercel.</p>
+    <p><b>Data:</b> Firestore stays. Brick Tracker's local files and BrickBudget's Drive data are moved once into Firestore. No installer is needed for the mini PC.</p>
+  </div>
+
+  <h2>Per app</h2>
+  <table>
+    <tr><th>App</th><th>Electron does that the web does not</th><th>As a Chrome app</th><th>Needs a local service</th></tr>
+    <tr><td><b>SmakMal</b></td><td>Local server for <code>/api</code>; local Claude route on the PC; on-disk cache</td><td>Installed from its site; Gemini on Vercel; the browser's cache</td><td>Only for the local Claude route (optional)</td></tr>
+    <tr><td><b>Brick Tracker</b></td><td>Tray, start at sign-in, the 04:00 refresh and scraper; local files</td><td>Lists, sign-in, offline reading; Firestore as the store</td><td>Yes: the 04:00 refresh and the scraper</td></tr>
+    <tr><td><b>BrickBudget</b></td><td>Tray, background price checks, shop lookups; Drive as the data owner</td><td>Phone page is already a PWA; the Chrome app takes the same page; badge counts</td><td>Yes: price checks and lookups. Movie check and deal alerts can run on Vercel</td></tr>
+  </table>
+
+  <h2>Where it is served, how it installs, how it updates</h2>
+  <div class="card">
+    <p><b>Served from:</b> each app's Vercel site. Localhost only for the local service, never for the UI.</p>
+    <p><b>Installs:</b> Chrome first; Edge when Chrome is absent (the same order as SKB's <code>appBrowser()</code>, which is in commit a32a92d on branch <code>item/SKB.V1.CHROME-APP</code>, not on the main HEAD). Each app gets its own window and icon; never a debugging port.</p>
+    <p><b>Updates:</b> a deploy on Vercel is the update (the service worker picks it up). The local service is updated by its git tag on the machine that runs it. No electron-updater, no code signing.</p>
+    <p><b>Data:</b> SmakMal needs no move. Brick Tracker's local files are imported once into Firestore; BrickBudget's Drive data is imported once into its own Firestore project. Drive is kept as a backup until you say drop.</p>
+  </div>
+
+  <h2>Open items the move changes</h2>
+  <p class="note">Proposals only. You keep, re-scope or drop; the agent drops nothing. Full reasons are in section 4 of the analysis.</p>
+  <table>
+    <tr><th>Item</th><th>Proposal</th><th>Why</th></tr>
+    <tr><td>APPS.SM, APPS.MACOS</td><td><span class="tag">propose drop</span></td><td>No updater, no mac installer; the site and Chrome cover both.</td></tr>
+    <tr><td>APPS.LT, APPS.BT</td><td><span class="tag">re-scope</span></td><td>Keep the scraping and timed jobs as the local service's work; drop the updater and window parts.</td></tr>
+    <tr><td>APPS.TEMPLATE, APPS.SERVICES</td><td><span class="tag">re-scope</span></td><td>The starter becomes PWA plus optional local service; services run as a Node process at sign-in.</td></tr>
+    <tr><td>APPS.RETIRE</td><td><span class="tag">keep, re-scope</span></td><td>Where the Electron parts (shell, packaging, update, Drive) are retired after the move.</td></tr>
+    <tr><td>LT.DESKTOP-KIT, BT.DESKTOP-KIT</td><td><span class="tag">propose drop</span></td><td>The desktop window and tray go with the Electron app.</td></tr>
+    <tr><td>DK.RELEASE</td><td><span class="tag">re-scope</span></td><td>The git tag now pins the local service on the mini PC, not installers.</td></tr>
+    <tr><td>DK.SERVICES-SWITCH</td><td><span class="tag">keep, re-scope</span></td><td>The per-machine switch turns the local service on or off.</td></tr>
+    <tr><td>DK.BUNDLE</td><td><span class="tag">propose drop</span></td><td>No installer to move; the mini PC runs the service from the git tag, with no Claude credential (decision 3).</td></tr>
+    <tr><td>BT.NOTIFY.PUSH-BASE, BT.NOTIFY.MOVIES, BT.NOTIFY.DEALS, BT.NOTIFY.DESIGN, BT.MAG.NOTIFY</td><td><span class="tag">keep, re-scope</span></td><td>Web Push and the Chrome app's icon count (Badging) replace the tray and desktop notifications.</td></tr>
+    <tr><td>BT.SYNC.ON-KIT, LT.SYNC.ON-KIT, SM.SYNC.ON-KIT</td><td><span class="tag">keep</span> (SM re-scoped)</td><td>Firestore from the browser; SmakMal's local backup becomes the browser cache.</td></tr>
+    <tr><td>BT.REBUILD-UNDO</td><td><span class="tag">propose drop</span></td><td>It rebuilds the Electron desktop that goes away; the move and undo are in the web app.</td></tr>
+    <tr><td>SM.PWA.ON-KIT, LT.PWA.ON-KIT, BT.PWA.ACTIONS, BT.PWA.SHARE, SM.PWA.DEPLOY-TODAY, SM.HEADER-390.DESKTOP</td><td><span class="tag">keep</span></td><td>These are the base of the Chrome apps.</td></tr>
+    <tr><td>SKB.WINAPPS-PLAN</td><td><span class="tag">re-scope</span></td><td>The three personal apps are answered here (question 8).</td></tr>
+    <tr><td>SKB.RETIRE-INSTALLERS, SKB.CHECK, APPS.SCRAPER.CLEANUP, IDEA-e0f268.DEPLOY</td><td><span class="tag">keep</span></td><td>Not affected, or the scraper stays in the local service.</td></tr>
+    <tr><td>DK.SYNC.AUDIT, LT.REBUILD-SOURCES, APPS.TAURI-SPIKE</td><td><span class="tag">not in the store</span></td><td>Named in notes or the plan but not found; nothing to change.</td></tr>
+  </table>
+
+  <h2>Questions</h2>
+  <p class="note">Pick one option per question (one is marked Recommended). Each question has an optional comment box. The last box is for anything else. Then use Copy or Save below: both include every comment, labelled by question.</p>
+
+  <div class="q" data-q="Q1 Where the Chrome apps' pages are served from">
+    <h3>1. Where the Chrome apps' pages are served from</h3>
+    <label class="opt"><input type="radio" name="q1" value="Each app's Vercel site"> Each app's Vercel site <span class="rec">Recommended</span><small>The Chrome app opens the same https address; nothing to ship for the UI.</small></label>
+    <label class="opt"><input type="radio" name="q1" value="Localhost from the local service"> Localhost from the local service<small>The local service serves the pages too. More moving parts, and it only works while that machine is on.</small></label>
+    <label class="cm">Your comment (optional)</label><textarea data-c="Q1"></textarea>
+  </div>
+
+  <div class="q" data-q="Q2 Where the local service runs (scraping and timed jobs)">
+    <h3>2. Where the local service runs (scraping and timed jobs)</h3>
+    <label class="opt"><input type="radio" name="q2" value="The always-on mini PC"> The always-on mini PC <span class="rec">Recommended</span><small>The phone always gets its refreshes and pushes; it gets the service from the git tag, no installer.</small></label>
+    <label class="opt"><input type="radio" name="q2" value="Your own PC only"> Your own PC only<small>Works only while your PC is on and signed in.</small></label>
+    <label class="opt"><input type="radio" name="q2" value="Vercel only (no scraping)"> Vercel only (no scraping)<small>Cloud jobs only; the shop scraping and the 04:00 refresh would stop.</small></label>
+    <label class="cm">Your comment (optional)</label><textarea data-c="Q2"></textarea>
+  </div>
+
+  <div class="q" data-q="Q3 The Claude route on your PC (SmakMal)">
+    <h3>3. The Claude route on your PC (SmakMal)</h3>
+    <label class="opt"><input type="radio" name="q3" value="Gemini only, no local Claude route"> Gemini only, no local Claude route <span class="rec">Recommended</span><small>The Chrome app uses the website's <code>/api</code> (Gemini) everywhere, as the mini PC does already.</small></label>
+    <label class="opt"><input type="radio" name="q3" value="Keep the Claude route on the PC via the local service"> Keep the Claude route on the PC via the local service<small>Only on your PC, when its local Claude login exists. No credential is copied anywhere.</small></label>
+    <label class="cm">Your comment (optional)</label><textarea data-c="Q3"></textarea>
+  </div>
+
+  <div class="q" data-q="Q4 The browser that opens the Chrome apps">
+    <h3>4. The browser that opens the Chrome apps</h3>
+    <label class="opt"><input type="radio" name="q4" value="Chrome first, Edge when Chrome is absent"> Chrome first, Edge when Chrome is absent <span class="rec">Recommended</span><small>As SKB's <code>appBrowser()</code>.</small></label>
+    <label class="opt"><input type="radio" name="q4" value="Edge only"> Edge only<small>Simpler, but Chrome is the browser the apps are built for.</small></label>
+    <label class="cm">Your comment (optional)</label><textarea data-c="Q4"></textarea>
+  </div>
+
+  <div class="q" data-q="Q5 Electron builds after the Chrome apps pass your live check">
+    <h3>5. Electron builds after the Chrome apps pass your live check</h3>
+    <label class="opt"><input type="radio" name="q5" value="Retire the Electron builds (CHROME.RETIRE)"> Retire the Electron builds (CHROME.RETIRE) <span class="rec">Recommended</span><small>Done only after your go, for each app that passed.</small></label>
+    <label class="opt"><input type="radio" name="q5" value="Keep the Electron builds as a fallback"> Keep the Electron builds as a fallback<small>Two versions to maintain; the updater stays.</small></label>
+    <label class="cm">Your comment (optional)</label><textarea data-c="Q5"></textarea>
+  </div>
+
+  <div class="q" data-q="Q6 The Electron updater (APPS.UPDATE) and the mini-PC installer (DK.BUNDLE)">
+    <h3>6. The Electron updater (APPS.UPDATE) and the mini-PC installer (DK.BUNDLE)</h3>
+    <label class="opt"><input type="radio" name="q6" value="Drop both"> Drop both <span class="rec">Recommended</span><small>The site is the update; the mini PC runs the service from the git tag.</small></label>
+    <label class="opt"><input type="radio" name="q6" value="Keep both for now"> Keep both for now<small>Only until the Chrome apps work, then drop.</small></label>
+    <label class="cm">Your comment (optional)</label><textarea data-c="Q6"></textarea>
+  </div>
+
+  <div class="q" data-q="Q7 The order of the three apps">
+    <h3>7. The order of the three apps</h3>
+    <label class="opt"><input type="radio" name="q7" value="SmakMal first, then Brick Tracker, then BrickBudget"> SmakMal first, then Brick Tracker, then BrickBudget <span class="rec">Recommended</span><small>SmakMal needs no local service, so it proves the Chrome path first.</small></label>
+    <label class="opt"><input type="radio" name="q7" value="All three at once"> All three at once<small>Faster on paper, more to check at the same time.</small></label>
+    <label class="cm">Your comment (optional)</label><textarea data-c="Q7"></textarea>
+  </div>
+
+  <div class="q" data-q="Q8 The personal apps in SKB.WINAPPS-PLAN">
+    <h3>8. The personal apps in SKB.WINAPPS-PLAN</h3>
+    <label class="opt"><input type="radio" name="q8" value="Covered by this plan; SKB.WINAPPS-PLAN covers the other Windows apps only"> Covered by this plan; SKB.WINAPPS-PLAN covers the other Windows apps only <span class="rec">Recommended</span></label>
+    <label class="opt"><input type="radio" name="q8" value="Include the personal apps in SKB.WINAPPS-PLAN as well"> Include the personal apps in SKB.WINAPPS-PLAN as well</label>
+    <label class="cm">Your comment (optional)</label><textarea data-c="Q8"></textarea>
+  </div>
+
+  <div class="q" data-q="Additional comments">
+    <h3>Additional comments</h3>
+    <textarea data-c="Additional comments" style="min-height:110px"></textarea>
+  </div>
+
+  <div class="bar">
+    <button id="copy">Copy answers</button>
+    <button id="save" class="alt">Save as text file</button>
+    <span id="status"></span>
+  </div>
+</main>
+
+<script>
+(function () {
+  function collect() {
+    var lines = ["APPS.CHROME.PLAN answers", ""];
+    var qs = document.querySelectorAll(".q");
+    for (var i = 0; i < qs.length; i++) {
+      var box = qs[i];
+      var title = box.getAttribute("data-q");
+      var radio = box.querySelector("input[type=radio]");
+      var chosen = "";
+      if (radio) {
+        var checked = box.querySelector("input[type=radio]:checked");
+        chosen = checked ? checked.value : "(no option picked)";
+      }
+      var ta = box.querySelector("textarea");
+      var comment = ta ? ta.value.trim() : "";
+      lines.push(title + ": " + (radio ? chosen : ""));
+      if (comment) lines.push("  Comment: " + comment);
+      lines.push("");
+    }
+    return lines.join("\n");
+  }
+  var status = document.getElementById("status");
+  document.getElementById("copy").addEventListener("click", function () {
+    var text = collect();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { status.textContent = "Copied."; },
+        function () { status.textContent = "Copy was refused; use Save."; });
+    } else {
+      status.textContent = "Copy is not available here; use Save.";
+    }
+  });
+  document.getElementById("save").addEventListener("click", function () {
+    var blob = new Blob([collect()], { type: "text/plain" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "APPS.CHROME-answers.txt";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    status.textContent = "Saved.";
+  });
+})();
+</script>
+</body>
+</html>
