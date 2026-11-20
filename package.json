@@ -147,9 +147,23 @@
         "default": "./dist/update/server/index.cjs"
       }
     },
+    "./service": {
+      "import": {
+        "types": "./dist/service/index.d.ts",
+        "default": "./dist/service/index.js"
+      },
+      "require": {
+        "types": "./dist/service/index.d.cts",
+        "default": "./dist/service/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
+  "bin": {
+    "desktop-kit-service": "bin/desktop-kit-service.mjs"
+  },
   "files": [
+    "bin",
     "dist",
     "stubs",
     "installer",

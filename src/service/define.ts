@@ -1,0 +1,93 @@
+import type { ApiHandler } from '../shell/server';
+import type { LeaseHolder } from './lease';
+import type { Logger } from './log';
+import { assertName, type ServiceKind } from './profile';
+
+// What an app hands the service: a module whose default export (or `service` export) is a ServiceDefinition. The
+// module is imported only while the switch has the service on, so its top level only defines; the work starts in
+// start(). A scraper reads its pages through desktop-kit/scraper (Playwright over its pipe), never a browser of its own
+// with a debugging port.
+
+export interface ServiceContext {
+  name: string;
+  app: string;
+  kind: ServiceKind;
+  machine: LeaseHolder;
+  /** The service's lines in the service's log. */
+  log: Logger;
+  /** Aborted when the service is stopped (switched off, the lease lost, the service stopping). */
+  signal: AbortSignal;
+  /** A folder of the service's own in the profile (its state, a scraper's browser profiles). */
+  dataDir: string;
+  /** Runs `job` every `ms` (at least a second), never two at once, until the service stops. */
+  every(ms: number, job: (signal: AbortSignal) => unknown): void;
+  /**
+   * Runs `job` once a day at or after `at` (local "HH:MM"), also on the first check after the PC wakes past it. For a
+   * leased service each day's run is claimed through the lease first, so a hand-over between machines runs it once.
+   */
+  daily(at: string, job: (signal: AbortSignal) => unknown, options?: { name?: string }): void;
+}
+
+/** A started service: what to call to stop it, and its routes (mounted at /services/<name>/). */
+export interface RunningService {
+  stop?(): void | Promise<void>;
+  http?: ApiHandler;
+}
+
+export interface ServiceDefinition {
+  /** The name it is registered and switched by (lower case, digits, hyphens). */
+  name: string;
+  /** The app it belongs to: its lease is the app's. */
+  app: string;
+  /** 'leased': a timed job or a scraper, runs only where the app's lease is held. 'local': answers on this PC, never leased. */
+  kind: ServiceKind;
+  description?: string;
+  start(context: ServiceContext): RunningService | void | Promise<RunningService | void>;
+}
+
+/** Checks a definition and returns it (a service module's default export). */
+export function defineService<T extends ServiceDefinition>(definition: T): T {
+  assertDefinition(definition);
+  return definition;
+}
+
+export function assertDefinition(d: unknown): asserts d is ServiceDefinition {
+  if (typeof d !== 'object' || d === null) throw new Error('desktop-kit/service: a service definition is an object');
+  const def = d as Partial<ServiceDefinition>;
+  assertName(def.name);
+  assertName(def.app, 'app');
+  if (def.kind !== 'leased' && def.kind !== 'local') {
+    throw new Error(`desktop-kit/service: the service ${def.name} declares the kind ${JSON.stringify(def.kind)}, not "leased" or "local"`);
+  }
+  if (typeof def.start !== 'function') throw new Error(`desktop-kit/service: the service ${def.name} has no start()`);
+}
+
+/** The definition a service module exports (its default export, or `service`). */
+export function definitionOf(mod: unknown): ServiceDefinition {
+  const m = mod as { default?: unknown; service?: unknown };
+  const d = m?.default ?? m?.service;
+  assertDefinition(d);
+  return d;
+}
+
+const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** Throws unless `at` is a local time as "HH:MM". */
+export function assertTimeOfDay(at: string): void {
+  if (!HHMM.test(at)) throw new Error(`desktop-kit/service: ${JSON.stringify(at)} is not a time of day as HH:MM`);
+}
+
+/** The local day ("YYYY-MM-DD") of a moment. */
+export function localDay(at: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`;
+}
+
+/** The day whose run of a daily job at `at` is due at `now`, or null (before the time, or the day's run done). */
+export function dueDay(now: Date, at: string, lastDay: string | undefined): string | null {
+  assertTimeOfDay(at);
+  const [h, m] = at.split(':').map(Number) as [number, number];
+  const today = localDay(now);
+  if (lastDay === today) return null;
+  return now.getHours() * 60 + now.getMinutes() >= h * 60 + m ? today : null;
+}
