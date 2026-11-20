@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { writeFileAtomicSync } from '../store/files';
 import { LOOPBACK, assertLoopbackHost, assertNoInspector, listenLoopback } from './bind';
 import { assertDefinition, assertTimeOfDay, definitionOf, dueDay, type RunningService, type ServiceContext, type ServiceDefinition } from './define';
-import { failClosed, leaseFromSetting, type Lease, type LeaseHolder, type LeaseState } from './lease';
+import { failClosed, leaseFromSetting, type Lease, type LeaseHolder, type LeaseRole, type LeaseState } from './lease';
 import { fileLogger, publicMessage, type Logger } from './log';
 import { checkRequest, corsHeaders, preflightHeaders } from './origins';
 import { CONTROL_FILE, NAME, isOn, loadSettings, serviceHome, type ServiceKind, type ServiceSettings } from './profile';
@@ -42,12 +42,20 @@ export interface ServiceHostOptions {
   stopTimeoutMs?: number;
   /** How often daily jobs check the clock (default 30 s). */
   dailyCheckMs?: number;
+  /** The shortest every() interval of a leased service, whose every run is claimed through the lease (default 1 min; tests set less). */
+  leasedEveryMinMs?: number;
   now?: () => Date;
   execArgv?: readonly string[];
   nodeOptions?: string;
 }
 
-export interface HealthLease { holds: boolean; holder?: LeaseHolder; expiresAt?: string }
+export interface HealthLease {
+  holds: boolean;
+  holder?: LeaseHolder;
+  expiresAt?: string;
+  /** This machine's part in the lease, when the lease tells (the shared lease does). */
+  role?: LeaseRole;
+}
 
 export interface HealthService {
   name: string;
@@ -66,11 +74,14 @@ export interface Health {
   version: string;
   machine: LeaseHolder;
   startedAt: string;
-  /** The lease of each app with a leased service on here (and of the app the request asked about). */
-  lease: { mode: string; apps: Record<string, HealthLease> };
+  /**
+   * The lease of each app with a leased service on here (and of the app the request asked about). `preferred`: this
+   * machine is the shared lease's preferred holder.
+   */
+  lease: { mode: string; preferred?: boolean; apps: Record<string, HealthLease> };
   services: HealthService[];
   /** With ?app=<name>: that app's lease, as the page asks it ("does this machine run my jobs?"). */
-  app?: { name: string; holdsLease: boolean; holder?: LeaseHolder; expiresAt?: string };
+  app?: { name: string; holdsLease: boolean; holder?: LeaseHolder; expiresAt?: string; role?: LeaseRole };
 }
 
 export interface ServiceHost {
@@ -151,6 +162,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   const version = o.version ?? '0.0.0';
   const stopTimeoutMs = o.stopTimeoutMs ?? 10_000;
   const dailyCheckMs = o.dailyCheckMs ?? 30_000;
+  const leasedEveryMinMs = o.leasedEveryMinMs ?? 60_000;
   const importModule = o.importModule ?? importFile;
 
   let settings: ServiceSettings = loadSettings(home, (m) => log.warn(m));
@@ -202,6 +214,38 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     fs.mkdirSync(dataDir, { recursive: true });
     const dailyFile = path.join(dataDir, '.daily.json');
     const track = (t: NodeJS.Timeout) => { slot.timers.add(t); return t; };
+    const leased = def.kind === 'leased';
+    const jobNames = new Set<string>();
+    const nameJob = (given: string | undefined, fallback: string): string => {
+      let jobName = given ?? fallback;
+      if (!NAME.test(jobName)) throw new Error(`desktop-kit/service: the job name ${JSON.stringify(jobName)} is not lower case letters, digits and hyphens`);
+      if (jobNames.has(jobName)) {
+        if (given !== undefined) throw new Error(`desktop-kit/service: ${def.name} has two jobs named ${jobName}`);
+        let i = 2;
+        while (jobNames.has(`${fallback}-${i}`)) i++;
+        jobName = `${fallback}-${i}`;
+      }
+      jobNames.add(jobName);
+      return jobName;
+    };
+    /**
+     * Claims a run through the lease. True: run it. False: run elsewhere (or this machine no longer holds the lease).
+     * Undefined: the lease could not tell (its store unreachable); the run is not made and is tried again later.
+     */
+    const claim = async (runJob: string, runSlot: string, warned: { on: boolean }): Promise<boolean | undefined> => {
+      try {
+        const mine = await lease.claimRun(def.app, runJob, runSlot);
+        warned.on = false;
+        return mine;
+      } catch (err) {
+        if (!warned.on) slog.warn(`${runJob} ${runSlot} could not be claimed through the lease (${publicMessage(err)}); not run, tried again later`);
+        warned.on = true;
+        return undefined;
+      }
+    };
+    const finish = async (runJob: string, runSlot: string, ok: boolean) => {
+      try { await lease.finishRun?.(def.app, runJob, runSlot, ok); } catch (err) { slog.error(`the end of ${runJob} ${runSlot} could not be written`, err); }
+    };
     return {
       name: def.name,
       app: def.app,
@@ -210,19 +254,54 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       log: slog,
       signal,
       dataDir,
-      every(ms, job) {
+      every(ms, job, options) {
         if (!Number.isFinite(ms) || ms < 1000) throw new Error('desktop-kit/service: every() runs at most once a second');
+        if (leased && ms < leasedEveryMinMs) {
+          throw new Error(`desktop-kit/service: a leased service's every() runs at most once every ${leasedEveryMinMs / 1000} s (each run is claimed through the lease)`);
+        }
+        const jobName = nameJob(options?.name, `every-${Math.round(ms)}`);
         let busy = false;
-        track(setInterval(async () => {
-          if (busy || signal.aborted) return;
+        if (!leased) {
+          track(setInterval(async () => {
+            if (busy || signal.aborted) return;
+            busy = true;
+            try { await job(signal); } catch (err) { slog.error('a timed job failed', err); } finally { busy = false; }
+          }, ms));
+          return;
+        }
+        // a leased job runs once per interval of the clock (the same intervals on every machine), claimed first, so a
+        // hand-over between machines neither repeats an interval's run nor runs it on both
+        const runJob = `${def.name}.${jobName}`;
+        const warned = { on: false };
+        const offset = Math.min(1000, Math.floor(ms / 20));
+        const tick = async () => {
+          if (signal.aborted) return;
+          const t = now().getTime();
+          later(Math.floor(t / ms) * ms + ms - t + offset);
+          if (busy || !lease.state(def.app).holds) return;
           busy = true;
-          try { await job(signal); } catch (err) { slog.error('a timed job failed', err); } finally { busy = false; }
-        }, ms));
+          try {
+            const runSlot = new Date(Math.floor(t / ms) * ms).toISOString().replace(/:/g, '');
+            if ((await claim(runJob, runSlot, warned)) !== true) return;
+            let ok = false;
+            try { await job(signal); ok = true; } catch (err) { slog.error(`${jobName} ${runSlot} failed`, err); }
+            await finish(runJob, runSlot, ok);
+          } finally {
+            busy = false;
+          }
+        };
+        const later = (delay: number) => {
+          const timer = setTimeout(() => { slot.timers.delete(timer); void tick(); }, delay);
+          track(timer);
+        };
+        const t0 = now().getTime();
+        later(Math.floor(t0 / ms) * ms + ms - t0 + offset);
       },
       daily(at, job, options) {
         assertTimeOfDay(at);
-        const jobName = options?.name ?? `daily-${at}`;
-        if (!NAME.test(jobName)) throw new Error(`desktop-kit/service: the job name ${JSON.stringify(jobName)} is not lower case letters, digits and hyphens`);
+        const jobName = nameJob(options?.name, `daily-${at.replace(':', '')}`);
+        const runJob = `${def.name}.${jobName}`;
+        const warned = { on: false };
         let busy = false;
         const check = async () => {
           if (busy || signal.aborted) return;
@@ -232,21 +311,31 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
           if (!day) return;
           busy = true;
           try {
-            if (def.kind === 'leased') {
+            if (leased) {
               if (!lease.state(def.app).holds) return;
-              if (!(await lease.claimRun(def.app, `${def.name}.${jobName}`, day))) {
+              const mine = await claim(runJob, day, warned);
+              // the lease could not tell: the day is not marked, the next check tries again
+              if (mine === undefined) return;
+              if (!mine) {
                 slog.info(`${jobName} for ${day} is run by another machine`);
                 last[jobName] = day;
                 writeFileAtomicSync(dailyFile, JSON.stringify(last));
                 return;
               }
             }
-            // marked before the run: a run that fails or is cut off waits for the next day, never loops
+            // marked before the run: a run that fails or is cut off waits for the next day (or the next machine), never loops
             last[jobName] = day;
             writeFileAtomicSync(dailyFile, JSON.stringify(last));
             slog.info(`${jobName} for ${day} started`);
-            await job(signal);
-            slog.info(`${jobName} for ${day} done`);
+            let ok = false;
+            try {
+              await job(signal);
+              ok = true;
+              slog.info(`${jobName} for ${day} done`);
+            } catch (err) {
+              slog.error(`${jobName} failed`, err);
+            }
+            if (leased) await finish(runJob, day, ok);
           } catch (err) {
             slog.error(`${jobName} failed`, err);
           } finally {
@@ -342,8 +431,10 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     leasedApps = wanted;
   };
 
+  // the promise goes back to the lease: before it hands the lease to another machine it waits until the services here
+  // have stopped
   const subscribe = () => {
-    unsubscribe = lease.onChange(() => { if (!stopping) enqueue(reconcile).catch((err) => log.error('could not follow the lease', err)); });
+    unsubscribe = lease.onChange(() => (stopping ? undefined : enqueue(reconcile).catch((err) => log.error('could not follow the lease', err))));
   };
 
   const reload = () => enqueue(async () => {
@@ -374,6 +465,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     holds: s.holds,
     ...(s.holder ? { holder: { id: s.holder.id, name: s.holder.name } } : {}),
     ...(s.expiresAt !== undefined ? { expiresAt: new Date(s.expiresAt).toISOString() } : {}),
+    ...(s.role ? { role: s.role } : {}),
   });
 
   const health = (app?: string): Health => {
@@ -395,13 +487,19 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       version,
       machine: { id: machine.id, name: machine.name },
       startedAt: startedAt.toISOString(),
-      lease: { mode: lease.mode, apps },
+      lease: { mode: lease.mode, ...(lease.preferred ? { preferred: true } : {}), apps },
       services,
     };
     if (app) {
       const s = viewLease(lease.state(app));
       apps[app] = s;
-      h.app = { name: app, holdsLease: s.holds, ...(s.holder ? { holder: s.holder } : {}), ...(s.expiresAt ? { expiresAt: s.expiresAt } : {}) };
+      h.app = {
+        name: app,
+        holdsLease: s.holds,
+        ...(s.holder ? { holder: s.holder } : {}),
+        ...(s.expiresAt ? { expiresAt: s.expiresAt } : {}),
+        ...(s.role ? { role: s.role } : {}),
+      };
     }
     return h;
   };

@@ -7,9 +7,11 @@ import { autostartFile, autostartOff, autostartOn } from './autostart';
 import { LOOPBACK } from './bind';
 import { definitionOf } from './define';
 import { CONTROL_HEADER, readControl, startServiceHost, type Health } from './host';
+import { assertKeyFileOutsideRepository, parseServiceAccountKey } from './firestore-rest';
 import { fileLogger } from './log';
 import {
-  addOrigin, loadSettings, registerService, removeOrigin, serviceHome, setServiceOn, unregisterService, updateSettings,
+  addOrigin, assertName, DATABASE_ID, isFirestoreLease, type LeaseSetting, loadSettings, PROJECT_ID, registerService, removeLeaseApp,
+  removeOrigin, serviceHome, setFirestoreLease, setLeaseApp, setLeasePreferred, setServiceOn, unregisterService, updateSettings,
 } from './profile';
 
 // desktop-kit-service: the service's command line (bin/desktop-kit-service.mjs runs it with node). `run` is the
@@ -44,7 +46,12 @@ const USAGE = `desktop-kit-service <command>
 
   lease                    shows the lease setting
   lease none | solo        none: no leased service runs here; solo: this machine always holds every lease
-  lease module <file>      a lease module (CHROME.LEASE's shared lease)
+  lease firestore          the shared lease: one machine at a time (the mini PC and this PC)
+  lease app add <app> [<key.json>] [--project <id>] [--database <id>]
+                           an app's Firebase project and its service account key (copied into the profile)
+  lease app remove <app>
+  lease preferred on | off this machine is the preferred holder (the mini PC)
+  lease module <file>      a lease module of your own
 
   autostart on | off | status   the Startup shortcut that runs "start" at sign-in (Windows)
   log [lines]              the end of the log file
@@ -97,11 +104,11 @@ function describeHealth(h: Health, port: number): string[] {
   const lines = [
     `desktop-kit service ${h.version} on ${h.machine.name} (machine ${h.machine.id}), since ${h.startedAt}`,
     `listening on http://${LOOPBACK}:${port}`,
-    `lease: ${h.lease.mode}`,
+    `lease: ${h.lease.mode}${h.lease.preferred ? ' (this machine is the preferred holder)' : ''}`,
   ];
   for (const [app, l] of Object.entries(h.lease.apps)) {
     const who = l.holds ? 'held by this machine' : l.holder ? `held by ${l.holder.name}` : 'not held';
-    lines.push(`  ${app}: ${who}${l.expiresAt ? ` until ${l.expiresAt}` : ''}`);
+    lines.push(`  ${app}: ${who}${l.expiresAt ? ` until ${l.expiresAt}` : ''}${l.role ? ` [${l.role}]` : ''}`);
   }
   lines.push(h.services.length ? 'services:' : 'services: none registered');
   for (const s of h.services) {
@@ -201,16 +208,7 @@ export async function main(argv: string[], o: CliOptions = {}): Promise<number> 
       case 'services': return await servicesCommand(home, sub, rest, out, err);
       case 'origins': return await originsCommand(home, sub, rest, out, err);
 
-      case 'lease': {
-        if (!sub) { out(`lease: ${JSON.stringify(loadSettings(home).lease)}`); return 0; }
-        let lease: 'none' | 'solo' | { module: string };
-        if (sub === 'none' || sub === 'solo') lease = sub;
-        else if (sub === 'module' && rest[0]) lease = { module: path.resolve(rest[0]) };
-        else { err(USAGE); return 2; }
-        updateSettings(home, (s) => { s.lease = lease; });
-        out(`lease: ${JSON.stringify(lease)}${(await reloadRunning(home)) ? ' (the running service follows it now)' : ''}`);
-        return 0;
-      }
+      case 'lease': return await leaseCommand(home, sub, rest, out, err);
 
       case 'autostart': {
         if (sub === 'on') { const s = autostartOn(bin, env); out(`autostart on: ${s.file} runs ${s.target} ${s.args}`); return 0; }
@@ -299,6 +297,140 @@ async function originsCommand(home: string, sub: string | undefined, rest: strin
     }
     default: err(USAGE); return 2;
   }
+}
+
+/** The lease setting in words (for the shared lease: the apps' projects and key files, never a key's contents). */
+function describeLease(lease: LeaseSetting): string[] {
+  if (lease === 'none') return ['lease: none (no leased service runs on this machine)'];
+  if (lease === 'solo') return ['lease: solo (this machine always holds every app\'s lease)'];
+  if (!isFirestoreLease(lease)) return [`lease: the module ${lease.module}`];
+  const f = lease.firestore;
+  const apps = Object.keys(f.apps).sort();
+  return [
+    `lease: shared (Firestore), this machine ${f.preferred ? 'is the preferred holder' : 'is not the preferred holder'}`,
+    ...(apps.length ? apps.map((a) => {
+      const e = f.apps[a]!;
+      return `  ${a.padEnd(18)} project ${e.projectId}${e.databaseId ? `, database ${e.databaseId}` : ''}, key ${e.keyFile}`;
+    }) : ['  no app yet: add one with "lease app add <app> <key.json>"']),
+  ];
+}
+
+/** Where `lease app add` keeps an app's key: in the profile, beside the settings. */
+export const leaseKeyFile = (home: string, app: string): string => path.join(home, 'lease', 'keys', `${app}.json`);
+
+/** The value after a flag (`--project <id>`), or undefined. */
+function flag(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+/** The arguments that are neither flags nor a flag's value. */
+function positional(args: string[], flags: string[]): string[] {
+  const outArgs: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (flags.includes(args[i]!)) { i++; continue; }
+    if (!args[i]!.startsWith('--')) outArgs.push(args[i]!);
+  }
+  return outArgs;
+}
+
+async function leaseCommand(home: string, sub: string | undefined, rest: string[], out: (l: string) => void, err: (l: string) => void): Promise<number> {
+  const after = async (lines: string[]) => {
+    const followed = await reloadRunning(home);
+    lines.forEach((l, i) => out(i === 0 && followed ? `${l} (the running service follows it now)` : l));
+  };
+  switch (sub) {
+    case undefined: for (const l of describeLease(loadSettings(home).lease)) out(l); return 0;
+    case 'none': case 'solo': {
+      const lease = sub;
+      updateSettings(home, (s) => { s.lease = lease; });
+      await after(describeLease(lease));
+      return 0;
+    }
+    case 'module': {
+      if (!rest[0]) { err('lease module <file>'); return 2; }
+      const lease = { module: path.resolve(rest[0]) };
+      updateSettings(home, (s) => { s.lease = lease; });
+      await after(describeLease(lease));
+      return 0;
+    }
+    case 'firestore': {
+      await after(describeLease(setFirestoreLease(home).lease));
+      return 0;
+    }
+    case 'preferred': {
+      const v = rest[0];
+      if (v !== 'on' && v !== 'off') { err('lease preferred on | off'); return 2; }
+      await after(describeLease(setLeasePreferred(home, v === 'on').lease));
+      return 0;
+    }
+    case 'app': return await leaseAppCommand(home, rest, out, err, after);
+    default: err(USAGE); return 2;
+  }
+}
+
+async function leaseAppCommand(
+  home: string, args: string[], out: (l: string) => void, err: (l: string) => void, after: (lines: string[]) => Promise<void>,
+): Promise<number> {
+  const [verb, ...rest] = args;
+  if (verb === 'remove') {
+    const app = rest[0];
+    if (!app) { err('lease app remove <app>'); return 2; }
+    const was = removeLeaseApp(home, app);
+    if (!was) { out(`${app} had no shared lease set on this machine`); return 0; }
+    const lines = [`${app} is out of the shared lease on this machine (its leased services no longer run here)`];
+    const own = leaseKeyFile(home, app);
+    if (path.resolve(was.keyFile) === path.resolve(own) && fs.existsSync(own)) {
+      fs.rmSync(own, { force: true });
+      lines.push(`deleted its key copy ${own}`);
+    }
+    await after(lines);
+    return 0;
+  }
+  if (verb !== 'add') { err('lease app add <app> [<key.json>] [--project <id>] [--database <id>]\nlease app remove <app>'); return 2; }
+  const [app, source] = positional(rest, ['--project', '--database']);
+  if (!app) { err('lease app add <app> [<key.json>] [--project <id>] [--database <id>]'); return 2; }
+  assertName(app, 'app');
+  const dest = leaseKeyFile(home, app);
+  let text: string;
+  if (source) {
+    const from = path.resolve(source);
+    try { text = fs.readFileSync(from, 'utf8'); } catch (e) {
+      err(`desktop-kit-service: ${from} could not be read (${(e as NodeJS.ErrnoException).code ?? 'error'})`);
+      return 1;
+    }
+  } else if (fs.existsSync(dest)) {
+    text = fs.readFileSync(dest, 'utf8');
+  } else {
+    err(`desktop-kit-service: give the service account's key file: lease app add ${app} <key.json>`);
+    return 2;
+  }
+  const key = parseServiceAccountKey(text);
+  const projectId = flag(rest, '--project') ?? key.project_id;
+  if (!projectId || !PROJECT_ID.test(projectId)) {
+    err(`desktop-kit-service: ${projectId ? `${JSON.stringify(projectId)} is not a Google Cloud project id` : 'the key names no project; give it with --project <id>'}`);
+    return 2;
+  }
+  const databaseId = flag(rest, '--database');
+  if (databaseId !== undefined && !DATABASE_ID.test(databaseId)) {
+    err(`desktop-kit-service: ${JSON.stringify(databaseId)} is not a Firestore database id`);
+    return 2;
+  }
+  assertKeyFileOutsideRepository(dest);
+  const copied = source !== undefined && path.resolve(source) !== dest;
+  if (copied) {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, text, { mode: 0o600 });
+    try { fs.chmodSync(dest, 0o600); } catch { /* Windows keeps the profile's own ACL */ }
+  }
+  const s = setLeaseApp(home, app, { projectId, keyFile: dest, ...(databaseId ? { databaseId } : {}) });
+  await after([
+    `${app} uses the shared lease in the project ${projectId}${databaseId ? `, database ${databaseId}` : ''}, signed in as ${key.client_email}`,
+    `the key is kept at ${dest}`,
+    ...(source !== undefined && copied ? [`delete the downloaded key file now (${path.resolve(source)}): the copy in the profile is the one in use`] : []),
+    ...(isFirestoreLease(s.lease) && !s.lease.firestore.preferred ? ['this machine is not the preferred holder; on the mini PC run "lease preferred on"'] : []),
+  ]);
+  return 0;
 }
 
 /** The last lines of a file (empty when there is none). */
