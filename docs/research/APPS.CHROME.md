@@ -1,6 +1,6 @@
 # APPS.CHROME.PLAN: SmakMal, Brick Tracker and BrickBudget as Chrome apps
 
-Status: research and plan only. No app code was changed, no app was packaged, no browser was started, and nothing was pushed. The new items in `APPS.CHROME.plan.json` are NOT in the store; M adds them once the user okays this plan.
+Status: the plan, brought in line with the user's eight answers of 2026-11-20 20:03 by APPS.CHROME.ITEMS (sections 3, 4, 6 and 7 are the updated ones). The 13 items of section 6 are in the store. No app code was changed, no app was packaged, no browser was started.
 
 Request (the user, 2026-11-20 about 15:00 in M's chat): "I want my apps moved to chrome app as well". It followed the question "why is there an electron updater? we are moving to chrome app".
 
@@ -119,97 +119,125 @@ Recommendation: the mini PC runs the local service (always on; the phone gets it
 
 ---
 
-## 4. Every open item the move changes
+### Decision (Q2, the user: "mini pc and my own pc"): one lease, one machine at a time
 
-Each row is a proposal. The user keeps, re-scopes or drops; the agent does not drop anything.
+The local service runs on the mini PC and on the user's own PC. The risk is the same timed job (Brick Tracker's 04:00 refresh, BrickBudget's price checks) and the scraper running twice, once per machine. The decision:
 
-| Item | State | Proposal | Reason |
+- Services are of two kinds. A leased service (timed jobs, scrapers) runs only on the machine that holds the lease. A local service (SmakMal's Claude route) answers on its own PC only and is never leased.
+- The lease is a Firestore document per app (leases/<app>: holder machine id, name, expiresAt), taken and renewed in a transaction. The holder renews every 60 s; the lease lasts 3 min. A machine that finds it free or expired takes it, so two machines starting together get one winner.
+- The mini PC is the preferred holder. The user's PC takes the lease only when it is free (the mini PC off or its service off), runs the jobs meanwhile, and hands it back when the mini PC asks. It never steals a live lease. A machine's service can also be switched off per machine (the profile switch).
+- Every timed job also claims its own run slot (jobs/<app>/<job>/<slot>, created once, in a transaction), so even a split second with two holders cannot run it twice. A failed job releases its slot once so the next machine may retry.
+- Fail closed: if Firestore cannot be reached, leased services do not start and a running one stops when its lease runs out. The cost is a gap of up to 3 min when the mini PC is switched off, which is fine for 04:00 jobs and daily price checks.
+- How the Node process signs in to Firestore (a service account file or the owner's refresh token, in the user's profile only) is settled in CHROME.LEASE and written in its README; never in a repository, package or log.
+- Built by CHROME.SERVICE (kinds, switch) and CHROME.LEASE (lease, slots). The user's live check proves the hand-over (section 6, CHROME.LIVE-CHECK).
+
+---
+
+## 4. Every open item the move changes (per item: keep, re-scope or drop)
+
+These are proposals for the user. APPS.CHROME.ITEMS did not drop or change any of these items; M asks the user. The answers behind the rows: Q5 (retire the Electron builds, CHROME.RETIRE), Q6 (APPS.UPDATE and DK.BUNDLE dropped: nothing new may depend on either), Q3 (the Claude route stays on the PC).
+
+Dependency warning: LT.DESKTOP-KIT and BT.DESKTOP-KIT are blocked on the plan and sit in the `after` of DK.SERVICES-SWITCH, DK.RELEASE, LT.SYNC.ON-KIT, BT.SYNC.ON-KIT, APPS.LT and APPS.BT. None of the new CHROME items waits on any of them. If the user drops them, the `after` of the rows marked "cut its after" must be cut or those items stay stuck.
+
+### The Electron chain the brief names
+
+| Item | State | Verdict | New scope or reason |
 |---|---|---|---|
-| APPS.SM (SmakMal desktop updates itself) | open | propose drop | A Chrome app has no updater; the site is the update. |
-| APPS.LT (Brick Tracker as a proper app) | open | re-scope | Keep the 04:00 refresh and scraper as the local service's job; drop the updater and window parts. New text in the plan. |
-| APPS.BT (BrickBudget as a proper app) | open | re-scope | Keep scraping and price checks as the local service; drop the updater and "the move off the release folder". |
-| APPS.TEMPLATE (starter for new apps) | open | re-scope | The starter becomes a PWA plus optional local service, not Electron. Ask the user before building it. |
-| APPS.SERVICES (utilityProcess per service) | open | re-scope | A Node child process started at sign-in replaces the utilityProcess; the per-machine switch stays. |
-| APPS.MACOS (mac target, update notice) | open | propose drop | The Chrome app runs on macOS through Chrome with no mac target; the installer and the notice go. |
-| APPS.RETIRE (desktop-kit's staged retirement) | open | keep, re-scope | This is where the Electron parts (shell, packaging, update, drive) get retired after the move. |
-| LT.DESKTOP-KIT (Brick Tracker desktop onto desktop-kit) | open | propose drop | The desktop window and tray go with the Electron app. The scraper part moves to CHROME.LT.REFRESH. |
-| BT.DESKTOP-KIT (BrickBudget Electron onto desktop-kit) | open | propose drop | Same reason. Its sign-in and shell are not needed in a Chrome app. |
-| DK.RELEASE (first release on GitHub, tag v0.1.0) | open | re-scope | The release tag is still how the local service reaches the mini PC. Re-scope from "three apps switched to the tag" to "the local service pinned to a tag". |
-| DK.SERVICES-SWITCH (per-machine on/off for services) | open | keep, re-scope | The switch now turns the local service on or off per machine. |
-| DK.BUNDLE (one private installer for the three apps, for the mini PC) | open | propose drop | There is no installer to move. The mini PC takes the local service from the git tag (decision 3, 2026-11-17: no Claude credential on the mini PC). |
-| SM.HEADER-390.DESKTOP (1440 px before/after check) | open | keep | A visual check; it applies to the web page the Chrome app shows. |
-| BT.NOTIFY.PUSH-BASE (Web Push from the desktop app to the phone page; test push from the tray) | open | re-scope | Web Push sent from the local service or Vercel; the "test push from the tray" becomes a test button in the Chrome app. |
-| BT.NOTIFY.MOVIES (push per new film; count on the desktop icon) | open | keep, re-scope | The count goes on the installed Chrome app's icon (Badging API), not a tray. |
-| BT.NOTIFY.DEALS (push per deal; count on the phone icon) | open | keep | Unchanged in substance; the badge is the Chrome app's on the PC. |
-| BT.NOTIFY.DESIGN (four HTML choices for the notifications) | open | keep, re-scope | Add the Chrome app's icon count to the choices. |
-| BT.MAG.NOTIFY (desktop notification and tab count per magazine) | open | re-scope | A Web Push and the Chrome app's icon count, not a desktop notification. |
-| BT.SYNC.ON-KIT (BrickBudget onto desktop-kit's sync; no desktop app needed) | open | keep | Fits the move: Firestore from the browser. |
-| LT.SYNC.ON-KIT (Brick Tracker takes the sync module) | open | keep | Firestore, as the move needs. |
-| SM.SYNC.ON-KIT (SmakMal onto the sync module and local backup) | queued | keep, re-scope | The "local backup" becomes the browser's Firestore cache, not an on-disk copy. |
-| BT.REBUILD-UNDO (desktop rebuilt after the push so the undo works) | queued | propose drop | It rebuilds the Electron desktop that goes away. The move and undo work is in the web app, which the Chrome app is. |
-| SM.PWA.ON-KIT (SmakMal's PWA onto pwa-kit) | queued | keep | The base of the SmakMal Chrome app. |
-| LT.PWA.ON-KIT (Brick Tracker's PWA onto pwa-kit) | queued | keep | The base of the Brick Tracker Chrome app. |
-| BT.PWA.ACTIONS (BrickBudget quick actions on the icon) | queued | keep | Quick actions work on the installed Chrome app on Android and Windows. |
-| BT.PWA.SHARE (BrickBudget in the phone's share menu) | open | keep | Unchanged; the share target is in the web app. |
-| SM.PWA.DEPLOY-TODAY (SmakMal PWA pushed and deployed on the user's go) | open | keep | Unchanged; the Chrome app is the same site. |
-| SKB.WINAPPS-PLAN (plan the rework of all Windows apps once Skuggbyrån works) | open | re-scope | The three personal apps are answered by this plan; the plan item keeps the other Windows apps. The user decides whether the personal apps are included there too. |
-| SKB.RETIRE-INSTALLERS (four standalone installers retired) | open | keep | Not affected: it is the Skuggbyrån family. |
-| SKB.CHECK (Skuggbyrån as the one app built and checked) | open | keep | The Chrome launcher is shared with it (CHROME.KIT); keep its order. |
-| APPS.SCRAPER.CLEANUP (afterAll EPERM in the scraper tests) | open | keep | The scraper stays (it runs in the local service). |
-| IDEA-e0f268.DEPLOY (Azure deploy of the request desk) | open | keep | Not affected. |
-| DK.SYNC.AUDIT, LT.REBUILD-SOURCES, APPS.TAURI-SPIKE | NOT FOUND in the store | none | Named in the item's notes or the plan, not in the store; nothing to change. |
+| APPS.SM (SmakMal desktop updates itself) | open | drop | It is an electron-updater item (Q5, Q6); the site is the update. Replaced by CHROME.SM.INSTALL. |
+| APPS.MACOS (mac target, update notice) | open | drop | The Chrome app runs on macOS in Chrome with no mac target and no notice. |
+| APPS.TEMPLATE (starter for new apps) | open | re-scope | The starter becomes a PWA on pwa-kit plus an optional service for the local service (CHROME.SERVICE), not Electron; cut its after APPS.SERVICES. |
+| APPS.SERVICES (utilityProcess per service) | open | drop | utilityProcess is Electron only; CHROME.SERVICE (a plain Node process, the per-machine switch, leased or local services) replaces it. |
+| APPS.LT (Brick Tracker as a proper app) | open | drop | Its updater and window parts go; its scraper part is CHROME.LT.REFRESH, the app is CHROME.LT.INSTALL. |
+| APPS.BT (BrickBudget as a proper app) | open | drop | Replaced by CHROME.BT.INSTALL and CHROME.BT.JOBS. |
+| APPS.RETIRE (desktop-kit's staged retirement) | open | drop | Superseded by CHROME.RETIRE (Q5), which is blocked on the user's live check; its after (APPS.SM, APPS.LT, APPS.BT) would never finish. |
+| LT.DESKTOP-KIT (Brick Tracker desktop onto desktop-kit) | open | drop | The Electron desktop goes (Q5). The scraper part is CHROME.LT.REFRESH. |
+| BT.DESKTOP-KIT (BrickBudget Electron onto desktop-kit) | open | drop | Same reason. |
+| BT.REBUILD-UNDO (desktop rebuilt so the undo works) | queued | drop, on one condition | It rebuilds the Electron desktop that goes away. Move and undo survives on the Chrome path: it lives in the web app (src/web/webMove.ts, MoveUndo.tsx, moveUndo.ts), CHROME.BT.INSTALL tests that this path has no electron or IPC call, CHROME.DATA carries the move history into Firestore, CHROME.RETIRE proves it before electron/ is deleted, and CHROME.LIVE-CHECK has the user do a Move and an Undo. |
+| DK.SERVICES-SWITCH (per-machine switch) | open | drop | Carried by CHROME.SERVICE (its switch file in the user's profile), so the new items need not wait for it. If the user would rather keep it as a separate item, keep it and make CHROME.SERVICE wait for it. |
+| DK.RELEASE (first release, tag v0.1.0) | open | re-scope | Tag desktop-kit so the mini PC takes the local service from the tag (no installer); the after becomes CHROME.SERVICE and CHROME.LEASE, not BT.DESKTOP-KIT; "three apps switched to the tag" goes. |
+| SM.SYNC.ON-KIT (SmakMal onto the sync module and local backup) | queued | re-scope | The "local backup" is the browser's Firestore cache (CHROME.SM.INSTALL turns it on); keep only the sync module use that a browser can take. |
+| LT.SYNC.ON-KIT (Brick Tracker takes the sync module) | open | re-scope | Same Firestore goal, cut its after LT.DESKTOP-KIT; no desktop window involved. |
+| BT.SYNC.ON-KIT (BrickBudget onto the sync module, no desktop app needed) | open | re-scope | Same, cut its after BT.DESKTOP-KIT. CHROME.DATA does the one-time Drive import. |
 
-Done items that the move leaves unused (for the user to decide, with APPS.RETIRE): DK.SIGNIN (google-signin, loopback PKCE), DK.SHELL (setup window, safe start), DK.PACKAGING (Windows installer, Squirrel stub), APPS.UPDATE (desktop-kit/update, FIX1 pending). DK.STORE and the scraper (APPS.SCRAPER, bac964d) stay: the local service uses the scraper, and the store's local file export feeds the data move.
+### Other items the plan touched
 
----
+| Item | State | Verdict | Reason |
+|---|---|---|---|
+| DK.BUNDLE | dropped | none | Dropped on Q6; nothing depends on it. |
+| APPS.UPDATE | done | none | Done; nothing new depends on it; the three apps stop using it at CHROME.RETIRE. |
+| SM.HEADER-390.DESKTOP | open | keep | A visual check of the page the Chrome app shows. |
+| BT.NOTIFY.PUSH-BASE | open | re-scope | Web Push sent from the leased service or Vercel; "test push from the tray" becomes a button in the Chrome app. |
+| BT.NOTIFY.MOVIES | open | keep, re-scope | The count goes on the installed Chrome app's icon (CHROME.BADGE). |
+| BT.NOTIFY.DEALS | open | keep | Unchanged in substance. |
+| BT.NOTIFY.DESIGN | open | keep, re-scope | Add the icon count to the four choices. |
+| BT.MAG.NOTIFY and BT.MAG.NOTIFY.PHONE | open | re-scope | A Web Push and the icon count, not a desktop notification. |
+| SM.PWA.ON-KIT, LT.PWA.ON-KIT | queued | keep | The base of the Chrome apps; the INSTALL items wait for them. |
+| BT.PWA.ACTIONS, BT.PWA.SHARE | queued, open | keep | Work on the installed Chrome app. |
+| SM.PWA.DEPLOY-TODAY | open | keep | The Chrome app is the same site. |
+| SKB.WINAPPS-PLAN | open | re-scope | Q8: every app under C:\git_personal, now and later, is in it too (M notes it there). |
+| SKB.RETIRE-INSTALLERS, SKB.CHECK | open | keep | Skuggbyran family; the launcher module is shared with it (CHROME.KIT). |
+| APPS.SCRAPER (done), APPS.SCRAPER.CLEANUP | done, open | keep | The scraper runs inside the local service. |
+| IDEA-e0f268.DEPLOY | open | keep | Not affected. |
+| DK.SYNC.AUDIT, LT.REBUILD-SOURCES, APPS.TAURI-SPIKE | not found | none | Named in notes only. |
 
-## 5. Options and recommendation
-
-Recommended shape:
-
-1. Each app's UI is an installed Chrome app from its Vercel site (no UI is shipped).
-2. The timed jobs and the scraper run in one small local Node service (desktop-kit/services, started at sign-in), on the always-on mini PC; the user's PC runs the same service when he wants it.
-3. Cloud jobs (reminders, the movie check, deal alerts) stay on Vercel.
-4. Electron (shell, packaging, update, Drive) is retired after the three Chrome apps pass the user's live check (APPS.RETIRE).
-
-Alternatives considered:
-
-- Keep the Electron apps and add the Chrome apps beside them: double maintenance, and the updater stays. Rejected by the user's words.
-- Everything on Vercel: cannot scrape shops reliably. Rejected for the scraping jobs only.
-- Everything on the user's PC: the phone and the mini PC cannot rely on it being on.
+Done items the move leaves unused (CHROME.RETIRE removes them only after the live check): DK.SIGNIN, DK.SHELL, DK.PACKAGING, APPS.UPDATE. DK.STORE and the scraper stay.
 
 ---
 
-## 6. New items the move needs (in order)
+## 5. Recommendation, as decided by the answers
 
-The full text (self-contained prompts, repository, complexity, minutes, after, needs) is in `docs/research/APPS.CHROME.plan.json`. In short:
-
-1. CHROME.KIT: a shared Chrome launcher (`appBrowser()` moved out of SKB's code: Chrome first, Edge when absent, `--app`/`--app-id`, never a debugging port).
-2. CHROME.SM.INSTALL: SmakMal opens as a Chrome app.
-3. CHROME.LT.INSTALL: Brick Tracker opens as a Chrome app.
-4. CHROME.BT.INSTALL: BrickBudget opens as a Chrome app.
-5. CHROME.SERVICE: the local Node service started at sign-in (desktop-kit services), with the switch.
-6. CHROME.LT.REFRESH: Brick Tracker's 04:00 refresh and scraper run in the local service.
-7. CHROME.BT.JOBS: BrickBudget's price checks and lookups in the local service; movie check and deal alerts on Vercel.
-8. CHROME.SM.CLAUDE: the SmakMal Claude route in the local service on the PC (only if the user wants it).
-9. CHROME.DATA: the one-time moves (Brick Tracker files to Firestore; BrickBudget Drive data to its Firestore project).
-10. CHROME.BADGE: the icon counts (Badging API) for films, deals and magazines.
-11. CHROME.RETIRE: the Electron builds and their updater removed, after the user's go.
-12. CHROME.LIVE-CHECK: the user's own check of each Chrome app (sign in, the data shows, a scrape or a refresh runs on the mini PC).
+1. Each app's UI is an installed Chrome app from its Vercel site (Q1).
+2. The timed jobs and the scraper run in one small local Node service on the mini PC and on the user's PC, one holding the lease at a time (Q2, section 3).
+3. SmakMal's Claude route stays on the PC through the local service, off on the mini PC (Q3).
+4. Chrome first, Edge when Chrome is absent (Q4).
+5. Cloud jobs (reminders, movie check, deal alerts) stay on Vercel.
+6. Electron is retired by CHROME.RETIRE after the user's live check of all three (Q5).
+7. The three apps start at once (Q7).
 
 ---
 
-## 7. Questions for the user
+## 6. The items added (13, in the store)
 
-Answered in `APPS.CHROME.html` (numbered, with options and a comment box each). Summary: serving model; where the local service runs; Electron retirement; the install browser order; the update part (APPS.UPDATE) drop; the order of the three apps; whether the personal apps are in SKB.WINAPPS-PLAN.
+Full self-contained prompts: `APPS.CHROME.plan.json`. Waves: the first wave runs together, as the user asked (Q7).
+
+| Wave | Key | Repository | c | min | after |
+|---|---|---|---|---|---|
+| 1 | CHROME.KIT | pwa-kit | 2 | 60 | none |
+| 1 | CHROME.SERVICE | desktop-kit | 4 | 150 | none |
+| 2 | CHROME.SM.INSTALL | smakmal | 3 | 90 | CHROME.KIT, SM.PWA.ON-KIT |
+| 2 | CHROME.LT.INSTALL | lego-tracker | 3 | 90 | CHROME.KIT, LT.PWA.ON-KIT |
+| 2 | CHROME.BT.INSTALL | budget-tracker | 3 | 90 | CHROME.KIT, BT.PWA.ACTIONS |
+| 2 | CHROME.LEASE | desktop-kit | 4 | 120 | CHROME.SERVICE |
+| 3 | CHROME.LT.REFRESH | lego-tracker | 4 | 150 | SERVICE, LEASE, LT.INSTALL, APPS.SCRAPER |
+| 3 | CHROME.BT.JOBS | budget-tracker | 4 | 180 | SERVICE, LEASE, BT.INSTALL, BT.NOTIFY.PUSH-BASE, MOVIES, DEALS |
+| 3 | CHROME.SM.CLAUDE | smakmal | 3 | 90 | SERVICE, SM.INSTALL |
+| 3 | CHROME.DATA | lego-tracker, budget-tracker | 4 | 150 | LT.INSTALL, BT.INSTALL |
+| 3 | CHROME.BADGE | pwa-kit, budget-tracker | 2 | 45 | BT.INSTALL, BT.NOTIFY.DESIGN |
+| 4 | CHROME.LIVE-CHECK | the user | 1 | 30 | all of the above; blockedBy the user, needs attention |
+| 5 | CHROME.RETIRE | all four | 3 | 90 | CHROME.LIVE-CHECK; blockedBy the user's live check, needs attention |
+
+Changes from the first draft: CHROME.LEASE added (Q2); CHROME.SERVICE no longer waits for APPS.SERVICES, DK.SERVICES-SWITCH or CHROME.KIT; CHROME.KIT no longer waits for SKB.V1.CHROME-APP (not a store key; the code is read from its branch); free-text `needs` lines replaced by real needs (only the two user items carry attention); CHROME.DATA no longer waits for the SYNC.ON-KIT items and carries Move and undo history; CHROME.RETIRE no longer waits for APPS.RETIRE; Move and undo checks added to CHROME.BT.INSTALL, CHROME.DATA, CHROME.RETIRE and CHROME.LIVE-CHECK.
+
+---
+
+## 7. The user's answers (2026-11-20 20:03)
+
+| Q | Answer | Applied |
+|---|---|---|
+| 1 | Each app's Vercel site | Section 3, INSTALL items. |
+| 2 | No option, comment "mini pc and my own pc" | Lease design, section 3; CHROME.LEASE. |
+| 3 | Keep the Claude route on the PC via the local service | CHROME.SM.CLAUDE, a 'local' service, never leased. |
+| 4 | Chrome first, Edge when Chrome is absent | CHROME.KIT. |
+| 5 | Retire the Electron builds | CHROME.RETIRE, blocked on the user's live check. |
+| 6 | Drop both (APPS.UPDATE, DK.BUNDLE) | Nothing new depends on either; section 4. |
+| 7 | All three at once | The INSTALL items share one wave. |
+| 8 | Include the personal apps in SKB.WINAPPS-PLAN; every app under C:\git_personal, now and later (M notes it there) | SKB.WINAPPS-PLAN row. |
 
 ---
 
 ## 8. Security and rules kept
 
-- No credential is written anywhere in this plan. The Claude credential stays off the mini PC (decision 3, 2026-11-17). Gemini keys stay on the website's `/api`.
+- No credential is written anywhere in this plan. The Claude credential stays off the mini PC (decision 3, 2026-11-17). Gemini keys stay on the website's `/api`. The lease's Firestore sign-in lives in the user's profile, never in a repository, package or log.
 - No installer bundles a Claude credential file or a Gemini key.
-- The user's email is not sent to any outside service.
 - Browsers for scraping are started by Playwright over its pipe only; no `--remote-debugging-port`, no `connectOverCDP`, no `_electron.launch()`.
-- No `.ps1`, `.sh`, `.bat` or `.cmd` files.
-- The item changed no app code and packaged nothing.
+- No `.ps1`, `.sh`, `.bat` or `.cmd` files. No app code was changed, nothing packaged.
