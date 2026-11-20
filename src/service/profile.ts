@@ -160,7 +160,7 @@ export function loadSettings(home: string, warn?: (message: string) => void): Se
   }
   let raw: unknown;
   try {
-    raw = JSON.parse(text.replace(/^﻿/, ''));
+    raw = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch {
     throw new Error(`desktop-kit/service: ${file} is not valid JSON; fix or delete it (deleting it turns every service off)`);
   }

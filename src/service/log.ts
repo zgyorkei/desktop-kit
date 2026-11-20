@@ -60,7 +60,7 @@ export function fileLogger(file: string, o: FileLoggerOptions = {}): Logger {
   const now = o.now ?? (() => new Date());
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const rotate = () => {
-    let size = 0;
+    let size: number;
     try { size = fs.statSync(file).size; } catch { return; }
     if (size < maxBytes) return;
     try {
