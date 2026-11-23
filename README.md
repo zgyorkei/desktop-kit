@@ -393,3 +393,11 @@ build: `dist/` committed at the release tag, as shop-teacher does, or the
 
 Never committed: `.env` files, `oauth-client.json`, `app-config.json` and
 `google-session.bin` are in `.gitignore`. An app keeps its own.
+
+## The standard: the Chrome app matches the desktop app
+
+The user, 2026-11-23: "do the same for lego tracker and smakmal, and this should be standard for all future developments for my own applications". On a PC, each of the user's own Chrome apps acts exactly like its desktop app, in looks and in function. The desktop layout shows in a PC-sized window; the phone keeps its own layout.
+
+What a browser cannot do runs in the local service and its tray. Any key the service needs comes from an environment variable the user sets, never from an OS key store. Links to other sites open in a Chrome tab.
+
+Every new app, and every change to an app, for the user's own applications is checked against this standard. Where a desktop feature has no Chrome counterpart yet, the work writes a parity page like the BrickBudget one (CHROME-BT-PARITY-2026-11-23.html, in the orchestrator's reports folder), and every gap becomes a work item after the item it extends.
