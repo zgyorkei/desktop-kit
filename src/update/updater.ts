@@ -104,7 +104,18 @@ export interface AppUpdates {
 
 const DAY = 24 * 60 * 60 * 1000;
 const redact = (text: string): string => text.replace(/Bearer\s+[^\s"',]+/gi, 'Bearer [redacted]');
-const logText = (m: unknown): string => redact(m instanceof Error ? (m.stack ?? m.message) : String(m ?? ''));
+const describeLogValue = (m: unknown): string => {
+  if (typeof m === 'string') return m;
+  if (m instanceof Error) return m.stack ?? m.message;
+  if (m === null || m === undefined) return '';
+  try {
+    return JSON.stringify(m) ?? '';
+  } catch {
+    // a cycle or a BigInt: say what it was rather than throw inside the logger
+    return `[unserialisable ${typeof m}]`;
+  }
+};
+const logText = (m: unknown): string => redact(describeLogValue(m));
 
 /** electron-updater's messages to the app's log, prefixed, with any token taken out. */
 const updaterLogger = (log: UpdateLog): UpdaterLogger => ({

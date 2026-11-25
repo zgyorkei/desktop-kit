@@ -109,10 +109,10 @@ describe('the feed on a Node server (a Vercel function or an Express route)', ()
     const failing = createFeedHandler(
       options({
         log: (l) => lines.push(l),
-        signedUrl: async (file) => {
-          if (file.startsWith('Broken')) throw new Error('storage: 503 Service Unavailable (backend error)');
-          return `https://storage.example/feed/${file}`;
-        },
+        signedUrl: (file) =>
+          file.startsWith('Broken')
+            ? Promise.reject(new Error('storage: 503 Service Unavailable (backend error)'))
+            : Promise.resolve(`https://storage.example/feed/${file}`),
       })
     );
     const s = await listen(nodeFeedHandler(failing));

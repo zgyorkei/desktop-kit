@@ -99,7 +99,9 @@ describe('the app updates', () => {
       'warn electron-updater: retrying with Bearer [redacted]',
     ]);
     expect(lines[4]).toMatch(/^error electron-updater: Error: net::ERR_CONNECTION_RESET\n/);
-    expect(lines).toHaveLength(5);
+    updater.logger?.warn({ url: 'https://app.example/api/updates/latest.yml', status: 503 });
+    expect(lines[5]).toBe('warn electron-updater: {"url":"https://app.example/api/updates/latest.yml","status":503}');
+    expect(lines).toHaveLength(6);
   });
 
   it('asks nothing of the feed when nobody is signed in', async () => {
