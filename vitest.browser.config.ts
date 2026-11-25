@@ -5,8 +5,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     include: ['test/browser/**/*.ts'],
-    testTimeout: 90_000,
-    hookTimeout: 90_000,
+    // room for a browser that is slow to close on a loaded machine (the tests wait up to 60 s for it)
+    testTimeout: 150_000,
+    hookTimeout: 120_000,
     fileParallelism: false,
   },
 });

@@ -8,6 +8,7 @@ export interface BackupIpc {
 
 /** Answers the page's backup bridge (desktop-kit/sync's `backupBridge`) from the writer. Every argument is checked by the writer. */
 export function handleBackupIpc(ipc: BackupIpc, writer: BackupWriter): void {
+  ipc.handle(BACKUP_CHANNELS.open, (_e, uid) => writer.open(uid as string));
   ipc.handle(BACKUP_CHANNELS.put, (_e, copy) => writer.put(copy));
   ipc.handle(BACKUP_CHANNELS.status, () => writer.status());
   ipc.handle(BACKUP_CHANNELS.confirmHeld, () => writer.confirmHeld());
