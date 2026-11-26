@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { BACKUP_CHANNELS, backupBridge, type SyncCopy } from '../src/sync/index.ts';
+import { BACKUP_CHANNELS, BackupFeed, backupBridge, isFirebaseUid, type SyncCopy } from '../src/sync/index.ts';
 import { BackupWriter, handleBackupIpc, massDrop } from '../src/sync/desktop/index.ts';
 
 // The local backup on each PC: keyed by store and account, AccountStore's rules underneath, the mass-delete hold, the
@@ -103,5 +103,39 @@ describe('the backup on this PC', () => {
     const bridge = backupBridge(async (c, ...a) => handlers.get(c)!({}, ...a));
     expect((await bridge.put(copyOf(2))).count).toBe(2);
     expect((await bridge.status()).account).toBe(UID);
+  });
+
+  it('keeps the page feed\'s copies when wired as the README shows, under the Firebase Auth uid', async () => {
+    // Google sign-in's Firebase uid: 28 letters and digits, not the Google sub
+    const FIREBASE_UID = 'Xq3vT9bLmZ0aKp7RsW2yHc5dNe1J';
+    const w = writer();
+    const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
+    handleBackupIpc({ handle: (c, fn) => void handlers.set(c, fn) }, w);
+    const bridge = backupBridge(async (c, ...a) => handlers.get(c)!({}, ...a));
+    // page: open this account's backup, then feed it from the listeners
+    expect((await bridge.open(FIREBASE_UID)).account).toBe(FIREBASE_UID);
+    const statuses: Array<{ error: string | null }> = [];
+    const feed = new BackupFeed({
+      source: { ...STORE, uid: FIREBASE_UID },
+      collections: [`users/${FIREBASE_UID}/entries`],
+      send: async (copy) => void statuses.push(await bridge.put(copy)),
+      debounceMs: 60_000,
+    });
+    feed.collection(`users/${FIREBASE_UID}/entries`, { docs: [{ id: 'rent', data: () => ({ amount: 500 }) }], metadata: { fromCache: false } });
+    await feed.flush();
+    feed.stop();
+    await w.flush();
+    expect(statuses).toEqual([expect.objectContaining({ error: null, count: 1 })]);
+    const file = path.join(root, `${STORE.projectId}~${STORE.databaseId}`, FIREBASE_UID, 'state.json');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).collections[`users/${FIREBASE_UID}/entries`].rent).toEqual({ amount: 500 });
+  });
+
+  it('opens only an account id that is safe as a folder name', async () => {
+    const w = writer();
+    for (const bad of ['', '../x', 'a/b', 'a.b', 'CON', 'lpt1', 'x'.repeat(129), 42]) {
+      expect(isFirebaseUid(bad), String(bad)).toBe(false);
+      await expect(w.open(bad as string)).rejects.toThrow('Not a Firebase Auth uid');
+    }
+    expect(w.status().account).toBeNull();
   });
 });

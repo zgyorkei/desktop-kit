@@ -4,6 +4,7 @@ import type { SyncCopy } from './copy';
 // the channel names and what crosses them. The main process answers only the app's own page (the shell's appIpc).
 
 export const BACKUP_CHANNELS = {
+  open: 'desktop-kit:backup:open',
   put: 'desktop-kit:backup:put',
   status: 'desktop-kit:backup:status',
   confirmHeld: 'desktop-kit:backup:confirm-held',
@@ -45,6 +46,8 @@ export interface BackupEntry {
 }
 
 export interface BackupBridge {
+  /** Opens the signed-in account's backup by its Firebase Auth uid, the uid the feed's copies carry. */
+  open(uid: string): Promise<BackupStatus>;
   put(copy: SyncCopy): Promise<BackupStatus>;
   status(): Promise<BackupStatus>;
   confirmHeld(): Promise<BackupStatus>;
@@ -62,6 +65,7 @@ export interface BackupBridge {
 export function backupBridge(invoke: (channel: string, ...args: unknown[]) => Promise<unknown>): BackupBridge {
   const call = <T>(channel: string, ...args: unknown[]) => invoke(channel, ...args) as Promise<T>;
   return {
+    open: (uid) => call(BACKUP_CHANNELS.open, uid),
     put: (copy) => call(BACKUP_CHANNELS.put, copy),
     status: () => call(BACKUP_CHANNELS.status),
     confirmHeld: () => call(BACKUP_CHANNELS.confirmHeld),

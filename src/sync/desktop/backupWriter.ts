@@ -4,7 +4,7 @@ import path from 'node:path';
 import { AccountStore, type AccountStoreOptions } from '../../store/accountStore';
 import type { Warn } from '../../store/files';
 import type { BackupEntry, BackupStatus, HeldCopy } from '../channels';
-import { sameStore, storeFolder, type StoreId } from '../config';
+import { isFirebaseUid, sameStore, storeFolder, type StoreId } from '../config';
 import { countCopy, emptyCopy, isSyncCopy, pathsOf, type SyncCopy } from '../copy';
 
 // The local backup on each PC (main process): a copy of the signed-in account's Firestore data, fed by the page
@@ -14,6 +14,9 @@ import { countCopy, emptyCopy, isSyncCopy, pathsOf, type SyncCopy } from '../cop
 //   <root>/<project>~<database>/<uid>/state.json                    the newest copy
 //   <root>/<project>~<database>/<uid>/backup/state-<day>.bak        one a day, the newest `backupsKept`
 //   <root>/<project>~<database>/<uid>/backup/before-<label>-<stamp>.json   kept for good (a restore, a migration)
+//
+// <uid> is the Firebase Auth uid: the one the feed's copies carry (source.uid) and the rules check, so the page, which
+// signs in to Firebase, opens it (`open` over the bridge); a Google sub is not that uid.
 //
 // Keyed by store and account: a copy from another project, database or account is refused, never written over this
 // one. AccountStore's rules hold (atomic files, a broken file set aside, no empty copy over a full one), and a copy that
@@ -63,6 +66,7 @@ export class BackupWriter extends EventEmitter {
       load: (raw) => (isSyncCopy(raw) ? raw : null),
       count: countCopy,
       noun: o.noun ?? 'documents',
+      isAccount: isFirebaseUid,
       now: this.now,
       warn: o.warn,
       persistDebounceMs: o.persistDebounceMs,
@@ -72,8 +76,9 @@ export class BackupWriter extends EventEmitter {
     this.store.on('change', () => this.emit('status', this.status()));
   }
 
-  /** Opens the signed-in account's backup (its Google sub). */
+  /** Opens the signed-in account's backup by its Firebase Auth uid (the copies' source.uid). */
   async open(uid: string): Promise<BackupStatus> {
+    if (!isFirebaseUid(uid)) throw new Error('Not a Firebase Auth uid that is safe as a folder name');
     if (this.store.accountId() !== uid) this.held = null;
     await this.store.open(uid);
     return this.status();

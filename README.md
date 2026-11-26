@@ -424,8 +424,10 @@ The desktop's page feeds the backup from the listeners it already has, so it cos
 keeps it with `desktop-kit/store`'s `AccountStore`.
 
 ```ts
-// page (desktop only)
+// page (desktop only), once Firebase Auth has signed the user in
 import { BackupFeed } from 'desktop-kit/sync';
+const uid = auth.currentUser!.uid;                          // the Firebase Auth uid the rules check, not the Google sub
+await window.backup.open(uid);                              // this account's backup on this PC
 const feed = new BackupFeed({
   source: { ...store, uid },
   collections: [`users/${uid}/entries`, `users/${uid}/wishlist`],
@@ -441,8 +443,7 @@ contextBridge.exposeInMainWorld('backup', backupBridge((channel, ...args) => ipc
 // main
 import { BackupWriter, handleBackupIpc } from 'desktop-kit/sync/desktop';
 const backup = new BackupWriter({ root: path.join(app.getPath('userData'), 'backup'), store: storeOf(config) });
-await backup.open(session.account()!.sub);
-handleBackupIpc(appIpc(electron.ipcMain, origin), backup);
+handleBackupIpc(appIpc(electron.ipcMain, origin), backup);   // the page opens the account (window.backup.open)
 backup.on('held', (h) => askUser(`The newest copy would drop ${h.removed} of ${h.total}. Keep it?`));
 app.on('before-quit', () => backup.flushSync());
 ```
@@ -450,6 +451,9 @@ app.on('before-quit', () => backup.flushSync());
 - **What it sends:** only answers from the server count; a snapshot `fromCache` is ignored. Nothing is sent until
   every named collection and document has had one server answer, and then the whole copy is sent after a quiet
   moment (10 s).
+- **Which account:** the Firebase Auth uid, one id end to end: the feed tags each copy with it, the page opens the
+  backup with it, and it names the folder. Only a uid safe as a folder name opens (1 to 128 letters, digits, - or _,
+  never a Windows device name); Google sign-in's are 28 letters and digits.
 - **Where it is kept:** `<userData>/backup/<project>~<database>/<uid>/`, holding:
   - `state.json`: the newest copy
   - `backup/state-<day>.bak`: one a day, the newest 7
@@ -494,6 +498,10 @@ rules stay as they are.
 4. **Check:** what was written is read back from the server and checked with the app's `check`, for example counts
    and sums. A failed check deletes what was written.
 5. **Marker:** written last, with the document count and the source's SHA-256.
+
+Two PCs may run the move at once. A step that fails reads the marker again before it deletes anything: when another
+PC's marker is there (the rules refuse a second one), the move is done (`already`) and the documents stay. It deletes
+what it wrote only when the server shows no marker, and nothing when the marker cannot be read.
 
 `firestorePorts` gives the Firestore half of the ports. The app gives the old store's half: `readSource`, `saveCopy`,
 `readCopy`, `toDocs` and `check`.
