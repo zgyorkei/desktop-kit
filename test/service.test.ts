@@ -375,7 +375,7 @@ describe('the health route', () => {
     for (const secret of [token, mod.file, path.dirname(mod.file), home, VERCEL, os.homedir()].flatMap(bothForms)) expect(r.text, secret).not.toContain(secret);
     expect(Object.keys(healthOf(r)).sort()).toEqual(['lease', 'machine', 'ok', 'service', 'services', 'startedAt', 'version']);
     const broken = healthOf(r).services.find((s) => s.name === 'lt-broken');
-    expect(broken).toMatchObject({ state: 'failed', error: expect.stringContaining('someone-else') });
+    expect(broken).toMatchObject({ state: 'failed', error: expect.stringContaining('someone-else') as unknown });
   });
 });
 

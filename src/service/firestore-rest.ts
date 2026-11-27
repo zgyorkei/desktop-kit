@@ -222,7 +222,7 @@ export function firestoreStore(o: FirestoreStoreOptions): LeaseStore {
     async get(p) {
       const r = await call('GET', `${base}/${segments(p)}`);
       // a missing document is "not found"; a missing database ("The database ... does not exist") is an error
-      if (r.status === 404 && r.json?.error?.status === 'NOT_FOUND' && !/does not exist/i.test(String(r.json.error.message ?? ''))) return null;
+      if (r.status === 404 && r.json?.error?.status === 'NOT_FOUND' && !/does not exist/i.test(typeof r.json.error.message === 'string' ? r.json.error.message : '')) return null;
       const doc = r.json;
       if (r.status !== 200 || typeof doc?.updateTime !== 'string') throw failed('read', r);
       return { data: decodeFields(doc.fields), version: doc.updateTime };
