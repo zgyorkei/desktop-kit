@@ -78,7 +78,7 @@ export function noLease(): Lease {
     state: () => ({ holds: false }),
     want: () => {},
     release: async () => {},
-    claimRun: async () => false,
+    claimRun: () => Promise.resolve(false),
     onChange: () => () => {},
     close: async () => {},
   };
@@ -91,7 +91,7 @@ export function soloLease(machine: LeaseHolder): Lease {
     state: () => ({ holds: true, holder: { id: machine.id, name: machine.name }, role: 'holder' }),
     want: () => {},
     release: async () => {},
-    claimRun: async () => true,
+    claimRun: () => Promise.resolve(true),
     onChange: () => () => {},
     close: async () => {},
   };

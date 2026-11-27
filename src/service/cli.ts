@@ -245,7 +245,7 @@ async function servicesCommand(home: string, sub: string | undefined, rest: stri
       const names = Object.keys(s.services).sort();
       if (!names.length) { out('no service registered on this machine'); return 0; }
       for (const name of names) {
-        const e = s.services[name]!;
+        const e = s.services[name];
         const state = running?.health.services.find((x) => x.name === name)?.state ?? 'not running';
         out(`${name.padEnd(24)} ${(e.on ? 'on' : 'off').padEnd(4)} ${(e.kind ?? '?').padEnd(7)} ${(e.app ?? '?').padEnd(18)} ${state.padEnd(12)} ${e.module ?? '(in process)'}`);
       }
@@ -309,7 +309,7 @@ function describeLease(lease: LeaseSetting): string[] {
   return [
     `lease: shared (Firestore), this machine ${f.preferred ? 'is the preferred holder' : 'is not the preferred holder'}`,
     ...(apps.length ? apps.map((a) => {
-      const e = f.apps[a]!;
+      const e = f.apps[a];
       return `  ${a.padEnd(18)} project ${e.projectId}${e.databaseId ? `, database ${e.databaseId}` : ''}, key ${e.keyFile}`;
     }) : ['  no app yet: add one with "lease app add <app> <key.json>"']),
   ];
@@ -328,8 +328,8 @@ function flag(args: string[], name: string): string | undefined {
 function positional(args: string[], flags: string[]): string[] {
   const outArgs: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    if (flags.includes(args[i]!)) { i++; continue; }
-    if (!args[i]!.startsWith('--')) outArgs.push(args[i]!);
+    if (flags.includes(args[i])) { i++; continue; }
+    if (!args[i].startsWith('--')) outArgs.push(args[i]);
   }
   return outArgs;
 }

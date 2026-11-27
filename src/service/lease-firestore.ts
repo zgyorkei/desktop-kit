@@ -231,7 +231,7 @@ export function firestoreLease(o: FirestoreLeaseOptions): FirestoreLease {
   /** Tells the listeners; resolves when every listener's promise has settled. Never rejects. */
   const emit = (app: string): Promise<unknown> =>
     Promise.allSettled([...listeners].map((l) => {
-      try { return Promise.resolve(l(app)); } catch (err) { return Promise.reject(err); }
+      try { return Promise.resolve(l(app)); } catch (err) { return Promise.reject(err instanceof Error ? err : new Error(String(err))); }
     }));
 
   const tellIfChanged = (a: AppLease) => {

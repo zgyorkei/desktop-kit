@@ -111,7 +111,7 @@ describe('the backup on this PC', () => {
     const w = writer();
     const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
     handleBackupIpc({ handle: (c, fn) => void handlers.set(c, fn) }, w);
-    const bridge = backupBridge(async (c, ...a) => handlers.get(c)!({}, ...a));
+    const bridge = backupBridge((c, ...a) => Promise.resolve(handlers.get(c)!({}, ...a)));
     // page: open this account's backup, then feed it from the listeners
     expect((await bridge.open(FIREBASE_UID)).account).toBe(FIREBASE_UID);
     const statuses: Array<{ error: string | null }> = [];
@@ -127,7 +127,8 @@ describe('the backup on this PC', () => {
     await w.flush();
     expect(statuses).toEqual([expect.objectContaining({ error: null, count: 1 })]);
     const file = path.join(root, `${STORE.projectId}~${STORE.databaseId}`, FIREBASE_UID, 'state.json');
-    expect(JSON.parse(fs.readFileSync(file, 'utf8')).collections[`users/${FIREBASE_UID}/entries`].rent).toEqual({ amount: 500 });
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as { collections: Record<string, Record<string, unknown>> };
+    expect(saved.collections[`users/${FIREBASE_UID}/entries`].rent).toEqual({ amount: 500 });
   });
 
   it('opens only an account id that is safe as a folder name', async () => {

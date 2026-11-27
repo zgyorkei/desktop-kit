@@ -262,11 +262,12 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
         const jobName = nameJob(options?.name, `every-${Math.round(ms)}`);
         let busy = false;
         if (!leased) {
-          track(setInterval(async () => {
+          const run = async () => {
             if (busy || signal.aborted) return;
             busy = true;
             try { await job(signal); } catch (err) { slog.error('a timed job failed', err); } finally { busy = false; }
-          }, ms));
+          };
+          track(setInterval(() => { void run(); }, ms));
           return;
         }
         // a leased job runs once per interval of the clock (the same intervals on every machine), claimed first, so a
@@ -342,8 +343,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
             busy = false;
           }
         };
-        track(setTimeout(check, Math.min(1000, dailyCheckMs)));
-        track(setInterval(check, dailyCheckMs));
+        track(setTimeout(() => { void check(); }, Math.min(1000, dailyCheckMs)));
+        track(setInterval(() => { void check(); }, dailyCheckMs));
       },
     };
   };
@@ -590,7 +591,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     }
     if (isControl) { await control(req, res, url); return; }
     const m = /^\/services\/([^/]+)(\/.*)?$/.exec(url.pathname);
-    if (m && NAME.test(m[1]!)) { serviceRoute(req, res, m[1]!, m[2] ?? '/', url, cors); return; }
+    if (m && NAME.test(m[1])) { serviceRoute(req, res, m[1], m[2] ?? '/', url, cors); return; }
     sendJson(res, 404, { error: 'Not found' }, cors);
   };
 

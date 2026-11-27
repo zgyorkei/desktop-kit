@@ -28,7 +28,11 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-interface Reply { status: number; headers: http.IncomingHttpHeaders; text: string; json: any }
+interface Reply { status: number; headers: http.IncomingHttpHeaders; text: string; json: unknown }
+
+/** The parts of the health answer these tests read. */
+interface Health { app: unknown; lease: { apps: Record<string, unknown> }; services: Array<{ name: string }> }
+const healthOf = (r: Reply): Health => r.json as Health;
 
 /** A request to 127.0.0.1 with full control of the headers (Host included). */
 function request(port: number, o: { method?: string; path?: string; headers?: Record<string, string> } = {}): Promise<Reply> {
@@ -77,21 +81,21 @@ function counted(name: string, kind: 'leased' | 'local', app = 'lego-tracker') {
 /** A lease the test holds and lets go of by hand. */
 function handLease() {
   const holds = new Map<string, boolean>();
-  const listeners = new Set<(app: string) => void>();
+  const listeners = new Set<(app: string) => void | Promise<unknown>>();
   const log = { want: [] as string[], release: [] as string[], claims: [] as string[] };
   let claimAnswer = true;
   const lease: Lease = {
     mode: 'test',
     state: (app): LeaseState => (holds.get(app) ? { holds: true, holder: { id: 'm-1', name: 'MINI' }, expiresAt: Date.UTC(2026, 10, 20, 12) } : { holds: false, holder: { id: 'm-2', name: 'OTHER' } }),
     want: (app) => { log.want.push(app); },
-    release: async (app) => { log.release.push(app); },
-    claimRun: async (app, job, slot) => { log.claims.push(`${app} ${job} ${slot}`); return claimAnswer; },
+    release: (app) => { log.release.push(app); return Promise.resolve(); },
+    claimRun: (app, job, slot) => { log.claims.push(`${app} ${job} ${slot}`); return Promise.resolve(claimAnswer); },
     onChange: (l) => { listeners.add(l); return () => listeners.delete(l); },
     close: async () => {},
   };
   const set = (app: string, value: boolean) => {
     holds.set(app, value);
-    for (const l of listeners) l(app);
+    for (const l of listeners) void l(app);
   };
   return { lease, set, log, answerClaims: (v: boolean) => { claimAnswer = v; } };
 }
@@ -356,7 +360,7 @@ describe('the health route', () => {
     const hand = handLease();
     const { host } = await startHost(tempDir(), { lease: hand.lease, definitions: [] });
     const r = await request(host.port, { path: '/health?app=lego-tracker' });
-    expect(r.json.app).toEqual({ name: 'lego-tracker', holdsLease: false, holder: { id: 'm-2', name: 'OTHER' } });
+    expect(healthOf(r).app).toEqual({ name: 'lego-tracker', holdsLease: false, holder: { id: 'm-2', name: 'OTHER' } });
   });
 
   it('holds no secrets: no token, no settings, no module paths, no folders of this PC', async () => {
@@ -365,12 +369,12 @@ describe('the health route', () => {
     const mod = moduleOnDisk('lt-broken', 'local', 'someone-else');
     registerService(home, 'lt-broken', { module: mod.file, on: true });
     const { host } = await startHost(home, { lease: soloLease(loadSettings(home).machine) });
-    const token = JSON.parse(readFileSync(path.join(home, 'control.json'), 'utf8')).token as string;
+    const { token } = JSON.parse(readFileSync(path.join(home, 'control.json'), 'utf8')) as { token: string };
     expect(token.length).toBeGreaterThan(20);
     const r = await request(host.port, { path: '/health', headers: { origin: VERCEL } });
     for (const secret of [token, mod.file, path.dirname(mod.file), home, VERCEL, os.homedir()].flatMap(bothForms)) expect(r.text, secret).not.toContain(secret);
-    expect(Object.keys(r.json).sort()).toEqual(['lease', 'machine', 'ok', 'service', 'services', 'startedAt', 'version']);
-    const broken = r.json.services.find((s: { name: string }) => s.name === 'lt-broken');
+    expect(Object.keys(healthOf(r)).sort()).toEqual(['lease', 'machine', 'ok', 'service', 'services', 'startedAt', 'version']);
+    const broken = healthOf(r).services.find((s) => s.name === 'lt-broken');
     expect(broken).toMatchObject({ state: 'failed', error: expect.stringContaining('someone-else') });
   });
 });
@@ -385,7 +389,7 @@ describe('the services', () => {
     const imports: string[] = [];
     const { host } = await startHost(home, {
       definitions: [inline.def],
-      importModule: async (f) => { imports.push(f); return import(pathToFileURL(f).href); },
+      importModule: async (f) => { imports.push(f); return (await import(pathToFileURL(f).href)) as unknown; },
     });
     expect(imports).toEqual([]);
     expect(existsSync(mod.imported)).toBe(false);
@@ -434,7 +438,7 @@ describe('the services', () => {
     hand.set('lego-tracker', true);
     await until(() => host.stateOf('lt-prices') === 'running', 'the leased service to start');
     expect(leased.calls.start).toBe(1);
-    const h = (await request(host.port, { path: '/health' })).json;
+    const h = healthOf(await request(host.port, { path: '/health' }));
     expect(h.lease.apps['lego-tracker']).toEqual({ holds: true, holder: { id: 'm-1', name: 'MINI' }, expiresAt: '2026-11-20T12:00:00.000Z' });
 
     hand.set('lego-tracker', false);

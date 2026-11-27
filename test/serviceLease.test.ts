@@ -124,7 +124,7 @@ describe('the shared lease (Firestore faked)', () => {
       const holders = [a, b].filter((m) => m.state(APP).holds);
       expect(holders).toHaveLength(1);
       const holderId = db.data(leasePath(APP))?.holder;
-      expect(holders[0]!.state(APP)).toMatchObject({ holds: true, holder: { id: holderId }, expiresAt: T0 + TTL, role: 'holder' });
+      expect(holders[0].state(APP)).toMatchObject({ holds: true, holder: { id: holderId }, expiresAt: T0 + TTL, role: 'holder' });
       const other = holders[0] === a ? b : a;
       expect(other.state(APP)).toMatchObject({ holds: false, holder: { id: holderId } });
       expect(['standby', 'asking']).toContain(other.state(APP).role);
@@ -439,18 +439,22 @@ const keyText = (o: Record<string, unknown> = {}) =>
 
 interface Call { url: string; method: string; headers: Record<string, string>; body?: string }
 
+/** The commit a call carried, as far as the tests read it. */
+interface Commit { writes: Array<{ update: { name: string; fields: unknown }; currentDocument: unknown }> }
+const commitOf = (c: Call): Commit => JSON.parse(c.body!) as Commit;
+
 function fakeFetch(answer: (c: Call) => { status: number; body?: unknown }) {
   const calls: Call[] = [];
-  const f = (async (input: string | URL | Request, init?: RequestInit) => {
+  const f = ((input: string | URL | Request, init?: RequestInit) => {
     const c: Call = {
-      url: String(input),
+      url: typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
       method: init?.method ?? 'GET',
       headers: { ...(init?.headers as Record<string, string> | undefined) },
       ...(typeof init?.body === 'string' ? { body: init.body } : {}),
     };
     calls.push(c);
     const a = answer(c);
-    return new Response(a.body === undefined ? '' : JSON.stringify(a.body), { status: a.status, headers: { 'Content-Type': 'application/json' } });
+    return Promise.resolve(new Response(a.body === undefined ? '' : JSON.stringify(a.body), { status: a.status, headers: { 'Content-Type': 'application/json' } }));
   }) as typeof fetch;
   return { fetch: f, calls };
 }
@@ -468,8 +472,8 @@ describe('the shared lease\'s store (Firestore REST) and sign-in', () => {
     const token = serviceAccountToken(keyFile, { fetch, now: () => t });
     expect(await Promise.all([token(), token()])).toEqual(['tok-1', 'tok-1']);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toBe(TOKEN_URL);
-    const form = new URLSearchParams(calls[0]!.body);
+    expect(calls[0].url).toBe(TOKEN_URL);
+    const form = new URLSearchParams(calls[0].body);
     expect(form.get('grant_type')).toBe('urn:ietf:params:oauth:grant-type:jwt-bearer');
     const [h, p, s] = form.get('assertion')!.split('.') as [string, string, string];
     expect(JSON.parse(Buffer.from(h, 'base64url').toString())).toEqual({ alg: 'RS256', typ: 'JWT' });
@@ -509,7 +513,7 @@ describe('the shared lease\'s store (Firestore REST) and sign-in', () => {
     const doc = `projects/${PROJECT}/databases/(default)/documents/leases/lego-tracker`;
     let next: { status: number; body?: unknown } = { status: 200 };
     const { fetch, calls } = fakeFetch(() => next);
-    const store = firestoreStore({ projectId: PROJECT, token: async () => 'tok-1', fetch });
+    const store = firestoreStore({ projectId: PROJECT, token: () => Promise.resolve('tok-1'), fetch });
 
     next = { status: 404, body: { error: { code: 404, message: `Document "${doc}" not found.`, status: 'NOT_FOUND' } } };
     expect(await store.get('leases/lego-tracker')).toBe(null);
@@ -555,13 +559,13 @@ describe('the shared lease\'s store (Firestore REST) and sign-in', () => {
 
     next = { status: 400, body: { error: { code: 400, message: 'the stored version does not match', status: 'FAILED_PRECONDITION' } } };
     expect(await store.update('leases/lego-tracker', data, 'v-old')).toBe(false);
-    expect(JSON.parse(calls.at(-1)!.body!).writes[0].currentDocument).toEqual({ updateTime: 'v-old' });
+    expect(commitOf(calls.at(-1)!).writes[0].currentDocument).toEqual({ updateTime: 'v-old' });
 
     next = { status: 403, body: { error: { code: 403, message: 'Missing or insufficient permissions.', status: 'PERMISSION_DENIED' } } };
     await expect(store.update('leases/lego-tracker', data, 'v1')).rejects.toThrow('Firestore refused the write (403 PERMISSION_DENIED: Missing or insufficient permissions.)');
 
-    expect(() => firestoreStore({ projectId: 'Not A Project', token: async () => 't' })).toThrow(/project id/);
-    expect(() => firestoreStore({ projectId: PROJECT, databaseId: '../x', token: async () => 't' })).toThrow(/database id/);
+    expect(() => firestoreStore({ projectId: 'Not A Project', token: () => Promise.resolve('t') })).toThrow(/project id/);
+    expect(() => firestoreStore({ projectId: PROJECT, databaseId: '../x', token: () => Promise.resolve('t') })).toThrow(/database id/);
   });
 
   it('is built from the settings: each app in its own project, signed in with the key in the profile', async () => {
@@ -573,7 +577,7 @@ describe('the shared lease\'s store (Firestore REST) and sign-in', () => {
     const { fetch, calls } = fakeFetch((c) => {
       if (c.url === TOKEN_URL) return tokenAnswer(n);
       if (c.method === 'GET') return { status: 404, body: { error: { code: 404, message: 'Document not found.', status: 'NOT_FOUND' } } };
-      const w = JSON.parse(c.body!).writes[0];
+      const w = commitOf(c).writes[0];
       docs.set(w.update.name, JSON.stringify(w.update.fields));
       return { status: 200, body: { writeResults: [{}] } };
     });
@@ -690,7 +694,11 @@ describe('the shared lease\'s settings and commands', () => {
 
 // ---- the host on the shared lease ----
 
-interface Reply { status: number; json: any }
+interface Reply { status: number; json: unknown }
+
+/** The parts of the health answer these tests read. */
+interface Health { lease: unknown; app: { expiresAt: string } }
+const healthOf = (r: Reply): Health => r.json as Health;
 
 function request(port: number, route: string): Promise<Reply> {
   return new Promise((resolve, reject) => {
@@ -731,15 +739,15 @@ describe('the host on the shared lease', () => {
     await until(() => host.stateOf('lt-prices') === 'running', 'the service to start');
 
     const r = await request(host.port, `/health?app=${APP}`);
-    expect(r.json.lease).toMatchObject({ mode: 'firestore', preferred: true, apps: { [APP]: { holds: true, holder: { id: me.id }, role: 'holder' } } });
-    expect(r.json.app).toMatchObject({ name: APP, holdsLease: true, holder: { id: me.id, name: me.name }, role: 'holder' });
-    expect(Date.parse(r.json.app.expiresAt)).toBeGreaterThan(Date.now());
+    expect(healthOf(r).lease).toMatchObject({ mode: 'firestore', preferred: true, apps: { [APP]: { holds: true, holder: { id: me.id }, role: 'holder' } } });
+    expect(healthOf(r).app).toMatchObject({ name: APP, holdsLease: true, holder: { id: me.id, name: me.name }, role: 'holder' });
+    expect(Date.parse(healthOf(r).app.expiresAt)).toBeGreaterThan(Date.now());
 
     db.down = true;
     await until(() => host.stateOf('lt-prices') === 'waiting', 'the service to stop when its hold runs out', 3000);
     expect(calls.stop).toBe(1);
     const h = await request(host.port, `/health?app=${APP}`);
-    expect(h.json.app).toMatchObject({ holdsLease: false, role: 'unreachable' });
+    expect(healthOf(h).app).toMatchObject({ holdsLease: false, role: 'unreachable' });
 
     db.down = false;
     await until(() => host.stateOf('lt-prices') === 'running', 'the service to start again', 3000);
@@ -818,10 +826,10 @@ describe('the host on the shared lease', () => {
     const lease: Lease = {
       ...soloLease(me),
       mode: 'test',
-      claimRun: async (app, job, slot) => {
+      claimRun: (app, job, slot) => {
         claims.push(`${app} ${job} ${slot}`);
-        if (offline) { offline = false; throw new Error('fetch failed (offline)'); }
-        return true;
+        if (offline) { offline = false; return Promise.reject(new Error('fetch failed (offline)')); }
+        return Promise.resolve(true);
       },
     };
     const runs: string[] = [];

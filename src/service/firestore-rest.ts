@@ -39,7 +39,7 @@ export interface ServiceAccountKey { client_email: string; private_key: string; 
 /** Checks a key file's text: a Google service account key (JSON). The error never quotes the text. */
 export function parseServiceAccountKey(text: string): ServiceAccountKey {
   let raw: unknown;
-  try { raw = JSON.parse(text.replace(/^﻿/, '')); } catch { throw new Error('the key file is not JSON'); }
+  try { raw = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { throw new Error('the key file is not JSON'); }
   const k = raw as Partial<Record<string, unknown>>;
   if (typeof raw !== 'object' || raw === null || k.type !== 'service_account') throw new Error('the key file is not a service account key ("type": "service_account")');
   if (typeof k.client_email !== 'string' || !k.client_email.includes('@')) throw new Error('the key file names no service account (client_email)');
@@ -63,7 +63,7 @@ export function readServiceAccountKey(file: string): ServiceAccountKey {
   assertKeyFileOutsideRepository(file);
   let text: string;
   try { text = fs.readFileSync(file, 'utf8'); } catch (err) {
-    throw new Error(`the key file could not be read (${(err as NodeJS.ErrnoException).code ?? 'error'})`);
+    throw new Error(`the key file could not be read (${(err as NodeJS.ErrnoException).code ?? 'error'})`, { cause: err });
   }
   return parseServiceAccountKey(text);
 }
@@ -175,6 +175,10 @@ export interface FirestoreStoreOptions {
 const CREATE_CONFLICT = new Set(['ALREADY_EXISTS', 'FAILED_PRECONDITION', 'ABORTED']);
 const UPDATE_CONFLICT = new Set(['FAILED_PRECONDITION', 'ABORTED', 'NOT_FOUND', 'ALREADY_EXISTS']);
 
+/** What the REST API answers with, as far as the lease reads it: a document (its version and fields) or an error. */
+interface AnswerBody { error?: { status?: unknown; message?: unknown }; updateTime?: unknown; fields?: unknown }
+interface Answer { status: number; json: AnswerBody | undefined }
+
 /** The lease's store in one Firestore database, over REST. */
 export function firestoreStore(o: FirestoreStoreOptions): LeaseStore {
   if (!PROJECT_ID.test(o.projectId)) throw new Error(`desktop-kit/service: ${JSON.stringify(o.projectId)} is not a Google Cloud project id`);
@@ -186,7 +190,7 @@ export function firestoreStore(o: FirestoreStoreOptions): LeaseStore {
   const segments = (p: string) => p.split('/').map(encodeURIComponent).join('/');
   const base = `${FIRESTORE_URL}/${segments(db)}/documents`;
 
-  const call = async (method: string, url: string, body?: unknown): Promise<{ status: number; json: any }> => {
+  const call = async (method: string, url: string, body?: unknown): Promise<Answer> => {
     const token = await o.token();
     const res = await f(url, {
       method,
@@ -194,13 +198,14 @@ export function firestoreStore(o: FirestoreStoreOptions): LeaseStore {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    let json: any;
-    try { json = await res.json(); } catch { json = undefined; }
+    let json: AnswerBody | undefined;
+    try { json = (await res.json()) as AnswerBody | undefined; } catch { json = undefined; }
     return { status: res.status, json };
   };
-  const failed = (what: string, r: { status: number; json: any }) => {
-    const status = typeof r.json?.error?.status === 'string' ? ` ${r.json.error.status}` : '';
-    const message = typeof r.json?.error?.message === 'string' ? `: ${r.json.error.message}` : '';
+  const failed = (what: string, r: Answer) => {
+    const e = r.json?.error;
+    const status = typeof e?.status === 'string' ? ` ${e.status}` : '';
+    const message = typeof e?.message === 'string' ? `: ${e.message}` : '';
     return new Error(`Firestore refused the ${what} (${r.status}${status}${message})`);
   };
   const commit = async (p: string, data: DocData, currentDocument: object, conflicts: Set<string>): Promise<boolean> => {
@@ -208,7 +213,8 @@ export function firestoreStore(o: FirestoreStoreOptions): LeaseStore {
       writes: [{ update: { name: `${db}/documents/${p}`, fields: encodeFields(data) }, currentDocument }],
     });
     if (r.status === 200) return true;
-    if (conflicts.has(r.json?.error?.status)) return false;
+    const code = r.json?.error?.status;
+    if (typeof code === 'string' && conflicts.has(code)) return false;
     throw failed('write', r);
   };
 
@@ -216,9 +222,10 @@ export function firestoreStore(o: FirestoreStoreOptions): LeaseStore {
     async get(p) {
       const r = await call('GET', `${base}/${segments(p)}`);
       // a missing document is "not found"; a missing database ("The database ... does not exist") is an error
-      if (r.status === 404 && r.json?.error?.status === 'NOT_FOUND' && !/does not exist/i.test(String(r.json?.error?.message ?? ''))) return null;
-      if (r.status !== 200 || typeof r.json?.updateTime !== 'string') throw failed('read', r);
-      return { data: decodeFields(r.json.fields), version: r.json.updateTime };
+      if (r.status === 404 && r.json?.error?.status === 'NOT_FOUND' && !/does not exist/i.test(String(r.json.error.message ?? ''))) return null;
+      const doc = r.json;
+      if (r.status !== 200 || typeof doc?.updateTime !== 'string') throw failed('read', r);
+      return { data: decodeFields(doc.fields), version: doc.updateTime };
     },
     create: (p, data) => commit(p, data, { exists: false }, CREATE_CONFLICT),
     update: (p, data, version) => commit(p, data, { updateTime: version }, UPDATE_CONFLICT),

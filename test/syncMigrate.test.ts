@@ -71,17 +71,17 @@ describe('the one-time move', () => {
   it('leaves the data alone when another PC marks the same move done between this upload and this marker', async () => {
     const { f, ports } = setup();
     const other = { name: 'm', at: '2026-11-16T09:59:59.000Z', documents: 3, sourceHash: 'other-pc', copy: 'backup/before-firestore.json' };
-    const { readBack, setMarker } = ports;
+    const original = { ...ports };
     // the other PC uploads the same paths and writes its marker while this one reads back
     ports.readBack = async (paths) => {
-      const back = await readBack(paths);
+      const back = await original.readBack(paths);
       f.docs.set(MARKER, { ...other });
       return back;
     };
     // the rules: the marker is created once, never changed
     ports.setMarker = async (m) => {
       if (f.docs.has(MARKER)) throw new Error('Missing or insufficient permissions.');
-      return setMarker(m);
+      return original.setMarker(m);
     };
     const result = await migrateOnce('m', ports);
     expect(result).toEqual({ outcome: 'already', marker: other });
@@ -91,24 +91,20 @@ describe('the one-time move', () => {
 
   it('undoes the upload when the marker cannot be written and none is there', async () => {
     const { f, ports } = setup();
-    ports.setMarker = async () => {
-      throw new Error('unavailable');
-    };
+    ports.setMarker = () => Promise.reject(new Error('unavailable'));
     expect(await migrateOnce('m', ports)).toEqual({ outcome: 'failed', step: 'marker', reason: 'unavailable', undone: true });
     expect(entries(f)).toEqual([]);
   });
 
   it('removes nothing when the marker cannot be written and cannot be read again', async () => {
     const { f, ports } = setup();
-    const { marker } = ports;
+    const original = { ...ports };
     let reads = 0;
     ports.marker = async () => {
       if (++reads > 1) throw new Error('offline');
-      return marker();
+      return original.marker();
     };
-    ports.setMarker = async () => {
-      throw new Error('unavailable');
-    };
+    ports.setMarker = () => Promise.reject(new Error('unavailable'));
     const result = await migrateOnce('m', ports);
     expect(result).toMatchObject({ outcome: 'failed', step: 'marker', undone: false });
     expect((result as { reason: string }).reason).toMatch(/^unavailable; nothing was removed.*offline$/);
