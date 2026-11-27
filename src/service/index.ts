@@ -3,7 +3,7 @@
 export { LOOPBACK, assertLoopbackHost, assertNoInspector, listenLoopback } from './bind';
 export {
   assertDefinition, defineService, definitionOf, dueDay, localDay,
-  type RunningService, type ServiceContext, type ServiceDefinition,
+  type RunningService, type ServiceContext, type ServiceDefinition, type ServiceHttpHandler,
 } from './define';
 export {
   CONTROL_HEADER, readControl, startServiceHost,

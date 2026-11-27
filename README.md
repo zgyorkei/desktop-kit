@@ -886,6 +886,10 @@ the state. `/control/stop` and `/control/reload` are for the CLI only. They take
 `control.json` (in the profile folder, written at each start), and refuse any request from a page (one with an
 `Origin` or `Sec-Fetch-Site` header).
 
+A service's `http` handler may be `async`. A throw, or a rejected promise, is logged and answers 500
+`{"error":"Server error"}` when nothing was sent yet (the answer is ended when it had begun), and the host and its
+other services go on.
+
 ### Writing a service
 
 The app's module default-exports its definition (`defineService` only checks it; a plain object works too). Its top
