@@ -1,0 +1,312 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { autostartFile, autostartOff, autostartOn } from './autostart';
+import { LOOPBACK } from './bind';
+import { definitionOf } from './define';
+import { CONTROL_HEADER, readControl, startServiceHost, type Health } from './host';
+import { fileLogger } from './log';
+import {
+  addOrigin, loadSettings, registerService, removeOrigin, serviceHome, setServiceOn, unregisterService, updateSettings,
+} from './profile';
+
+// desktop-kit-service: the service's command line (bin/desktop-kit-service.mjs runs it with node). `run` is the
+// service itself in the foreground; `start` runs it in the background, without a window, and waits for its health
+// route; the others change the settings in the profile and tell a running service to read them again.
+
+export interface CliOptions {
+  /** The bin script, for `start` and `autostart` (default: bin/desktop-kit-service.mjs beside the built dist). */
+  bin?: string;
+  env?: NodeJS.ProcessEnv;
+  out?: (line: string) => void;
+  err?: (line: string) => void;
+}
+
+const USAGE = `desktop-kit-service <command>
+
+  run                      the service in this window (Ctrl+C stops it)
+  start                    the service in the background; waits until it answers
+  stop                     stops the running service
+  status                   which machine, the lease, and each service's state
+  reload                   tells the running service to read its settings again
+
+  services list
+  services add <module> [--on]   registers an app's service (its module's absolute path); off unless --on
+  services on <name>             switches it on on this machine
+  services off <name>            switches it off on this machine
+  services remove <name>
+
+  origins list
+  origins add <https://app.example>     an app's own site that may call the service
+  origins remove <origin>
+
+  lease                    shows the lease setting
+  lease none | solo        none: no leased service runs here; solo: this machine always holds every lease
+  lease module <file>      a lease module (CHROME.LEASE's shared lease)
+
+  autostart on | off | status   the Startup shortcut that runs "start" at sign-in (Windows)
+  log [lines]              the end of the log file
+  where                    the settings folder
+`;
+
+const kitRoot = (): string => path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const defaultBin = (): string => path.join(kitRoot(), 'bin', 'desktop-kit-service.mjs');
+
+function kitVersion(): string {
+  try { return (JSON.parse(fs.readFileSync(path.join(kitRoot(), 'package.json'), 'utf8')) as { version?: string }).version ?? '0.0.0'; } catch { return '0.0.0'; }
+}
+
+interface Reply { status: number; body: unknown }
+
+/** One request to the running service on 127.0.0.1. Null when nothing answers. */
+function call(port: number, method: string, route: string, token?: string, timeoutMs = 5000): Promise<Reply | null> {
+  return new Promise((resolve) => {
+    const req = http.request({ host: LOOPBACK, port, method, path: route, headers: token ? { [CONTROL_HEADER]: token } : {}, timeout: timeoutMs }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c: string) => { text += c; });
+      res.on('end', () => {
+        let body: unknown = text;
+        try { body = JSON.parse(text); } catch { /* not JSON */ }
+        resolve({ status: res.statusCode ?? 0, body });
+      });
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(null));
+    req.end();
+  });
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The running service's health, from the port in control.json (else the settings' port). */
+async function healthOf(home: string): Promise<{ port: number; health: Health } | null> {
+  const control = readControl(home);
+  let port = control?.port;
+  if (port === undefined) {
+    try { port = loadSettings(home).port; } catch { return null; }
+  }
+  const r = await call(port, 'GET', '/health');
+  if (!r || r.status !== 200 || (r.body as Health)?.service !== 'desktop-kit-service') return null;
+  return { port, health: r.body as Health };
+}
+
+function describeHealth(h: Health, port: number): string[] {
+  const lines = [
+    `desktop-kit service ${h.version} on ${h.machine.name} (machine ${h.machine.id}), since ${h.startedAt}`,
+    `listening on http://${LOOPBACK}:${port}`,
+    `lease: ${h.lease.mode}`,
+  ];
+  for (const [app, l] of Object.entries(h.lease.apps)) {
+    const who = l.holds ? 'held by this machine' : l.holder ? `held by ${l.holder.name}` : 'not held';
+    lines.push(`  ${app}: ${who}${l.expiresAt ? ` until ${l.expiresAt}` : ''}`);
+  }
+  lines.push(h.services.length ? 'services:' : 'services: none registered');
+  for (const s of h.services) {
+    lines.push(`  ${s.name.padEnd(24)} ${(s.kind ?? '?').padEnd(7)} ${(s.app ?? '?').padEnd(18)} ${s.state.padEnd(8)} since ${s.since}${s.error ? `  (${s.error})` : ''}`);
+  }
+  return lines;
+}
+
+/** Tells a running service to read its settings again; false when none runs. */
+async function reloadRunning(home: string): Promise<boolean> {
+  const control = readControl(home);
+  if (!control) return false;
+  const r = await call(control.port, 'POST', '/control/reload', control.token, 30_000);
+  return r?.status === 200;
+}
+
+const pidAlive = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
+};
+
+/** Runs one command; resolves with the exit code. */
+export async function main(argv: string[], o: CliOptions = {}): Promise<number> {
+  const env = o.env ?? process.env;
+  const out = o.out ?? ((l: string) => console.log(l));
+  const err = o.err ?? ((l: string) => console.error(l));
+  const home = serviceHome(env);
+  const bin = o.bin ?? defaultBin();
+  const [cmd, sub, ...rest] = argv;
+
+  try {
+    switch (cmd) {
+      case 'run': {
+        const quiet = argv.includes('--quiet');
+        const log = fileLogger(path.join(home, 'logs', 'service.log'), { echo: quiet ? undefined : out });
+        let resolveExit!: (code: number) => void;
+        const exited = new Promise<number>((r) => { resolveExit = r; });
+        const host = await startServiceHost({ home, log, version: kitVersion(), onStopped: () => resolveExit(0) });
+        const onSignal = () => { host.stop().then(() => resolveExit(0), () => resolveExit(1)); };
+        process.once('SIGINT', onSignal);
+        process.once('SIGTERM', onSignal);
+        process.once('SIGBREAK', onSignal);
+        const code = await exited;
+        process.off('SIGINT', onSignal);
+        process.off('SIGTERM', onSignal);
+        process.off('SIGBREAK', onSignal);
+        return code;
+      }
+
+      case 'start': {
+        const running = await healthOf(home);
+        if (running) { out(`already running on ${running.health.machine.name}, port ${running.port}`); return 0; }
+        if (!fs.existsSync(bin)) { err(`desktop-kit-service: ${bin} is missing`); return 1; }
+        const child = spawn(process.execPath, [bin, 'run', '--quiet'], {
+          cwd: path.dirname(path.dirname(bin)), detached: true, stdio: 'ignore', windowsHide: true, env,
+        });
+        let exitedEarly: number | null = null;
+        child.once('exit', (code) => { exitedEarly = code ?? 1; });
+        child.unref();
+        for (let i = 0; i < 60; i++) {
+          await sleep(250);
+          const h = await healthOf(home);
+          if (h) { for (const l of describeHealth(h.health, h.port)) out(l); return 0; }
+          if (exitedEarly !== null) break;
+        }
+        err(`desktop-kit-service: the service did not come up; the end of ${path.join(home, 'logs', 'service.log')}:`);
+        for (const l of tail(path.join(home, 'logs', 'service.log'), 15)) err(`  ${l}`);
+        return 1;
+      }
+
+      case 'stop': {
+        const control = readControl(home);
+        if (!control) { out('not running'); return 0; }
+        await call(control.port, 'POST', '/control/stop', control.token);
+        for (let i = 0; i < 60; i++) {
+          if (!(await healthOf(home))) { out('stopped'); return 0; }
+          await sleep(250);
+        }
+        // still answering after 15 s: the process that wrote control.json is the one answering, so it is ended
+        if (pidAlive(control.pid)) { process.kill(control.pid); out(`stopped (process ${control.pid} ended)`); return 0; }
+        err('desktop-kit-service: the service still answers');
+        return 1;
+      }
+
+      case 'status': {
+        const h = await healthOf(home);
+        if (!h) { out('not running'); return 3; }
+        for (const l of describeHealth(h.health, h.port)) out(l);
+        return 0;
+      }
+
+      case 'reload': {
+        if (!(await reloadRunning(home))) { out('not running'); return 3; }
+        out('reloaded');
+        return 0;
+      }
+
+      case 'services': return await servicesCommand(home, sub, rest, out, err);
+      case 'origins': return await originsCommand(home, sub, rest, out, err);
+
+      case 'lease': {
+        if (!sub) { out(`lease: ${JSON.stringify(loadSettings(home).lease)}`); return 0; }
+        let lease: 'none' | 'solo' | { module: string };
+        if (sub === 'none' || sub === 'solo') lease = sub;
+        else if (sub === 'module' && rest[0]) lease = { module: path.resolve(rest[0]) };
+        else { err(USAGE); return 2; }
+        updateSettings(home, (s) => { s.lease = lease; });
+        out(`lease: ${JSON.stringify(lease)}${(await reloadRunning(home)) ? ' (the running service follows it now)' : ''}`);
+        return 0;
+      }
+
+      case 'autostart': {
+        if (sub === 'on') { const s = autostartOn(bin, env); out(`autostart on: ${s.file} runs ${s.target} ${s.args}`); return 0; }
+        if (sub === 'off') { out(autostartOff(env) ? 'autostart off' : 'autostart was off'); return 0; }
+        if (sub === 'status' || !sub) { const f = autostartFile(env); out(f ? `autostart on: ${f}` : 'autostart off'); return 0; }
+        err(USAGE);
+        return 2;
+      }
+
+      case 'log': {
+        const n = Number(sub ?? 40);
+        for (const l of tail(path.join(home, 'logs', 'service.log'), Number.isFinite(n) && n > 0 ? n : 40)) out(l);
+        return 0;
+      }
+
+      case 'where': out(home); return 0;
+
+      case undefined: case 'help': case '--help': case '-h': out(USAGE); return 0;
+
+      default: err(USAGE); return 2;
+    }
+  } catch (e) {
+    err(`desktop-kit-service: ${(e as Error).message}`);
+    return 1;
+  }
+}
+
+async function servicesCommand(home: string, sub: string | undefined, rest: string[], out: (l: string) => void, err: (l: string) => void): Promise<number> {
+  const after = async (what: string) => out(`${what}${(await reloadRunning(home)) ? ' (the running service follows it now)' : ''}`);
+  switch (sub) {
+    case undefined: case 'list': {
+      const s = loadSettings(home);
+      const running = await healthOf(home);
+      const names = Object.keys(s.services).sort();
+      if (!names.length) { out('no service registered on this machine'); return 0; }
+      for (const name of names) {
+        const e = s.services[name]!;
+        const state = running?.health.services.find((x) => x.name === name)?.state ?? 'not running';
+        out(`${name.padEnd(24)} ${(e.on ? 'on' : 'off').padEnd(4)} ${(e.kind ?? '?').padEnd(7)} ${(e.app ?? '?').padEnd(18)} ${state.padEnd(12)} ${e.module ?? '(in process)'}`);
+      }
+      return 0;
+    }
+    case 'add': {
+      const file = rest.find((a) => !a.startsWith('--'));
+      if (!file) { err('services add <module> [--on]'); return 2; }
+      const abs = path.resolve(file);
+      if (!fs.existsSync(abs)) { err(`desktop-kit-service: ${abs} is not there`); return 1; }
+      // imported to read its name, app and kind; its start() is not called
+      const def = definitionOf(await import(pathToFileURL(abs).href));
+      registerService(home, def.name, { module: abs, app: def.app, kind: def.kind, ...(rest.includes('--on') ? { on: true } : {}) });
+      const on = loadSettings(home).services[def.name]?.on === true;
+      await after(`registered ${def.name} (${def.kind}, ${def.app}), ${on ? 'on' : 'off'} on this machine`);
+      return 0;
+    }
+    case 'on': case 'off': {
+      const name = rest[0];
+      if (!name) { err(`services ${sub} <name>`); return 2; }
+      setServiceOn(home, name, sub === 'on');
+      await after(`${name} is ${sub} on this machine`);
+      return 0;
+    }
+    case 'remove': {
+      const name = rest[0];
+      if (!name) { err('services remove <name>'); return 2; }
+      if (!unregisterService(home, name)) { out(`${name} was not registered`); return 0; }
+      await after(`removed ${name}`);
+      return 0;
+    }
+    default: err(USAGE); return 2;
+  }
+}
+
+async function originsCommand(home: string, sub: string | undefined, rest: string[], out: (l: string) => void, err: (l: string) => void): Promise<number> {
+  switch (sub) {
+    case undefined: case 'list': {
+      const s = loadSettings(home);
+      out(s.origins.length ? s.origins.join('\n') : `no origins (pages on http://${LOOPBACK} only)`);
+      return 0;
+    }
+    case 'add': case 'remove': {
+      const origin = rest[0];
+      if (!origin) { err(`origins ${sub} <origin>`); return 2; }
+      const what = sub === 'add' ? `added ${addOrigin(home, origin)}` : removeOrigin(home, origin) ? `removed ${origin}` : `${origin} was not in the list`;
+      out(`${what}${(await reloadRunning(home)) ? ' (the running service follows it now)' : ''}`);
+      return 0;
+    }
+    default: err(USAGE); return 2;
+  }
+}
+
+/** The last lines of a file (empty when there is none). */
+function tail(file: string, lines: number): string[] {
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    return text.split(/\r?\n/).filter(Boolean).slice(-lines);
+  } catch {
+    return [];
+  }
+}

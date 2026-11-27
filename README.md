@@ -25,6 +25,7 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 | `desktop-kit/update` | the app's updates without code signing (main process): electron-updater on the app's own feed, a check at start and once a day, the user asked before any download, installed when the app quits and never sooner; on macOS, "a newer version is available" | here |
 | `desktop-kit/update/server` | the feed on the app's own site (a Vercel function or an Express route): only the signed-in owner, each file handed over by a short-lived link into private storage | here |
 | `desktop-kit/scraper` | the one Playwright scraping module (main process): each shop in the browser its rule names (the installed Chrome or Edge, or the Chromium the installer ships), one page at a time at a person's pace, bot checks and cookie banners waited out, one result shape, errors that name the shop and the reason | here |
+| `desktop-kit/service` | the local service the Chrome apps call on 127.0.0.1 (plain node from this repository, started at sign-in): services registered by name and switched on per machine, leased (timed jobs, scrapers) or local, the health route, the origin list | here |
 
 A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 `package.json` when it lands, never as an empty stub.
@@ -705,6 +706,248 @@ removes `ELECTRON_BUILDER_7ZIP_PATH`, the only way to hand it the installed 7-Zi
 only (`assertElectronBuilder26`, in every `buildInstaller`), and the apps pin `"electron-builder": "^26"`. When the
 manifest is taken up: **once an app has shipped a signed manifest it must never drop it**, since installs holding
 the key refuse an unsigned one.
+
+## The local service (`desktop-kit/service`)
+
+From CHROME.SERVICE (the user's answer: the service runs on the mini PC and on his own PC, and one of them holds
+each app's lease at a time, CHROME.LEASE). A Chrome app (the web app on its Vercel site, open in Chrome) cannot scrape
+a shop or run a job at four in the morning by itself; a small Node program on the PC does that for it, and the page
+talks to it on `http://127.0.0.1:47380`. It is plain `node` running `bin/desktop-kit-service.mjs` from this
+repository: no packaged exe and no installer (the unsigned-installer rule), so nothing to sign.
+
+- **127.0.0.1 only.** It listens on 127.0.0.1 and nothing else (`0.0.0.0`, `::`, `localhost` and a `host` in the
+  settings are refused before a socket opens), checks the address it got, and answers only a `Host` of
+  `127.0.0.1:<port>` or `localhost:<port>`, so a DNS rebinding page is refused. It refuses to run with a Node
+  inspector flag.
+- **Services by name, each off until it is switched on.** Each app adds its own service (a module). The switch is
+  per machine, in the user's profile, never in a repository. A service that is off is never imported, let alone
+  started.
+- **Two kinds.** `leased`: a timed job or a scraper, which runs only on the machine that holds the app's lease.
+  `local`: answers on this PC only (such as the Claude route), never leased, and starts as soon as it is on.
+- **CORS from a list.** Only the apps' own origins, from a list in the profile, and pages on `http://127.0.0.1` get
+  CORS headers: the one origin is named, never `*`, and no credentials are allowed. Any other origin gets a 403
+  without them.
+- **No browser of its own.** A scraper goes through `desktop-kit/scraper` (Playwright over its pipe). Nothing here
+  starts a browser with a debugging port or attaches to one over CDP.
+
+### Setting it up on both machines
+
+On the user's own PC, in the repository he works in:
+
+```powershell
+cd C:\git_personal\desktop-kit
+npm ci
+npm run build
+node bin/desktop-kit-service.mjs autostart on
+node bin/desktop-kit-service.mjs start
+```
+
+On the mini PC, from a git tag. There is no installer: a new version is a newer tag checked out and built.
+
+```powershell
+git clone https://github.com/zgyorkei/desktop-kit.git C:\desktop-kit
+cd C:\desktop-kit
+git checkout <tag>
+npm ci
+npm run build
+node bin/desktop-kit-service.mjs autostart on
+node bin/desktop-kit-service.mjs start
+```
+
+To move the mini PC to a newer tag:
+
+```powershell
+cd C:\desktop-kit
+node bin/desktop-kit-service.mjs stop
+git fetch --tags
+git checkout <newer tag>
+npm ci
+npm run build
+node bin/desktop-kit-service.mjs start
+```
+
+**At sign-in, the way Skuggbyrån's broker starts.** `autostart on` writes a shortcut in the user's Startup folder
+(`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\desktop-kit service.lnk`). It points to the installed
+`node.exe` with `"<repository>\bin\desktop-kit-service.mjs" start`, runs minimised and works in the repository.
+`start` runs the service in the background, with no window, and returns once it answers. `autostart off` removes
+the shortcut and `autostart status` shows it. It needs no admin rights.
+
+**Or a Task Scheduler entry** in place of the shortcut (one or the other, never both). A sign-in trigger usually
+needs an elevated PowerShell to register:
+
+```powershell
+$node = (Get-Command node).Source
+$action = New-ScheduledTaskAction -Execute $node -Argument '"C:\desktop-kit\bin\desktop-kit-service.mjs" start' -WorkingDirectory 'C:\desktop-kit'
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+Register-ScheduledTask -TaskName 'desktop-kit service' -Action $action -Trigger $trigger
+```
+
+On the user's own PC the folder is `C:\git_personal\desktop-kit` instead.
+`Unregister-ScheduledTask -TaskName 'desktop-kit service'` removes the entry.
+
+### The switch and the services
+
+The settings are one file in the profile, `%LOCALAPPDATA%\desktop-kit\service\service.json`. It is under Local, not
+Roaming, because it belongs to this machine. `DESKTOP_KIT_SERVICE_HOME` moves the folder, and a folder inside a git
+repository is refused. The first start writes the file with a new machine id, the computer's name, nothing
+registered and nothing on. The log is `logs\service.log` in the same folder: it is rotated at about a megabyte, three
+old files are kept, and anything that looks like a credential is redacted. Each service keeps its own files in
+`data\<name>\`.
+
+```json
+{
+  "machine": { "id": "5f0c1a2e-...", "name": "MINI-PC" },
+  "port": 47380,
+  "origins": ["https://lego-tracker.vercel.app"],
+  "services": {
+    "lt-prices": { "module": "C:\\git_personal\\lego-tracker\\service\\prices.mjs", "app": "lego-tracker", "kind": "leased", "on": true },
+    "lt-claude": { "module": "C:\\git_personal\\lego-tracker\\service\\claude.mjs", "app": "lego-tracker", "kind": "local", "on": false }
+  },
+  "lease": "none"
+}
+```
+
+A service is on only with `"on": true`. Any other value, a missing entry, or a module path that is not absolute
+leaves it off (fail closed). An app's service is added once on each machine, and each machine switches it on or off
+for itself:
+
+```powershell
+node bin/desktop-kit-service.mjs services add C:\git_personal\lego-tracker\service\prices.mjs
+node bin/desktop-kit-service.mjs services on lt-prices
+node bin/desktop-kit-service.mjs services list
+node bin/desktop-kit-service.mjs services off lt-prices
+```
+
+`services add` imports the module to read its name, app and kind, without calling its `start`. It registers the
+service off; `--on` switches it on at once. Each change tells a running service to read its settings again, and
+`reload` also loads a module that changed on disk. The other commands are `run` (the service in the foreground),
+`stop`, `status`, `reload`, `services remove <name>`, `log [lines]`, `where` and `help`.
+
+### Origins, and Chrome's prompt
+
+```powershell
+node bin/desktop-kit-service.mjs origins add https://lego-tracker.vercel.app
+```
+
+An origin is https (plain http only on 127.0.0.1 or localhost, for a dev server), with no path and no wildcard, and
+never `*` or `null`. Origins are compared parsed and exact, so `https://lego-tracker.vercel.app.evil.example` does
+not match. A preview deployment has an origin of its own: add it while it is in use and remove it afterwards
+(`origins remove`). Pages on `http://127.0.0.1` (any port) are always answered, since only a program on this PC can
+serve one. A page may use GET, HEAD and POST with `Content-Type` and `Authorization` headers.
+
+Chrome treats an https page calling `127.0.0.1` as a local network request. The service answers the preflight's
+`Access-Control-Request-Private-Network` with `Access-Control-Allow-Private-Network: true`, and newer Chrome versions
+also ask the user once per site for local network access. Allow it for the app's site. A refused prompt shows in the
+page as a failed fetch, and is undone in the site's settings in Chrome.
+
+```ts
+const r = await fetch('http://127.0.0.1:47380/health?app=lego-tracker');
+const health = await r.json();
+if (health.app.holdsLease) {
+  // this PC runs lego-tracker's timed jobs and scrapers
+}
+```
+
+### The health route
+
+`GET /health`, or `HEAD`; any other method gets a 405. It holds no secrets: no token, no settings, no module
+paths, no origins and no folders of the PC. A failed service's error is redacted, with paths replaced by `<path>`.
+
+```json
+{
+  "ok": true,
+  "service": "desktop-kit-service",
+  "version": "0.1.0",
+  "machine": { "id": "5f0c1a2e-...", "name": "MINI-PC" },
+  "startedAt": "2026-11-20T06:00:00.000Z",
+  "lease": { "mode": "solo", "apps": { "lego-tracker": { "holds": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" } } } },
+  "services": [{ "name": "lt-prices", "app": "lego-tracker", "kind": "leased", "state": "running", "since": "2026-11-20T06:00:01.000Z" }],
+  "app": { "name": "lego-tracker", "holdsLease": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" } }
+}
+```
+
+`app` is there with `?app=<name>`; with the shared lease it also carries `expiresAt`. A service's `state` is one of:
+
+- `off`;
+- `waiting`: on and leased, with the lease held elsewhere or not known;
+- `starting`, `running` or `stopping`;
+- `failed`: tried again on the next `reload`.
+
+`/services/<name>/...` reaches a running service's own routes; while the service is not running it answers 503 with
+the state. `/control/stop` and `/control/reload` are for the CLI only. They take POST only, need the token from
+`control.json` (in the profile folder, written at each start), and refuse any request from a page (one with an
+`Origin` or `Sec-Fetch-Site` header).
+
+### Writing a service
+
+The app's module default-exports its definition (`defineService` only checks it; a plain object works too). Its top
+level only defines, because it is imported only while the service is on; the work starts in `start`:
+
+```js
+// lego-tracker/service/prices.mjs
+import path from 'node:path';
+import { defineService } from 'desktop-kit/service';
+import { Scraper } from 'desktop-kit/scraper';
+
+export default defineService({
+  name: 'lt-prices',
+  app: 'lego-tracker',
+  kind: 'leased',
+  description: 'the daily price check',
+  start(ctx) {
+    const scraper = new Scraper({ profileRoot: path.join(ctx.dataDir, 'browser') });
+    let last = null;
+    ctx.daily('04:00', async () => {
+      last = await scraper.scrape('https://shop.example/set/10497', ({ page }) => page.evaluate(() => document.title));
+    }, { name: 'prices' });
+    return {
+      stop: () => scraper.close(),
+      // GET http://127.0.0.1:47380/services/lt-prices/last
+      http: (req, res, next) => {
+        if (req.method !== 'GET' || req.url !== '/last') return next();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(last));
+      },
+    };
+  },
+});
+```
+
+The context gives:
+
+- `name`, `app`, `kind` and `machine`;
+- `log`: the service's lines in the service's log;
+- `signal`: aborted when the service stops;
+- `dataDir`: a folder of its own in the profile;
+- `every(ms, job)`: at least a second apart, never two runs at once;
+- `daily('HH:MM', job, { name })`: once a day at or after that local time, also on the first check after the PC
+  wakes past it. A leased service claims each day's run through the lease first, so a hand-over between the machines
+  runs it once. The day is marked before the run, so a failed run waits for the next day instead of looping.
+
+A service stops when it is switched off, when its lease goes, or when the service stops: `signal` aborts, its timers
+end and its `stop` is called.
+
+### The lease
+
+The `lease` setting decides where the leased services run:
+
+- `"none"` (the default): no lease, so no leased service runs here (fail closed). Local services still run.
+- `"solo"`: this machine always holds every app's lease. Use it on one machine only: two machines on solo would both
+  run the jobs.
+- `{ "module": "<absolute path>" }`: a lease module. This is where CHROME.LEASE's shared lease plugs in (a
+  Firestore document per app, renewed while it is held, the mini PC preferred). The module exports
+  `createLease({ machine, log, dataDir })`, which returns a `Lease` with `state(app)` (never throws, never waits),
+  `want(app)`, `release(app)`, `claimRun(app, job, slot)`, `onChange(listener)` and `close()`. If the module fails
+  to load there is no lease, and a lease whose state cannot be read counts as not held.
+
+```powershell
+node bin/desktop-kit-service.mjs lease solo
+node bin/desktop-kit-service.mjs lease module <the lease module's absolute path>
+node bin/desktop-kit-service.mjs lease none
+```
+
+When an app's lease moves to the other machine, this one stops the app's leased services and they wait. Local
+services are not touched.
 
 ## Building and testing
 
