@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check": "npm run typecheck && npm test && npm run build",
-    "app": "node scripts/app.mjs",
+    "app": "tsx scripts/app.mjs",
     "kits:refresh": "node scripts/kits-refresh.mjs"
   },
   "dependencies": {

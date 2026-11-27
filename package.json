@@ -160,6 +160,7 @@
     "./package.json": "./package.json"
   },
   "bin": {
+    "desktop-kit": "bin/desktop-kit.mjs",
     "desktop-kit-service": "bin/desktop-kit-service.mjs"
   },
   "files": [
@@ -167,6 +168,7 @@
     "dist",
     "stubs",
     "installer",
+    "template",
     "README.md",
     "LICENSE"
   ],
