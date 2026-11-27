@@ -19,11 +19,17 @@ export interface ServiceContext {
   signal: AbortSignal;
   /** A folder of the service's own in the profile (its state, a scraper's browser profiles). */
   dataDir: string;
-  /** Runs `job` every `ms` (at least a second), never two at once, until the service stops. */
-  every(ms: number, job: (signal: AbortSignal) => unknown): void;
+  /**
+   * Runs `job` every `ms` (at least a second), never two at once, until the service stops. For a leased service `ms` is
+   * at least a minute: the job runs once per interval of the clock (the same intervals on every machine), and each run
+   * is claimed through the lease first, so a hand-over between machines neither repeats nor doubles a run. The job's
+   * name (lower case letters, digits, hyphens; default "every-<ms>") names its runs in the lease.
+   */
+  every(ms: number, job: (signal: AbortSignal) => unknown, options?: { name?: string }): void;
   /**
    * Runs `job` once a day at or after `at` (local "HH:MM"), also on the first check after the PC wakes past it. For a
-   * leased service each day's run is claimed through the lease first, so a hand-over between machines runs it once.
+   * leased service each day's run is claimed through the lease first, so a hand-over between machines runs it once; a
+   * run that fails may be made once more by the next machine. The job's name defaults to "daily-HHMM".
    */
   daily(at: string, job: (signal: AbortSignal) => unknown, options?: { name?: string }): void;
 }

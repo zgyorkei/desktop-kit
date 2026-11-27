@@ -11,16 +11,28 @@ export {
 } from './host';
 export {
   failClosed, leaseFromSetting, noLease, soloLease,
-  type CreateLease, type Lease, type LeaseContext, type LeaseHolder, type LeaseState,
+  type CreateLease, type Lease, type LeaseContext, type LeaseHolder, type LeaseRole, type LeaseState,
 } from './lease';
+export {
+  HAND_BACK_TIMEOUT_MS, LEASE_MARGIN_MS, LEASE_RENEW_MS, LEASE_RETRY_MS, LEASE_TTL_MS, MAX_RUN_ATTEMPTS,
+  createFirestoreLease, firestoreLease, leasePath, runPath,
+  type FirestoreLease, type FirestoreLeaseContext, type FirestoreLeaseOptions,
+} from './lease-firestore';
+export {
+  DATASTORE_SCOPE, FIRESTORE_URL, TOKEN_URL,
+  assertKeyFileOutsideRepository, decodeFields, decodeValue, encodeFields, encodeValue, firestoreStore, parseServiceAccountKey,
+  readServiceAccountKey, serviceAccountToken, signedAssertion,
+  type DocData, type FieldValue, type FirestoreStoreOptions, type LeaseStore, type ServiceAccountKey, type StoredDoc, type TokenOptions,
+} from './firestore-rest';
 export { fileLogger, memoryLogger, publicMessage, redact, type FileLoggerOptions, type Logger } from './log';
 export {
   CORS_HEADERS, CORS_METHODS, checkRequest, corsHeaders, hostAllowed, isLoopbackOrigin, normalizeOrigin, originAllowed, preflightHeaders,
   type RequestCheck,
 } from './origins';
 export {
-  DEFAULT_PORT, SETTINGS_FILE, addOrigin, assertOutsideRepository, defaultSettings, isOn, loadSettings, parseSettings,
-  registerService, removeOrigin, saveSettings, serviceHome, setServiceOn, settingsFile, unregisterService, updateSettings,
-  type LeaseSetting, type ServiceEntry, type ServiceKind, type ServiceSettings,
+  DATABASE_ID, DEFAULT_PORT, PROJECT_ID, SETTINGS_FILE, addOrigin, assertOutsideRepository, defaultSettings, isFirestoreLease, isOn,
+  loadSettings, parseSettings, registerService, removeLeaseApp, removeOrigin, saveSettings, serviceHome, setFirestoreLease, setLeaseApp,
+  setLeasePreferred, setServiceOn, settingsFile, unregisterService, updateSettings,
+  type FirestoreLeaseApp, type FirestoreLeaseSetting, type LeaseSetting, type ServiceEntry, type ServiceKind, type ServiceSettings,
 } from './profile';
 export { SHORTCUT_FILE, SHORTCUT_PS, autostartShortcut, startupFolder, type Shortcut } from './autostart';

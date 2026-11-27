@@ -919,10 +919,15 @@ The context gives:
 - `log`: the service's lines in the service's log;
 - `signal`: aborted when the service stops;
 - `dataDir`: a folder of its own in the profile;
-- `every(ms, job)`: at least a second apart, never two runs at once;
+- `every(ms, job, { name })`: at least a second apart, never two runs at once. A leased service's `every` runs at
+  least a minute apart, once per interval of the clock (the same intervals on both machines), and claims each
+  interval's run through the lease first;
 - `daily('HH:MM', job, { name })`: once a day at or after that local time, also on the first check after the PC
   wakes past it. A leased service claims each day's run through the lease first, so a hand-over between the machines
   runs it once. The day is marked before the run, so a failed run waits for the next day instead of looping.
+
+A job's name (lower case letters, digits and hyphens) defaults to `every-<ms>` or `daily-HHMM`; a leased service
+names its jobs when it has two of one kind, since the name is part of the run's record.
 
 A service stops when it is switched off, when its lease goes, or when the service stops: `signal` aborts, its timers
 end and its `stop` is called.
@@ -934,20 +939,134 @@ The `lease` setting decides where the leased services run:
 - `"none"` (the default): no lease, so no leased service runs here (fail closed). Local services still run.
 - `"solo"`: this machine always holds every app's lease. Use it on one machine only: two machines on solo would both
   run the jobs.
-- `{ "module": "<absolute path>" }`: a lease module. This is where CHROME.LEASE's shared lease plugs in (a
-  Firestore document per app, renewed while it is held, the mini PC preferred). The module exports
+- `{ "firestore": { "preferred": true, "apps": { ... } } }`: the shared lease (CHROME.LEASE, below). One machine
+  at a time holds each app's lease, the mini PC preferred. This is the setting for the mini PC and the user's PC.
+- `{ "module": "<absolute path>" }`: a lease module of its own. The module exports
   `createLease({ machine, log, dataDir })`, which returns a `Lease` with `state(app)` (never throws, never waits),
   `want(app)`, `release(app)`, `claimRun(app, job, slot)`, `onChange(listener)` and `close()`. If the module fails
   to load there is no lease, and a lease whose state cannot be read counts as not held.
 
 ```powershell
+node bin/desktop-kit-service.mjs lease
 node bin/desktop-kit-service.mjs lease solo
+node bin/desktop-kit-service.mjs lease firestore
 node bin/desktop-kit-service.mjs lease module <the lease module's absolute path>
 node bin/desktop-kit-service.mjs lease none
 ```
 
-When an app's lease moves to the other machine, this one stops the app's leased services and they wait. Local
-services are not touched.
+`lease` alone shows the setting. When an app's lease moves to the other machine, this one stops the app's leased
+services and they wait. Local services are not touched.
+
+### The shared lease (Firestore)
+
+From CHROME.LEASE. The leased services (timed jobs, scrapers) run on the mini PC and on the user's PC, on one of
+them at a time. Each app's lease is one Firestore document, `leases/<app>`, in the app's own Firebase project:
+
+```json
+{ "holder": "5f0c1a2e-...", "name": "MINI-PC", "preferred": true, "expiresAt": "2026-11-20T06:03:00Z",
+  "writtenAt": "2026-11-20T06:00:00Z", "wantedBy": null, "wantedName": null, "wantedAt": null }
+```
+
+- **One winner.** A machine that finds the lease free or run out takes it with a compare-and-set: a Firestore
+  commit that holds only if the document is still the version it read (or still missing). Of two machines starting
+  together exactly one wins; the other reads the winner and waits.
+- **Three minutes, renewed each minute.** A hold lasts 3 minutes and the holder renews it every 60 seconds. The
+  holder stops its leased services 15 seconds before its hold runs out if it could not renew, and another machine
+  takes a lease only 15 seconds after it ran out, so the two never overlap even with clocks a few seconds apart.
+- **No stealing.** A live lease is never taken, by either machine.
+- **The mini PC is preferred** (`lease preferred on`, on the mini PC only). When the user's PC holds the lease, the
+  mini PC writes an ask into the document (`wantedBy`) and renews it each minute. The user's PC sees the ask at its
+  next renewal, stops the app's leased services (each `stop` is waited for, up to a minute), and then frees the
+  lease, keeping the ask; the mini PC, which looks every 20 seconds while it asks, takes it. While a fresh ask is
+  there, the user's PC does not take a free lease either. So the user's PC runs the jobs only while the mini PC is
+  off, asleep or cut off.
+- **Switched off, let go.** When the user switches an app's last leased service off on a machine (or removes the
+  app from the shared lease, or stops the service), that machine frees the lease at once instead of letting it run
+  out.
+- **Local services are never leased**; they start as soon as they are on, with or without Firestore.
+
+**Each run once.** A leased timed job claims its run first: one document per run,
+`jobs/<app>/<service>.<job>/<slot>`, where the slot is the day (`2026-11-20`) for `daily` and the interval's start
+(`2026-11-20T060000.000Z`) for `every`. The document is created once, so a run is never made twice: not after a
+hand-over, not when both machines wake past 04:00. It is written `running`, then `done` or `failed`. A failed run may
+be claimed once more (by the next machine that holds the lease, or the next interval's check), two attempts in all;
+a run that is still `running` (its machine crashed or went to sleep in it) is never made again, since it may have
+done its work.
+
+**Fail closed.** With Firestore unreachable (no network, a refused sign-in, a missing database), a leased service
+does not start, and a running one keeps running only until its hold runs out (less the 15 seconds), then stops.
+Nothing runs on a guess. The log says so once, and once more when Firestore can be reached again; the lease is
+tried again every 20 seconds.
+
+**The health route** shows it (no project, no key, no path):
+
+```json
+"lease": { "mode": "firestore", "preferred": true, "apps": { "lego-tracker": {
+  "holds": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" }, "expiresAt": "2026-11-20T06:03:00.000Z", "role": "holder" } } },
+"app": { "name": "lego-tracker", "holdsLease": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" },
+  "expiresAt": "2026-11-20T06:03:00.000Z", "role": "holder" }
+```
+
+This machine's `role` is one of:
+
+- `holder`: it holds the lease and runs the app's leased services;
+- `standby`: another machine holds it (`holder` and `expiresAt` say which and until when), or it is free and about
+  to be taken;
+- `asking`: the preferred machine has asked the holder for it back;
+- `handing-back`: this machine is stopping its services to hand the lease to the preferred one;
+- `unreachable`: Firestore cannot be reached, so nothing leased runs here (fail closed);
+- `unconfigured`: the app has a leased service on but no Firebase project set here (`lease app add`);
+- `off`: no leased service of the app is on here.
+
+#### How Node signs in: a service account key in the profile
+
+The service signs in to the app's own Firebase project as a **service account** made for this alone, with the
+role Cloud Datastore User (`roles/datastore.user`): it reads and writes Firestore documents and can do nothing else in
+the project. Its JSON key lives in the user's profile, `%LOCALAPPDATA%\desktop-kit\service\lease\keys\<app>.json`,
+never in a repository, a package or a log: `lease app add` copies the key there, a key file inside a repository is
+refused, and nothing prints or logs the key or a token (an error says only what Google or Firestore answered). The
+key signs a short-lived token (an hour, Firestore's scope only), which is kept in memory only. No SDK and no new dependency: the
+token is signed with `node:crypto` and Firestore is reached over its REST API.
+
+Why not the user's own Google sign-in: its refresh token would reach everything the user can reach, would have to be
+stored the same way, and is cut off by the user's password changes and Google's session policy, so the jobs would
+stop without warning. A service account can do only Firestore in the app's project, and it can be revoked alone.
+
+**The security rules need no change.** A service account signs in through Google Cloud's IAM, which Firestore's
+security rules do not apply to; the rules apply to the app's web clients only. The web app's rules may keep denying
+`leases/` and `jobs/` to every client (a rule that matches nothing already does).
+
+**Setting it up** (once per app; lego-tracker as the example):
+
+1. In the Google Cloud console for the app's Firebase project (the same project id), IAM and admin, Service
+   accounts: create `desktop-kit-lease`, grant it Cloud Datastore User, then Keys, Add key, JSON. The key is
+   downloaded once. If the organisation forbids key creation (`iam.disableServiceAccountKeyCreation`), the project's
+   owner lifts it for this project.
+2. On the mini PC, with the key file copied over (a USB stick, not a mail or a chat):
+
+```powershell
+node bin/desktop-kit-service.mjs lease app add lego-tracker <the downloaded key.json>
+node bin/desktop-kit-service.mjs lease preferred on
+```
+
+3. On the user's PC, the same, without `preferred`:
+
+```powershell
+node bin/desktop-kit-service.mjs lease app add lego-tracker <the downloaded key.json>
+```
+
+4. Delete the downloaded key file on both machines (`lease app add` says so): the copy in the profile is the one in
+   use. A running service follows each change at once.
+
+`lease app add` takes the project from the key; `--project <id>` overrides it, and `--database <id>` names a database
+other than `(default)`. Run again without the key file, it keeps the copy and changes only those. `lease app remove
+<app>` takes the app out and deletes its key copy; `lease preferred off` makes a machine not preferred. A new key is
+put in with `lease app add` again, after which the old one is deleted in the console. A lost or leaked key is deleted
+in the console at once: that stops it everywhere.
+
+**What it costs.** Per app, each machine reads the lease once a minute and the holder writes it once a minute: about
+3,000 reads and 1,500 writes a day. A claimed run costs two reads and two writes, so an hourly job adds about 50 of
+each. This is well inside Firestore's free quota (50,000 reads and 20,000 writes a day).
 
 ## Building and testing
 

@@ -24,12 +24,30 @@ export interface ServiceEntry {
   on: boolean;
 }
 
+/** An app's Firebase project, where the shared lease keeps the app's lease document and its job runs. */
+export interface FirestoreLeaseApp {
+  /** The app's Firebase project (its Google Cloud project id). */
+  projectId: string;
+  /** The service account key file the service signs in with: an absolute path in the profile, never a repository. */
+  keyFile: string;
+  /** Default "(default)". */
+  databaseId?: string;
+}
+
+/** The shared lease: a Firestore document per app (leases/<app>) in the app's own project. */
+export interface FirestoreLeaseSetting {
+  /** This machine is the preferred holder (the mini PC): it asks for the lease back from a machine that is not. */
+  preferred: boolean;
+  apps: Record<string, FirestoreLeaseApp>;
+}
+
 /**
- * Which lease the leased services wait for. 'none' (the default): no lease, so no leased service runs (fail closed
- * until CHROME.LEASE's shared lease). 'solo': this machine always holds it (one machine only, never on two).
- * { module }: a module whose createLease(context) returns the Lease (CHROME.LEASE's shared lease plugs in here).
+ * Which lease the leased services wait for. 'none' (the default): no lease, so no leased service runs (fail closed).
+ * 'solo': this machine always holds it (one machine only, never on two). { firestore }: the shared lease, one machine
+ * at a time across the mini PC and the user's PC (README, "The shared lease"). { module }: a module of your own whose
+ * createLease(context) returns the Lease.
  */
-export type LeaseSetting = 'none' | 'solo' | { module: string };
+export type LeaseSetting = 'none' | 'solo' | { module: string } | { firestore: FirestoreLeaseSetting };
 
 export interface ServiceSettings {
   /** This machine as the lease and the health route name it: a random id kept for good, and the computer's name. */
@@ -90,12 +108,34 @@ export function assertPort(port: unknown): asserts port is number {
   }
 }
 
-function readLease(v: unknown): LeaseSetting {
+/** A Google Cloud project id, and a Firestore database id. */
+export const PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+export const DATABASE_ID = /^(\(default\)|[a-z][a-z0-9-]{2,61}[a-z0-9])$/;
+
+/** The shared lease's setting, checked. An app entry that is doubtful is left out: that app's lease is never held. */
+function readFirestoreLease(v: unknown, warn: (message: string) => void): FirestoreLeaseSetting {
+  if (!isObject(v)) throw new Error('desktop-kit/service: the lease setting { "firestore": ... } holds no object');
+  const apps: Record<string, FirestoreLeaseApp> = {};
+  for (const [app, e] of Object.entries(isObject(v.apps) ? v.apps : {})) {
+    if (!NAME.test(app) || !isObject(e)) { warn(`ignored the lease entry ${JSON.stringify(app)}`); continue; }
+    if (typeof e.projectId !== 'string' || !PROJECT_ID.test(e.projectId)) { warn(`the lease of ${app} names no Firebase project id: it is never held here`); continue; }
+    if (typeof e.keyFile !== 'string' || !path.isAbsolute(e.keyFile)) { warn(`the lease of ${app} names no absolute key file path: it is never held here`); continue; }
+    if (e.databaseId !== undefined && (typeof e.databaseId !== 'string' || !DATABASE_ID.test(e.databaseId))) { warn(`the lease of ${app} names a doubtful database id: it is never held here`); continue; }
+    apps[app] = { projectId: e.projectId, keyFile: e.keyFile, ...(typeof e.databaseId === 'string' ? { databaseId: e.databaseId } : {}) };
+  }
+  return { preferred: v.preferred === true, apps };
+}
+
+function readLease(v: unknown, warn: (message: string) => void): LeaseSetting {
   if (v === undefined || v === 'none') return 'none';
   if (v === 'solo') return 'solo';
   if (isObject(v) && typeof v.module === 'string' && path.isAbsolute(v.module)) return { module: v.module };
-  throw new Error(`desktop-kit/service: the lease setting ${JSON.stringify(v)} is not "none", "solo" or { "module": "<absolute path>" }`);
+  if (isObject(v) && 'firestore' in v) return { firestore: readFirestoreLease(v.firestore, warn) };
+  throw new Error(`desktop-kit/service: the lease setting ${JSON.stringify(v)} is not "none", "solo", { "firestore": ... } or { "module": "<absolute path>" }`);
 }
+
+/** Whether the setting is the shared (Firestore) lease. */
+export const isFirestoreLease = (s: LeaseSetting): s is { firestore: FirestoreLeaseSetting } => typeof s === 'object' && 'firestore' in s;
 
 /**
  * The settings as read from the file, checked. Anything doubtful about a service makes it off, never on. A "host" in
@@ -131,7 +171,7 @@ export function parseSettings(raw: unknown, warn: (message: string) => void = ()
     if (e.kind === 'leased' || e.kind === 'local') entry.kind = e.kind;
     services[name] = entry;
   }
-  return { machine: { id: m.id, name: m.name }, port, origins, services, lease: readLease(raw.lease) };
+  return { machine: { id: m.id, name: m.name }, port, origins, services, lease: readLease(raw.lease, warn) };
 }
 
 /** Fresh settings for this machine: a new id, the computer's name, nothing registered, nothing on. */
@@ -212,6 +252,48 @@ export function addOrigin(home: string, origin: string): string {
   const n = normalizeOrigin(origin);
   updateSettings(home, (s) => { if (!s.origins.includes(n)) s.origins.push(n); });
   return n;
+}
+
+const firestoreOf = (s: ServiceSettings): FirestoreLeaseSetting =>
+  (isFirestoreLease(s.lease) ? s.lease.firestore : { preferred: false, apps: {} });
+
+/** Makes the lease the shared one (keeping its apps and the preferred flag when it already is). */
+export function setFirestoreLease(home: string): ServiceSettings {
+  return updateSettings(home, (s) => { s.lease = { firestore: firestoreOf(s) }; });
+}
+
+/** Sets an app's Firebase project for the shared lease, and makes the lease the shared one. */
+export function setLeaseApp(home: string, app: string, entry: FirestoreLeaseApp): ServiceSettings {
+  assertName(app, 'app');
+  if (!PROJECT_ID.test(entry.projectId)) throw new Error(`desktop-kit/service: ${JSON.stringify(entry.projectId)} is not a Google Cloud project id`);
+  if (!path.isAbsolute(entry.keyFile)) throw new Error('desktop-kit/service: the key file is given by its absolute path');
+  if (entry.databaseId !== undefined && !DATABASE_ID.test(entry.databaseId)) {
+    throw new Error(`desktop-kit/service: ${JSON.stringify(entry.databaseId)} is not a Firestore database id`);
+  }
+  return updateSettings(home, (s) => {
+    const f = firestoreOf(s);
+    f.apps[app] = { projectId: entry.projectId, keyFile: entry.keyFile, ...(entry.databaseId ? { databaseId: entry.databaseId } : {}) };
+    s.lease = { firestore: f };
+  });
+}
+
+/** Takes an app out of the shared lease; returns its entry as it was, or undefined. */
+export function removeLeaseApp(home: string, app: string): FirestoreLeaseApp | undefined {
+  let was: FirestoreLeaseApp | undefined;
+  updateSettings(home, (s) => {
+    if (!isFirestoreLease(s.lease)) return;
+    was = s.lease.firestore.apps[app];
+    delete s.lease.firestore.apps[app];
+  });
+  return was;
+}
+
+/** Makes this machine the shared lease's preferred holder, or not. Throws unless the lease is the shared one. */
+export function setLeasePreferred(home: string, preferred: boolean): ServiceSettings {
+  return updateSettings(home, (s) => {
+    if (!isFirestoreLease(s.lease)) throw new Error('desktop-kit/service: the preferred machine is a setting of the shared lease; set "lease firestore" first');
+    s.lease.firestore.preferred = preferred;
+  });
 }
 
 export function removeOrigin(home: string, origin: string): boolean {
