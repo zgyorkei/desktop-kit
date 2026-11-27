@@ -11,6 +11,9 @@ import { commitWrites, isDocPath, MAX_BATCH } from './writes';
 //                what was written, so the app stays on its old path with nothing half-moved
 //   5 marker     written last, with the counts and the source's hash, so a second PC never uploads again
 //
+// Two PCs may run it at once. A failed step re-reads the marker before deleting anything: another PC's marker means
+// the move is done ('already') and the documents, written to the same paths, stay.
+//
 // The steps that touch the old store are the app's (ports); the Firestore steps can come from `firestorePorts`.
 
 export interface MigrationMarker {
@@ -110,21 +113,29 @@ export async function migrateOnce<S>(name: string, ports: MigrationPorts<S>, now
   const paths = docs.map((d) => d.path);
   if (new Set(paths).size !== paths.length) return { outcome: 'failed', step: 'upload', reason: 'Two documents have the same path', undone: false };
 
-  const undo = async (written: string[]): Promise<boolean> => {
-    if (!written.length) return true;
+  // A failed step deletes what this PC wrote, unless another PC finished the same move meanwhile: its marker means the
+  // documents at these paths are its checked data, so nothing is removed. Undone only when the server shows no marker.
+  const fail = async (step: 'upload' | 'check' | 'marker', reason: string, written: string[]): Promise<MigrationResult> => {
+    if (!written.length) return { outcome: 'failed', step, reason, undone: true };
+    let other: MigrationMarker | null;
+    try {
+      other = await ports.marker();
+    } catch (err) {
+      return { outcome: 'failed', step, reason: `${reason}; nothing was removed, as whether another PC finished the move could not be read: ${message(err)}`, undone: false };
+    }
+    if (other) return { outcome: 'already', marker: other };
     try {
       await ports.remove(written);
-      return true;
+      return { outcome: 'failed', step, reason, undone: true };
     } catch {
-      return false;
+      return { outcome: 'failed', step, reason, undone: false };
     }
   };
 
   try {
     await ports.write(docs);
   } catch (err) {
-    const written = (err as { written?: string[] })?.written ?? paths;
-    return { outcome: 'failed', step: 'upload', reason: message(err), undone: await undo(written) };
+    return fail('upload', message(err), (err as { written?: string[] })?.written ?? paths);
   }
 
   let problems: string[];
@@ -135,7 +146,7 @@ export async function migrateOnce<S>(name: string, ports: MigrationPorts<S>, now
   }
   if (problems.length) {
     const shown = problems.slice(0, 5).join('; ') + (problems.length > 5 ? `; and ${problems.length - 5} more` : '');
-    return { outcome: 'failed', step: 'check', reason: shown, undone: await undo(paths) };
+    return fail('check', shown, paths);
   }
 
   const marker: MigrationMarker = { name, at: now().toISOString(), documents: docs.length, sourceHash: await sha256(stableJson(source)), copy };
@@ -143,7 +154,8 @@ export async function migrateOnce<S>(name: string, ports: MigrationPorts<S>, now
     await ports.setMarker(marker);
   } catch (err) {
     // The data is in and checked; without the marker another PC could upload again, so the move does not count as done.
-    return { outcome: 'failed', step: 'marker', reason: message(err), undone: await undo(paths) };
+    // The rules refuse a second marker: when another PC's is there, the move is done and its data stays.
+    return fail('marker', message(err), paths);
   }
   return { outcome: 'done', marker };
 }

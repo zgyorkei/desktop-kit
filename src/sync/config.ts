@@ -68,6 +68,13 @@ export const storeKey = (store: StoreId): string => `${store.projectId}/${store.
 
 export const sameStore = (a: StoreId, b: StoreId): boolean => a.projectId === b.projectId && a.databaseId === b.databaseId;
 
+/**
+ * A Firebase Auth uid (the rules' request.auth.uid, the copy's source.uid) that is safe as a folder name: 1 to 128
+ * letters, digits, - or _ (Google sign-in's are 28 letters and digits), never a Windows device name.
+ */
+export const isFirebaseUid = (uid: unknown): uid is string =>
+  typeof uid === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(uid) && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(uid);
+
 /** A folder name for a store: "<project>~<database>", (default) as "default". Both parts are already folder-safe. */
 export const storeFolder = (store: StoreId): string =>
   `${store.projectId}~${store.databaseId === DEFAULT_DATABASE ? 'default' : store.databaseId}`;
