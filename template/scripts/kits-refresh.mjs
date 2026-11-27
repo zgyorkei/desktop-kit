@@ -5,9 +5,9 @@
 //   --desktop-kit <dir>  the desktop-kit checkout (default DESKTOP_KIT_DIR, else ../desktop-kit)
 //   --pwa-kit <dir>      the pwa-kit checkout (default PWA_KIT_DIR, else ../pwa-kit)
 //   --no-build           packs both as they are built; --no-build=desktop-kit (or pwa-kit) skips one kit's build
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
 const KITS = /** @type {const} */ (['desktop-kit', 'pwa-kit']);
@@ -24,9 +24,16 @@ for (let i = 0; i < argv.length; i++) {
   else throw new Error(`kits-refresh: unknown argument ${a}`);
 }
 
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+// npm without a shell where its script is found (the one npm run gave, else the one beside node), so no argument is
+// read by a shell; else npm through the shell as one quoted command line (npm.cmd does not start without one).
+const npmCli = [process.env.npm_execpath, join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')]
+  .find((p) => p && /\.c?js$/.test(p) && existsSync(p));
+/** @param {string} a */
+const quote = (a) => (/^[\w./:=@-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`);
 /** @param {string[]} args @param {string} cwd */
-const run = (args, cwd) => execFileSync(npm, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+const run = (args, cwd) => (npmCli
+  ? execFileSync(process.execPath, [npmCli, ...args], { cwd, stdio: 'inherit' })
+  : execSync([process.platform === 'win32' ? 'npm.cmd' : 'npm', ...args].map(quote).join(' '), { cwd, stdio: 'inherit' }));
 const vendor = join(root, 'vendor');
 mkdirSync(vendor, { recursive: true });
 const pkgPath = join(root, 'package.json');
