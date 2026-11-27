@@ -1,0 +1,29 @@
+rules_version = '2';
+// From desktop-kit's rules template (README, "Rules"). Published in the Firebase console (Firestore > Rules). Each
+// collection the app adds checks its own fields on top.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function stamped() { return request.resource.data.updatedAt == request.time; }
+
+    // the account's data: one document per thing a person edits, stamped with the server's time
+    match /users/{uid}/{coll}/{id} {
+      function isMarker() { return coll == 'meta' && id == 'migration'; }
+      // a collection with rules of its own (below) is written only through them: any one allow lets a write in
+      function ownRules() { return coll in ['notes']; }
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && !isMarker() && !ownRules() && stamped();
+      allow delete: if isOwner(uid) && !isMarker();
+      // the migration marker: written once, never changed
+      allow create: if isOwner(uid) && isMarker();
+    }
+
+    // the template's notes (src/lib/notes.ts): a text of at most 2000 characters
+    match /users/{uid}/notes/{id} {
+      allow create, update: if isOwner(uid) && stamped()
+        && request.resource.data.keys().hasOnly(['text', 'updatedAt'])
+        && request.resource.data.text is string && request.resource.data.text.size() <= 2000;
+    }
+  }
+}

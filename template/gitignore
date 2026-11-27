@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+*.log
+.vercel/
+# secrets: never committed (the keys are read at run time from the environment)
+.env
+.env.*
+!.env.example
