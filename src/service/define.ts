@@ -32,6 +32,14 @@ export interface ServiceContext {
    * run that fails may be made once more by the next machine. The job's name defaults to "daily-HHMM".
    */
   daily(at: string, job: (signal: AbortSignal) => unknown, options?: { name?: string }): void;
+  /**
+   * Sets this service's share of its app's count on the tray icon (a whole number, 0 clears it), e.g. the new films a
+   * timed job found while no window is open. The app's count is the page's own count plus every service's share; a
+   * page that reports its count takes the shares as seen (they go back to 0). Nothing happens when the tray is off.
+   */
+  setCount(n: number): void;
+  /** Adds to this service's share of its app's tray count (see setCount). */
+  addCount(n: number): void;
 }
 
 /** A started service: what to call to stop it, and its routes (mounted at /services/<name>/). */
