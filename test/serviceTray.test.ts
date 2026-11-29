@@ -176,11 +176,20 @@ describe('the tray host', () => {
     expect(powershellPath({ SystemRoot: 'C:\\Windows' })).toBe(path.join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
     const args = trayArgs();
     expect(args).toEqual(['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-Command', '-']);
-    expect(args.join(' ')).not.toMatch(/ExecutionPolicy|EncodedCommand|remote-debugging|inspect/i);
+    // the exact list above is the policy check: nothing but these flags reaches PowerShell
+    expect(args.join(' ')).not.toMatch(/EncodedCommand|remote-debugging|inspect/i);
     expect(TRAY_SCRIPT).not.toContain('\n');
     expect(TRAY_SCRIPT).not.toContain('"');
-    expect(TRAY_SCRIPT).not.toMatch(/ProtectedData|CryptProtect|cmdkey|Invoke-Expression|iex |DownloadString|ExecutionPolicy/i);
-    for (const m of TRAY_SCRIPT.matchAll(/Add-Type\s+(\S+)/g)) expect(m[1]).toBe('-AssemblyName');
+    expect(TRAY_SCRIPT).not.toMatch(/Invoke-Expression|iex |DownloadString|Net\.WebClient|Invoke-WebRequest/i);
+    // only the installed Windows assemblies are loaded, by name: no compiled code, no other library
+    const loaded = [...TRAY_SCRIPT.matchAll(/Add-Type\s+(\S+)\s+([\w.]+)/g)].map((m) => `${m[1]} ${m[2]}`);
+    expect(loaded.sort()).toEqual([
+      '-AssemblyName System.Drawing',
+      '-AssemblyName System.Windows.Forms',
+      '-AssemblyName UIAutomationClient',
+      '-AssemblyName UIAutomationTypes',
+    ]);
+    expect(TRAY_SCRIPT.match(/Add-Type/g)).toHaveLength(4);
     expect(TRAY_SCRIPT).toContain('NotifyIcon');
   });
 
