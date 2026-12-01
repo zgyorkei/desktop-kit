@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { autostartFile, autostartOff, autostartOn } from './autostart';
+import { autostartFile, autostartOff, autostartOn, serviceBin } from './autostart';
 import { LOOPBACK } from './bind';
 import { definitionOf } from './define';
 import { CONTROL_HEADER, readControl, startServiceHost, type Health } from './host';
@@ -68,7 +68,7 @@ const USAGE = `desktop-kit-service <command>
 `;
 
 const kitRoot = (): string => path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const defaultBin = (): string => path.join(kitRoot(), 'bin', 'desktop-kit-service.mjs');
+const defaultBin = serviceBin;
 
 function kitVersion(): string {
   try { return (JSON.parse(fs.readFileSync(path.join(kitRoot(), 'package.json'), 'utf8')) as { version?: string }).version ?? '0.0.0'; } catch { return '0.0.0'; }
@@ -322,7 +322,9 @@ async function trayCommand(home: string, sub: string | undefined, rest: string[]
       for (const app of apps) {
         const a = t.apps[app];
         const c = counts[app];
-        const state = c ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ', timed jobs paused' : ''}` : 'nothing reported yet';
+        const state = c
+          ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ', timed jobs paused' : ''}${c.status ? ` ("${c.status}")` : ''}`
+          : 'nothing reported yet';
         out(`  ${app.padEnd(18)} ${a.appId}  ${a.name ?? app}  ${state}`);
       }
       return 0;

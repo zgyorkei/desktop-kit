@@ -5,6 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { writeFileAtomicSync } from '../store/files';
+import { autostartFile, autostartOff, autostartOn, serviceBin } from './autostart';
 import type { Logger } from './log';
 import type { TrayApp, TraySetting } from './profile';
 
@@ -12,6 +13,11 @@ import type { TrayApp, TraySetting } from './profile';
 // the tray setting names, its count as a red number (1 to 99, then 99+), a left click opens the installed app through
 // pwa-kit's openApp (--app-id, which focuses the window when it is open), and a right-click menu: Open, the page's quick
 // actions, the changes waiting for the desktop, Pause timed jobs, Hide this icon until next close; no Quit.
+//
+// CHROME.LT.TRAY-MENU: an app may report its own tooltip line (`status`, in place of "N new") and its own menu (`menu`,
+// the entries above in its order, plus Start with Windows, the service's own Startup shortcut shared by every app, and
+// Quit, which asks the app's windows to close and hides its icon until the app opens again; the service's work for it
+// goes on). An app that reports neither keeps the menu and tooltip above.
 //
 // The icons are drawn by Windows' own signed PowerShell 5.1 (System32), hidden, with a fixed script fed on its stdin
 // (-Command -): no script file, no -EncodedCommand, no compiled code (Add-Type loads only the installed Windows Forms
@@ -31,6 +37,13 @@ export const TRAY_STABLE_MS = 10 * 60_000;
 export const TRAY_RESTART_DELAY_MS = 2000;
 export const ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
 const TITLE_MAX = 60;
+/** The longest status an app may report (the tooltip shows what fits in TIP_MAX). */
+export const STATUS_MAX = 120;
+export const MENU_MAX = 16;
+/** An entry of an app's own menu: '-' is a separator, `actions` all its quick actions, `action:<id>` one of them. */
+export const MENU_TOKEN = /^(?:open|actions|pending|pause|autostart|hide|quit|-|action:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})$/;
+/** The menu of an app that names none. */
+export const DEFAULT_MENU: readonly string[] = ['open', '-', 'actions', '-', 'pending', 'pause', '-', 'hide'];
 
 /** A quick action a page offers on its tray menu: opened in the app at `url` (the page's own origin). */
 export interface TrayAction { id: string; title: string; url: string }
@@ -46,6 +59,10 @@ export interface TrayAppState {
   actions: TrayAction[];
   /** The app's timed jobs are paused (the menu's check box). */
   paused: boolean;
+  /** The app's own tooltip line, in place of "N new". */
+  status?: string;
+  /** The app's own menu (MENU_TOKEN entries); none: DEFAULT_MENU. */
+  menu?: string[];
 }
 
 export interface TrayMenuItem { id?: string; text?: string; bold?: boolean; disabled?: boolean; checked?: boolean; sep?: boolean }
@@ -75,36 +92,51 @@ export const trayLabel = (count: number): string => (count < 1 ? '' : count > 99
 
 const cut = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 3)}...`);
 
-/** "BrickBudget: 3 new, 2 changes waiting (timed jobs paused)", "SmakMal: 0 new (none)"; 63 characters at most. */
+/** A reported status as one line: control characters and runs of spaces made one space, STATUS_MAX at most. */
+export const trayStatusText = (text: string): string => text.replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, STATUS_MAX);
+
+/**
+ * "BrickBudget: 3 new, 2 changes waiting (timed jobs paused)", "SmakMal: 0 new (none)", or with the app's own status
+ * "Brick Tracker: 57 sets in Firebase, prices 1 Dec, 04:02"; 63 characters at most.
+ */
 export function trayTip(name: string, s: TrayAppState): string {
   const n = trayCount(s);
   const pending = whole(s.pending);
-  return cut(`${name}: ${n} new${n ? '' : ' (none)'}${pending ? `, ${pending} changes waiting` : ''}${s.paused ? ' (timed jobs paused)' : ''}`, TIP_MAX);
+  const line = s.status ? s.status : `${n} new${n ? '' : ' (none)'}`;
+  return cut(`${name}: ${line}${pending ? `, ${pending} changes waiting` : ''}${s.paused ? ' (timed jobs paused)' : ''}`, TIP_MAX);
 }
 
 /** A menu text: an ampersand shown as itself (Windows Forms takes a single one as a mnemonic). */
 const menuText = (text: string): string => cut(text, TITLE_MAX).replace(/&/g, '&&');
 
-export function trayMenu(name: string, s: TrayAppState): TrayMenuItem[] {
+/** The app's menu, in its own order or DEFAULT_MENU's; each entry once, a separator only between two entries. */
+export function trayMenu(name: string, s: TrayAppState, autostart = false): TrayMenuItem[] {
   const pending = whole(s.pending);
-  const menu: TrayMenuItem[] = [{ id: 'open', text: menuText(`Open ${name}`), bold: true }];
-  if (s.actions.length) {
-    menu.push({ sep: true });
-    for (const a of s.actions) menu.push({ id: `action:${a.id}`, text: menuText(a.title) });
+  const items: TrayMenuItem[] = [];
+  const placed = new Set<string>();
+  const add = (item: TrayMenuItem & { id: string }) => {
+    if (placed.has(item.id)) return;
+    placed.add(item.id);
+    items.push(item);
+  };
+  const action = (a: TrayAction) => { add({ id: `action:${a.id}`, text: menuText(a.title) }); };
+  for (const entry of s.menu?.length ? s.menu : DEFAULT_MENU) {
+    if (entry === '-') items.push({ sep: true });
+    else if (entry === 'open') add({ id: 'open', text: menuText(`Open ${name}`), bold: true });
+    else if (entry === 'actions') s.actions.forEach(action);
+    else if (entry.startsWith('action:')) { const a = s.actions.find((x) => `action:${x.id}` === entry); if (a) action(a); }
+    else if (entry === 'pending') add({ id: 'pending', text: `Changes waiting for the desktop: ${pending}`, disabled: !pending });
+    else if (entry === 'pause') add({ id: 'pause', text: 'Pause timed jobs', checked: s.paused });
+    else if (entry === 'autostart') add({ id: 'autostart', text: 'Start with Windows', checked: autostart });
+    else if (entry === 'hide') add({ id: 'hide', text: 'Hide this icon until next close' });
+    else if (entry === 'quit') add({ id: 'quit', text: 'Quit' });
   }
-  menu.push(
-    { sep: true },
-    { id: 'pending', text: `Changes waiting for the desktop: ${pending}`, disabled: !pending },
-    { id: 'pause', text: 'Pause timed jobs', checked: s.paused },
-    { sep: true },
-    { id: 'hide', text: 'Hide this icon until next close' },
-  );
-  return menu;
+  return items.filter((item, i) => !item.sep || (i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep)));
 }
 
 export const trayName = (app: string, conf: TrayApp): string => conf.name?.trim() || app;
 
-export function trayView(app: string, conf: TrayApp, s: TrayAppState, hidden: boolean): TrayView {
+export function trayView(app: string, conf: TrayApp, s: TrayAppState, hidden: boolean, autostart = false): TrayView {
   const name = trayName(app, conf);
   return {
     app,
@@ -114,7 +146,7 @@ export function trayView(app: string, conf: TrayApp, s: TrayAppState, hidden: bo
     ...(conf.icon ? { icon: conf.icon } : {}),
     ...(conf.color ? { color: conf.color } : {}),
     letter: (name.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase(),
-    menu: trayMenu(name, s),
+    menu: trayMenu(name, s, autostart),
   };
 }
 
@@ -144,8 +176,16 @@ function readAppState(raw: unknown): TrayAppState {
     for (const [k, v] of Object.entries(r.services)) if (whole(v)) s.services[k] = whole(v);
   }
   if (Array.isArray(r.actions)) s.actions = r.actions.map(readAction).filter((a): a is TrayAction => !!a).slice(0, MAX_ACTIONS);
+  if (typeof r.status === 'string' && trayStatusText(r.status)) s.status = trayStatusText(r.status);
+  if (Array.isArray(r.menu)) {
+    const menu = r.menu.filter((t): t is string => typeof t === 'string' && MENU_TOKEN.test(t)).slice(0, MENU_MAX);
+    if (menu.length) s.menu = menu;
+  }
   return s;
 }
+
+const isMenu = (m: unknown): m is string[] =>
+  Array.isArray(m) && m.length <= MENU_MAX && m.every((t) => typeof t === 'string' && MENU_TOKEN.test(t));
 
 /** The counts the tray keeps (tray.json in the service's folder); an unreadable file reads as none. */
 export function readTrayState(home: string): Record<string, TrayAppState> {
@@ -293,6 +333,18 @@ export async function loadOpenApp(pwaKit: string | undefined, importModule: (spe
 
 // ---- the tray -----------------------------------------------------------------------------------------------------
 
+/** The service's start at sign-in, as the menu's Start with Windows shows and sets it (a fake in the cases). */
+export interface TrayAutostart {
+  on(): boolean;
+  set(on: boolean): void;
+}
+
+/** The service's own Startup shortcut, the one `desktop-kit-service autostart on | off` writes and removes. */
+export const startupShortcut = (env: NodeJS.ProcessEnv = process.env): TrayAutostart => ({
+  on: () => autostartFile(env) !== null,
+  set: (on) => { if (on) autostartOn(serviceBin(), env); else autostartOff(env); },
+});
+
 export interface TrayOptions {
   /** The service's folder: tray.json is kept there. */
   home: string;
@@ -308,15 +360,20 @@ export interface TrayOptions {
   /** The process the host watches (it ends when that one is gone); default process.pid. */
   pid?: number;
   restartDelayMs?: number;
+  /** Default: the service's Startup shortcut (startupShortcut), read only for a menu that has Start with Windows. */
+  autostart?: TrayAutostart;
 }
 
-/** A page's report as it came in (POST /tray/<app>), checked by report(). */
-export interface TrayReport { count?: number; pending?: number; actions?: TrayAction[] }
+/** A page's report as it came in (POST /tray/<app>), checked by report(). An empty status clears it. */
+export interface TrayReport { count?: number; pending?: number; actions?: TrayAction[]; status?: string; menu?: string[] }
 
 export class Tray {
   private setting: TraySetting = { on: false, apps: {} };
   private readonly state: Record<string, TrayAppState>;
   private readonly hidden = new Set<string>();
+  /** Apps quit from the menu: no icon until a page of the app connects again. */
+  private readonly quit = new Set<string>();
+  private autostart?: TrayAutostart;
   private readonly streams = new Map<string, Set<http.ServerResponse>>();
   private child?: TrayChild;
   private up = false;
@@ -382,6 +439,8 @@ export class Tray {
       if (b[k] !== undefined && (typeof b[k] !== 'number' || !Number.isFinite(b[k]) || (b[k] as number) < 0)) return { error: `${k} is not a number of 0 or more` };
     }
     if (b.actions !== undefined && !Array.isArray(b.actions)) return { error: 'actions is not a list' };
+    if (b.status !== undefined && typeof b.status !== 'string') return { error: 'status is not a text' };
+    if (b.menu !== undefined && !isMenu(b.menu)) return { error: `menu is not a list of up to ${MENU_MAX} menu entries` };
     const actions = Array.isArray(b.actions)
       ? b.actions.map(readAction).filter((a): a is TrayAction => !!a && sameOrigin(a.url, origin)).slice(0, MAX_ACTIONS)
       : undefined;
@@ -389,12 +448,25 @@ export class Tray {
       if (b.count !== undefined) { s.page = whole(b.count); s.services = {}; }
       if (b.pending !== undefined) s.pending = whole(b.pending);
       if (actions) s.actions = actions;
+      if (typeof b.status === 'string') {
+        const status = trayStatusText(b.status);
+        if (status) s.status = status;
+        else delete s.status;
+      }
+      if (isMenu(b.menu)) {
+        if (b.menu.length) s.menu = [...b.menu];
+        else delete s.menu;
+      }
     });
     return { ok: true };
   }
 
-  /** GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next close". */
+  /**
+   * GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next
+   * close"; its start clears Quit.
+   */
   connect(app: string, req: http.IncomingMessage, res: http.ServerResponse, headers: Record<string, string>): void {
+    if (this.quit.delete(app)) this.render(app);
     res.writeHead(200, {
       ...headers,
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -439,12 +511,31 @@ export class Tray {
       return;
     }
     if (id === 'hide') { this.hidden.add(app); this.render(app); return; }
+    if (id === 'autostart') {
+      if (!this.appState(app).menu?.includes('autostart')) return;
+      try {
+        const on = !this.autostartOn();
+        this.startup().set(on);
+        this.o.log.info(`start with Windows ${on ? 'on' : 'off'} (the service's Startup shortcut)`);
+      } catch (err) {
+        this.o.log.error('could not change Start with Windows', err);
+      }
+      this.renderAll();
+      return;
+    }
+    if (id === 'quit') {
+      if (!this.appState(app).menu?.includes('quit')) return;
+      this.send(app, { id: 'quit' });
+      this.quit.add(app);
+      this.render(app);
+      this.o.log.info(`${app}: quit from the tray (its windows asked to close; the icon is back when it opens again)`);
+      return;
+    }
     if (id.startsWith('action:')) {
       const action = this.appState(app).actions.find((a) => a.id === id.slice('action:'.length));
       if (!action) return;
       if (this.open(app)) {
-        const event = `event: action\ndata: ${JSON.stringify({ id: action.id, url: action.url })}\n\n`;
-        for (const res of this.streams.get(app) ?? []) res.write(event);
+        this.send(app, { id: action.id, url: action.url });
         await this.launch(app, conf);
       } else {
         await this.launch(app, conf, [`--app-launch-url-for-shortcuts-menu-item=${action.url}`]);
@@ -453,11 +544,11 @@ export class Tray {
   }
 
   /** What `tray status` and the cases read. */
-  status(): { on: boolean; drawing: boolean; apps: Record<string, { count: number; pending: number; paused: boolean; hidden: boolean; open: boolean }> } {
-    const apps: Record<string, { count: number; pending: number; paused: boolean; hidden: boolean; open: boolean }> = {};
+  status(): { on: boolean; drawing: boolean; apps: Record<string, { count: number; pending: number; paused: boolean; hidden: boolean; quit: boolean; open: boolean }> } {
+    const apps: Record<string, { count: number; pending: number; paused: boolean; hidden: boolean; quit: boolean; open: boolean }> = {};
     for (const app of Object.keys(this.setting.apps)) {
       const s = this.appState(app);
-      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, hidden: this.hidden.has(app), open: this.open(app) };
+      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, hidden: this.hidden.has(app), quit: this.quit.has(app), open: this.open(app) };
     }
     return { on: this.setting.on, drawing: this.up, apps };
   }
@@ -465,7 +556,9 @@ export class Tray {
   /** The view of an app's icon as it is now (undefined when the tray has none for it). */
   view(app: string): TrayView | undefined {
     const conf = this.enabled(app) ? this.setting.apps[app] : undefined;
-    return conf ? trayView(app, conf, this.appState(app), this.hidden.has(app)) : undefined;
+    if (!conf) return undefined;
+    const s = this.appState(app);
+    return trayView(app, conf, s, this.hidden.has(app) || this.quit.has(app), s.menu?.includes('autostart') ? this.autostartOn() : false);
   }
 
   async stop(): Promise<void> {
@@ -495,6 +588,20 @@ export class Tray {
 
   private appState(app: string): TrayAppState {
     return (this.state[app] ??= emptyTrayState());
+  }
+
+  private startup(): TrayAutostart {
+    return (this.autostart ??= this.o.autostart ?? startupShortcut());
+  }
+
+  private autostartOn(): boolean {
+    try { return this.startup().on(); } catch { return false; }
+  }
+
+  /** An `action` event to every open page of the app. */
+  private send(app: string, data: { id: string; url?: string }): void {
+    const event = `event: action\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of this.streams.get(app) ?? []) res.write(event);
   }
 
   private change(app: string, fn: (s: TrayAppState) => void): void {

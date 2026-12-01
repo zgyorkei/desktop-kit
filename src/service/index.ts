@@ -39,8 +39,8 @@ export {
 } from './profile';
 export { SHORTCUT_FILE, SHORTCUT_PS, autostartShortcut, startupFolder, type Shortcut } from './autostart';
 export {
-  TRAY_SCRIPT, TRAY_STATE_FILE, Tray, asciiJson, loadOpenApp, powershellPath, readTrayState, spawnTrayHost, trayArgs, trayCount, trayEnv,
-  trayLabel, trayMenu, trayTip, trayView,
-  type TrayAction, type TrayAppState, type TrayChild, type TrayLauncher, type TrayMenuItem, type TrayOptions, type TrayReport, type TraySpawn,
-  type TrayView,
+  DEFAULT_MENU, MENU_MAX, MENU_TOKEN, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, Tray, asciiJson, loadOpenApp, powershellPath, readTrayState,
+  spawnTrayHost, startupShortcut, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView,
+  type TrayAction, type TrayAppState, type TrayAutostart, type TrayChild, type TrayLauncher, type TrayMenuItem, type TrayOptions, type TrayReport,
+  type TraySpawn, type TrayView,
 } from './tray';
