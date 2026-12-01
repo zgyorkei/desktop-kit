@@ -45,6 +45,19 @@ export const titleOf = (name: string): string =>
 /** The name as an environment variable's prefix: "brick-tracker" gives "BRICK_TRACKER". */
 export const envNameOf = (name: string): string => name.toUpperCase().replace(/-/g, '_');
 
+/** A Markdown table row's cells, trimmed: a | after a backslash (\|, as escapeTitle writes it) belongs to the cell. */
+function tableCells(line: string): string[] {
+  const cells: string[] = [];
+  let cell = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (c === '\\' && i + 1 < line.length) cell += c + line[++i]!;
+    else if (c === '|') { cells.push(cell.trim()); cell = ''; } else cell += c;
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
 export interface PortRow {
   app: string;
   port: number;
@@ -61,10 +74,10 @@ export function portsInUse(readme: string): PortRow[] {
   const rows: PortRow[] = [];
   for (const line of lines.slice(start + 1)) {
     if (/^#{1,2}\s/.test(line)) break;
-    const cells = line.split('|').map((c) => c.trim());
+    const cells = tableCells(line);
     if (cells.length < 4 || cells[0] !== '') continue;
     const port = Number(cells[2]!.replace(/`/g, ''));
-    if (Number.isInteger(port) && port > 0) rows.push({ app: cells[1]!, port });
+    if (Number.isInteger(port) && port > 0) rows.push({ app: cells[1]!.replace(/\\([\\|])/g, '$1'), port });
   }
   return rows;
 }
@@ -81,6 +94,35 @@ export function assertPort(port: number, used: readonly PortRow[]): void {
   if (port === DEFAULT_PORT) throw new Error(`desktop-kit create: ${port} is the local service's port`);
   const row = used.find((r) => r.port === port);
   if (row) throw new Error(`desktop-kit create: the port ${port} is ${row.app}'s (desktop-kit's README, "Ports")`);
+}
+
+/** What a file's text is, for the escaping of the title token: the title is typed by a person and must stay one value there. */
+export type TitleTarget = 'js' | 'html' | 'json' | 'markdown' | 'plain';
+
+/** By the file's extension. In the template the title sits in a single-quoted string of a .ts, .tsx or .mjs file. */
+export function titleTargetOf(rel: string): TitleTarget {
+  switch (path.posix.extname(rel).toLowerCase()) {
+    case '.ts': case '.tsx': case '.js': case '.jsx': case '.mjs': case '.cjs': return 'js';
+    case '.html': case '.htm': case '.svg': case '.xml': return 'html';
+    case '.json': return 'json';
+    case '.md': return 'markdown';
+    default: return 'plain';
+  }
+}
+
+/**
+ * A title in the form its file takes it: a single-quoted JS string escapes \ and ' (a line break, < > and a backtick are
+ * refused by createApp before), HTML and SVG text escape & < > ", a JSON string is JSON's own, and Markdown escapes |
+ * (a table cell) and \ (CommonMark's escape character), so the title reads as written in each.
+ */
+export function escapeTitle(title: string, target: TitleTarget): string {
+  switch (target) {
+    case 'js': return title.replace(/[\\']/g, '\\$&');
+    case 'html': return title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    case 'json': return JSON.stringify(title).slice(1, -1);
+    case 'markdown': return title.replace(/[\\|]/g, '\\$&');
+    default: return title;
+  }
 }
 
 /** The text with every token replaced. */
@@ -162,8 +204,9 @@ export function createApp(o: CreateOptions): CreateResult {
     const bytes = fs.readFileSync(path.join(template, rel));
     const target = path.join(folder, ...to.split('/'));
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    // a file with a NUL byte is copied as it is; text gets its tokens filled
-    fs.writeFileSync(target, bytes.includes(0) ? bytes : fillTokens(bytes.toString('utf8'), values));
+    // a file with a NUL byte is copied as it is; text gets its tokens filled, the title escaped for the kind of file
+    const forFile = { ...values, __APP_TITLE__: escapeTitle(title, titleTargetOf(rel)) };
+    fs.writeFileSync(target, bytes.includes(0) ? bytes : fillTokens(bytes.toString('utf8'), forFile));
     files.push(to);
   }
   out(`${title} (${o.name}) made in ${folder}, on http://127.0.0.1:${port}/`);
@@ -196,6 +239,6 @@ export function nextSteps(r: CreateResult): string[] {
     'npm run dev',
     'git init',
   );
-  lines.push(`and add a row to desktop-kit's README, "Ports": | ${r.title} | ${r.port} |`);
+  lines.push(`and add a row to desktop-kit's README, "Ports": | ${escapeTitle(r.title, 'markdown')} | ${r.port} |`);
   return lines;
 }

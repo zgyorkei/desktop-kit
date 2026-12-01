@@ -5,8 +5,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { main } from '../src/create/cli';
 import {
-  APP_NAME, assertAppName, assertPort, createApp, envNameOf, fillTokens, nextFreePort, nextSteps, portsInUse, targetPath,
-  templateFiles, titleOf,
+  APP_NAME, assertAppName, assertPort, createApp, envNameOf, escapeTitle, fillTokens, nextFreePort, nextSteps, portsInUse,
+  targetPath, templateFiles, titleOf, titleTargetOf,
 } from '../src/create/index';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -104,6 +104,60 @@ describe('desktop-kit create: the app', () => {
     expect(() => createApp({ name: 'shop', folder: empty, port: 47331, root, kits: false })).toThrow(/SmakMal/);
     expect(() => createApp({ name: 'Shop', folder: empty, root, kits: false })).toThrow(/lower case/);
     expect(existsSync(empty)).toBe(false);
+  });
+
+  describe('a title with a quote, a backslash, an ampersand, a double quote and a pipe', () => {
+    const title = `Zoltan's Notes \\ A & B "Q" | C`;
+    /** The value of the first single-quoted JS string after `key:` in the file's text, evaluated as JS does. */
+    const stringAfter = (text: string, key: string): string => {
+      const m = new RegExp(`${key}: ('(?:[^'\\\\\\r\\n]|\\\\.)*'),`).exec(text);
+      expect(m, `${key} holds a single-quoted string`).not.toBeNull();
+      return new Function(`return ${m![1]}`)() as string;
+    };
+
+    it('gives an app.config.ts and both service modules that parse and hold the title as written', () => {
+      const folder = path.join(scratch(), 'quote-app');
+      createApp({ name: 'quote-app', folder, title, root, kits: false });
+      expect(stringAfter(read(folder, 'app.config.ts'), 'title')).toBe(title);
+      for (const f of ['service/quote-app-daily.mjs', 'service/quote-app-local.mjs']) {
+        // node --check parses the module without running it; it throws on a SyntaxError
+        expect(() => execFileSync(process.execPath, ['--check', path.join(folder, f)], { stdio: 'pipe' }), f).not.toThrow();
+        expect(stringAfter(read(folder, f), 'description'), f).toContain(title);
+      }
+    });
+
+    it('escapes it for the HTML, the SVG and the Markdown it is written into', () => {
+      const folder = path.join(scratch(), 'quote-app');
+      createApp({ name: 'quote-app', folder, title, root, kits: false });
+      const html = `Zoltan's Notes \\ A &amp; B &quot;Q&quot; | C`;
+      expect(read(folder, 'index.html')).toContain(`<title>${html}</title>`);
+      for (const f of ['public/icon.svg', 'public/icon-maskable.svg']) expect(read(folder, f), f).toContain(`<title>${html}</title>`);
+      expect(read(folder, 'README.md').split('\n')[0]).toBe('# Zoltan\'s Notes \\\\ A & B "Q" \\| C');
+    });
+
+    it('escapes it for each kind of file, and prints a Ports row the registry reads back', () => {
+      expect(titleTargetOf('app.config.ts')).toBe('js');
+      expect(titleTargetOf('service/a-daily.mjs')).toBe('js');
+      expect(titleTargetOf('public/icon.svg')).toBe('html');
+      expect(titleTargetOf('README.md')).toBe('markdown');
+      expect(titleTargetOf('package.json')).toBe('json');
+      expect(titleTargetOf('env.example')).toBe('plain');
+      expect(escapeTitle(title, 'js')).toBe(`Zoltan\\'s Notes \\\\ A & B "Q" | C`);
+      expect(escapeTitle(title, 'json')).toBe(`Zoltan's Notes \\\\ A & B \\"Q\\" | C`);
+      expect(escapeTitle(title, 'plain')).toBe(title);
+      const row = nextSteps({ folder: 'x', name: 'quote-app', title, port: 47345, files: [], kits: true }).at(-1)!;
+      const cells = row.slice(row.indexOf('| '));
+      expect(cells).toBe(`| Zoltan's Notes \\\\ A & B "Q" \\| C | 47345 |`);
+      expect(portsInUse(['## Ports', cells].join('\n'))).toEqual([{ app: title, port: 47345 }]);
+    });
+
+    it('still refuses a title with a line break, < >, a backtick, or nothing, before writing anything', () => {
+      const folder = path.join(scratch(), 'x');
+      for (const bad of ['', '   ', 'a\nb', 'a\rb', 'a<b', 'a>b', 'a`b']) {
+        expect(() => createApp({ name: 'shop', folder, title: bad, root, kits: false }), JSON.stringify(bad)).toThrow(/title/);
+      }
+      expect(existsSync(folder)).toBe(false);
+    });
   });
 
   it('skips the kits step with kits false', () => {
