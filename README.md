@@ -1002,6 +1002,28 @@ origin list, and both 404 for an app the tray does not name:
   "url": "https://.../deals" }] }`, each field optional, answered `{ "ok": true }` (a 400 for a body that is not
   one).
 
+#### An app's own menu and tooltip (CHROME.LT.TRAY-MENU)
+
+The same `POST /tray/<app>` takes two more fields, kept in `tray.json` like the counts:
+
+- `"status": "57 sets in Firebase, prices 1 Dec, 04:02"`: the tooltip's line in place of "N new" (120 characters at
+  most, one line; the tooltip shows what fits in 63). An empty status gives the tray's own line back;
+- `"menu": ["open", "action:refresh", "action:settings", "-", "autostart", "-", "quit"]`: the app's menu in its own
+  order, 16 entries at most, from `open`, `actions` (all its quick actions), `action:<id>` (one of them), `pending`,
+  `pause`, `hide`, `autostart`, `quit` and `-` (a separator, shown only between two entries). An empty list gives the
+  menu above back.
+
+Two entries exist only in an app's own menu:
+
+- **Start with Windows**, a check box for the service's own start at sign-in: the same Startup shortcut as
+  `autostart on | off` (shared by every app, so each icon that has the entry shows the same state);
+- **Quit**: the app's open pages get `event: action` with `data: {"id":"quit"}` (they close their windows) and its
+  icon is hidden until a page of the app connects again or the service starts again. The service's own work for the
+  app goes on (Pause timed jobs is the way to stop that).
+
+pwa-kit 0.6.0's `connectService` sends only `count`, `pending` and `actions`, so a page posts these two itself (the
+same route, the same origin rules).
+
 ### The lease
 
 The `lease` setting decides where the leased services run:
