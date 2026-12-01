@@ -35,7 +35,7 @@ describe('the backup on this PC', () => {
     await w.open(UID);
     expect(w.put(copyOf(5)).error).toBeNull();
     await w.flush();
-    expect(JSON.parse(fs.readFileSync(stateFile(), 'utf8')).collections['kitchens/k1/items'].i4).toEqual({ name: 'item 4' });
+    expect((JSON.parse(fs.readFileSync(stateFile(), 'utf8')) as SyncCopy).collections['kitchens/k1/items'].i4).toEqual({ name: 'item 4' });
     expect(w.status()).toMatchObject({ store: 'gen-lang-client-0703223976~ai-studio-3518b938', account: UID, count: 5, held: null });
   });
 
@@ -67,7 +67,7 @@ describe('the backup on this PC', () => {
     expect(w.put(copyOf(0)).held).toMatchObject({ removed: 10, incoming: 0 });
     w.confirmHeld();
     await w.flush();
-    expect(JSON.parse(fs.readFileSync(stateFile(), 'utf8')).collections['kitchens/k1/items']).toEqual({});
+    expect((JSON.parse(fs.readFileSync(stateFile(), 'utf8')) as SyncCopy).collections['kitchens/k1/items']).toEqual({});
   });
 
   it('holds an empty copy over a small backup instead of refusing it with no way to confirm', () => {
@@ -100,7 +100,7 @@ describe('the backup on this PC', () => {
     const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
     handleBackupIpc({ handle: (c, fn) => void handlers.set(c, fn) }, w);
     expect([...handlers.keys()].sort()).toEqual(Object.values(BACKUP_CHANNELS).sort());
-    const bridge = backupBridge(async (c, ...a) => handlers.get(c)!({}, ...a));
+    const bridge = backupBridge((c, ...a) => Promise.resolve(handlers.get(c)!({}, ...a)));
     expect((await bridge.put(copyOf(2))).count).toBe(2);
     expect((await bridge.status()).account).toBe(UID);
   });

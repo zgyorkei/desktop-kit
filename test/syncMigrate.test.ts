@@ -13,12 +13,12 @@ function setup(old: Old = OLD, opts: { badCopy?: boolean; check?: MigrationPorts
   const copies = new Map<string, unknown>();
   const ports: MigrationPorts<Old> = {
     ...(firestorePorts(f.api, f.db, { markerPath: MARKER, batchSize: 2 }) as Pick<MigrationPorts<Old>, 'marker' | 'setMarker' | 'write' | 'readBack' | 'remove'>),
-    readSource: async () => structuredClone(old),
-    saveCopy: async (src) => {
+    readSource: () => Promise.resolve(structuredClone(old)),
+    saveCopy: (src) => {
       copies.set('before-firestore.json', opts.badCopy ? { months: {} } : structuredClone(src));
-      return 'backup/before-firestore.json';
+      return Promise.resolve('backup/before-firestore.json');
     },
-    readCopy: async (where) => copies.get(where.replace('backup/', '')),
+    readCopy: (where) => Promise.resolve(copies.get(where.replace('backup/', ''))),
     toDocs: (src) => Object.entries(src.months).flatMap(([month, list]) => list.map((e) => ({ path: `users/1234/entries/${e.id}`, data: { month, amount: e.amount } }))),
     check: opts.check ?? ((src, docs, back) => {
       const problems = sameDocs(docs, back);
