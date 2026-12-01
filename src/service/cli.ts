@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { autostartFile, autostartOff, autostartOn } from './autostart';
+import { autostartFile, autostartOff, autostartOn, hostAutostart } from './autostart';
 import { LOOPBACK } from './bind';
 import { definitionOf } from './define';
 import { CONTROL_HEADER, readControl, startServiceHost, type Health } from './host';
@@ -154,7 +154,7 @@ export async function main(argv: string[], o: CliOptions = {}): Promise<number> 
         const log = fileLogger(path.join(home, 'logs', 'service.log'), { echo: quiet ? undefined : out });
         let resolveExit!: (code: number) => void;
         const exited = new Promise<number>((r) => { resolveExit = r; });
-        const host = await startServiceHost({ home, log, version: kitVersion(), onStopped: () => resolveExit(0) });
+        const host = await startServiceHost({ home, log, version: kitVersion(), onStopped: () => resolveExit(0), autostart: hostAutostart(bin, env) });
         const onSignal = () => { host.stop().then(() => resolveExit(0), () => resolveExit(1)); };
         process.once('SIGINT', onSignal);
         process.once('SIGTERM', onSignal);

@@ -5,18 +5,21 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { writeFileAtomicSync } from '../store/files';
+import type { AutostartControl, ServiceTray, TrayEntry } from './define';
 import type { Logger } from './log';
 import type { TrayApp, TraySetting } from './profile';
 
 // CHROME.TRAY, the user's pick A (one icon per app) with "always while the service runs": one tray icon per Chrome app
 // the tray setting names, its count as a red number (1 to 99, then 99+), a left click opens the installed app through
 // pwa-kit's openApp (--app-id, which focuses the window when it is open), and a right-click menu: Open, the page's quick
-// actions, the changes waiting for the desktop, Pause timed jobs, Hide this icon until next close; no Quit.
+// actions, the app's services' own entries (CHROME.BT.TRAY-MENU: ServiceTray), the changes waiting for the desktop, Pause
+// timed jobs, Hide this icon until next close; no Quit of its own (a service may add one that calls ServiceTray.quit).
 //
 // The icons are drawn by Windows' own signed PowerShell 5.1 (System32), hidden, with a fixed script fed on its stdin
 // (-Command -): no script file, no -EncodedCommand, no compiled code (Add-Type loads only the installed Windows Forms
 // and Drawing assemblies), the way SKB draws its tray on this machine. After the script, Node and the host speak JSON
-// lines: Node sends `set` (one app's icon, tooltip, label and menu), `remove` and `exit`; the host sends `ready`, `up`,
+// lines: Node sends `set` (one app's icon, tooltip, label and menu), `notify` (a balloon from an app's icon), `remove` and
+// `exit`; the host sends `ready`, `up`,
 // `click` (an app and a menu id; a left click is `open`), `readded` (Explorer started again) and `error`. The host ends
 // when its stdin closes or the service's process is gone; a host that ends on its own is started again (3 times, the
 // count reset after 10 minutes up).
@@ -46,6 +49,8 @@ export interface TrayAppState {
   actions: TrayAction[];
   /** The app's timed jobs are paused (the menu's check box). */
   paused: boolean;
+  /** The app is quit on this PC (ServiceTray.quit): its timed jobs are held until the tray's Open or a window of the app ends it. */
+  quit: boolean;
 }
 
 export interface TrayMenuItem { id?: string; text?: string; bold?: boolean; disabled?: boolean; checked?: boolean; sep?: boolean }
@@ -64,7 +69,7 @@ export interface TrayView {
   menu: TrayMenuItem[];
 }
 
-export const emptyTrayState = (): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false });
+export const emptyTrayState = (): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, quit: false });
 
 const whole = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
 
@@ -75,23 +80,45 @@ export const trayLabel = (count: number): string => (count < 1 ? '' : count > 99
 
 const cut = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 3)}...`);
 
-/** "BrickBudget: 3 new, 2 changes waiting (timed jobs paused)", "SmakMal: 0 new (none)"; 63 characters at most. */
-export function trayTip(name: string, s: TrayAppState): string {
+/**
+ * "BrickBudget: 3 new, 2 changes waiting (timed jobs paused) - checking wishlist prices", "SmakMal: 0 new (none)",
+ * "BrickBudget: 0 new (none) (quit)"; 63 characters at most. `status` is a service's short state (ServiceTray.setStatus).
+ */
+export function trayTip(name: string, s: TrayAppState, status?: string): string {
   const n = trayCount(s);
   const pending = whole(s.pending);
-  return cut(`${name}: ${n} new${n ? '' : ' (none)'}${pending ? `, ${pending} changes waiting` : ''}${s.paused ? ' (timed jobs paused)' : ''}`, TIP_MAX);
+  return cut(
+    `${name}: ${n} new${n ? '' : ' (none)'}${pending ? `, ${pending} changes waiting` : ''}${s.paused ? ' (timed jobs paused)' : ''}${s.quit ? ' (quit)' : ''}${status && !s.quit ? ` - ${status}` : ''}`,
+    TIP_MAX,
+  );
 }
 
 /** A menu text: an ampersand shown as itself (Windows Forms takes a single one as a mnemonic). */
 const menuText = (text: string): string => cut(text, TITLE_MAX).replace(/&/g, '&&');
 
-export function trayMenu(name: string, s: TrayAppState): TrayMenuItem[] {
+export const SERVICE_ENTRY_MAX = 12;
+
+/**
+ * The menu: Open, the page's quick actions, the services' entries (ids svc:<service>:<id>; none while the app is quit),
+ * Changes waiting, Pause timed jobs, Hide. `entries` are the services' own, by service name.
+ */
+export function trayMenu(name: string, s: TrayAppState, entries: Record<string, readonly TrayEntry[]> = {}): TrayMenuItem[] {
   const pending = whole(s.pending);
   const menu: TrayMenuItem[] = [{ id: 'open', text: menuText(`Open ${name}`), bold: true }];
   if (s.actions.length) {
     menu.push({ sep: true });
     for (const a of s.actions) menu.push({ id: `action:${a.id}`, text: menuText(a.title) });
   }
+  const own: TrayMenuItem[] = [];
+  if (!s.quit) {
+    for (const service of Object.keys(entries).sort()) {
+      for (const e of entries[service] ?? []) {
+        if ('sep' in e) { own.push({ sep: true }); continue; }
+        own.push({ id: `svc:${service}:${e.id}`, text: menuText(e.text), ...(e.checked !== undefined ? { checked: e.checked } : {}), ...(e.disabled ? { disabled: true } : {}) });
+      }
+    }
+  }
+  if (own.length) menu.push({ sep: true }, ...own);
   menu.push(
     { sep: true },
     { id: 'pending', text: `Changes waiting for the desktop: ${pending}`, disabled: !pending },
@@ -104,17 +131,19 @@ export function trayMenu(name: string, s: TrayAppState): TrayMenuItem[] {
 
 export const trayName = (app: string, conf: TrayApp): string => conf.name?.trim() || app;
 
-export function trayView(app: string, conf: TrayApp, s: TrayAppState, hidden: boolean): TrayView {
+export function trayView(
+  app: string, conf: TrayApp, s: TrayAppState, hidden: boolean, entries: Record<string, readonly TrayEntry[]> = {}, status?: string,
+): TrayView {
   const name = trayName(app, conf);
   return {
     app,
-    tip: trayTip(name, s),
+    tip: trayTip(name, s, status),
     label: trayLabel(trayCount(s)),
     visible: !hidden,
     ...(conf.icon ? { icon: conf.icon } : {}),
     ...(conf.color ? { color: conf.color } : {}),
     letter: (name.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase(),
-    menu: trayMenu(name, s),
+    menu: trayMenu(name, s, entries),
   };
 }
 
@@ -140,6 +169,7 @@ function readAppState(raw: unknown): TrayAppState {
   s.page = whole(r.page);
   s.pending = whole(r.pending);
   s.paused = r.paused === true;
+  s.quit = r.quit === true;
   if (typeof r.services === 'object' && r.services !== null) {
     for (const [k, v] of Object.entries(r.services)) if (whole(v)) s.services[k] = whole(v);
   }
@@ -181,6 +211,7 @@ export const TRAY_SCRIPT = [
   "function SetMenu($e, $a, $items) { $old = $e.ni.ContextMenuStrip; $m = New-Object System.Windows.Forms.ContextMenuStrip; foreach ($it in @($items)) { if ($it.sep) { [void]$m.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); continue }; $i = New-Object System.Windows.Forms.ToolStripMenuItem([string]$it.text); $i.Tag = $a + '|' + [string]$it.id; if ($it.bold) { $i.Font = New-Object System.Drawing.Font($i.Font, [System.Drawing.FontStyle]::Bold) }; if ($it.disabled) { $i.Enabled = $false }; if ($it.checked) { $i.Checked = $true }; $i.Add_Click({ param($o, $ev) $t = [string]$o.Tag; $n = $t.IndexOf('|'); Send @{ app = $t.Substring(0, $n); click = $t.Substring($n + 1) } }); [void]$m.Items.Add($i) }; $e.ni.ContextMenuStrip = $m; if ($old) { $old.Dispose() } }",
   "function SetIcon($j) { $a = [string]$j.app; $e = $s.icons[$a]; if (-not $e) { $ni = New-Object System.Windows.Forms.NotifyIcon; $ni.Tag = $a; $ni.Add_MouseClick({ param($o, $ev) if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Send @{ app = [string]$o.Tag; click = 'open' } } }); $e = @{ ni = $ni; menu = '' }; $s.icons[$a] = $e }; $e.ni.Icon = (Face $j); $e.ni.Text = [string]$j.tip; $mk = ConvertTo-Json -InputObject @($j.menu) -Compress -Depth 4; if ($mk -ne $e.menu) { SetMenu $e $a $j.menu; $e.menu = $mk }; $e.ni.Visible = [bool]$j.visible }",
   'function DropIcon($a) { $e = $s.icons[$a]; if ($e) { $e.ni.Visible = $false; $e.ni.Dispose(); $s.icons.Remove($a) } }',
+  'function Balloon($j) { $e = $s.icons[[string]$j.app]; if ($e -and $e.ni.Visible) { $e.ni.ShowBalloonTip(6000, [string]$j.title, [string]$j.text, [System.Windows.Forms.ToolTipIcon]::Info) } }',
   "function ShellCheck() { try { $A = [System.Windows.Automation.AutomationElement]; $e = $A::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Shell_TrayWnd'))); if ($e -eq $null) { return }; $h = [int]$e.Current.NativeWindowHandle; if ($s.tw -and $h -ne $s.tw) { foreach ($x in @($s.icons.Values)) { if ($x.ni.Visible) { $x.ni.Visible = $false; $x.ni.Visible = $true } }; Send @{ readded = $true } }; $s.tw = $h } catch { } }",
   "[Console]::Out.WriteLine('ready')",
   '[Console]::Out.Flush()',
@@ -190,7 +221,7 @@ export const TRAY_SCRIPT = [
   '$tm = New-Object System.Windows.Forms.Timer',
   '$tm.Interval = 250',
   '$s.t = $r.ReadLineAsync()',
-  '$tm.Add_Tick({ try { if ($s.bp.HasExited) { $ctx.ExitThread(); return }; while ($s.t.IsCompleted) { $l = $s.t.Result; if ($l -eq $null) { $ctx.ExitThread(); return }; $s.t = $r.ReadLineAsync(); $j = $l | ConvertFrom-Json; if ($j.set) { SetIcon $j.set }; if ($j.remove) { DropIcon ([string]$j.remove) }; if ($j.exit) { $ctx.ExitThread(); return } } } catch { Send @{ error = [string]$_.Exception.Message }; $ctx.ExitThread() } })',
+  '$tm.Add_Tick({ try { if ($s.bp.HasExited) { $ctx.ExitThread(); return }; while ($s.t.IsCompleted) { $l = $s.t.Result; if ($l -eq $null) { $ctx.ExitThread(); return }; $s.t = $r.ReadLineAsync(); $j = $l | ConvertFrom-Json; if ($j.set) { SetIcon $j.set }; if ($j.remove) { DropIcon ([string]$j.remove) }; if ($j.notify) { Balloon $j.notify }; if ($j.exit) { $ctx.ExitThread(); return } } } catch { Send @{ error = [string]$_.Exception.Message }; $ctx.ExitThread() } })',
   '$shw = New-Object System.Windows.Forms.Timer',
   '$shw.Interval = 5000',
   '$shw.Add_Tick({ ShellCheck })',
@@ -310,12 +341,45 @@ export interface TrayOptions {
   restartDelayMs?: number;
 }
 
+export interface TrayAppStatus { count: number; pending: number; paused: boolean; quit: boolean; hidden: boolean; open: boolean }
+
 /** A page's report as it came in (POST /tray/<app>), checked by report(). */
 export interface TrayReport { count?: number; pending?: number; actions?: TrayAction[] }
+
+/** What a service has on its app's tray (ServiceTray): not kept across a restart. */
+interface ServiceBits {
+  entries: TrayEntry[];
+  click?: (id: string) => unknown;
+  windows: ((open: boolean) => void)[];
+  status?: string;
+  /** The service stopped (released): its calls do nothing. */
+  dead: boolean;
+}
+
+/** The entries a service sets, checked: a list of 12 at most, each id once, each text there. */
+export function checkEntries(entries: unknown): TrayEntry[] {
+  if (!Array.isArray(entries) || entries.length > SERVICE_ENTRY_MAX) {
+    throw new Error(`desktop-kit/service: a service's tray entries are a list of ${SERVICE_ENTRY_MAX} at most`);
+  }
+  const seen = new Set<string>();
+  return (entries as TrayEntry[]).map((e): TrayEntry => {
+    if (typeof e !== 'object' || e === null) throw new Error('desktop-kit/service: a tray entry is an object');
+    if ('sep' in e) return { sep: true };
+    if (typeof e.id !== 'string' || !ACTION_ID.test(e.id)) {
+      throw new Error(`desktop-kit/service: the tray entry id ${JSON.stringify(e.id)} is not letters, digits, "_", "." and "-" (40 at most)`);
+    }
+    if (seen.has(e.id)) throw new Error(`desktop-kit/service: two tray entries have the id ${e.id}`);
+    seen.add(e.id);
+    if (typeof e.text !== 'string' || !e.text.trim()) throw new Error(`desktop-kit/service: the tray entry ${e.id} has no text`);
+    return { id: e.id, text: e.text.trim(), ...(e.checked !== undefined ? { checked: e.checked === true } : {}), ...(e.disabled ? { disabled: true } : {}) };
+  });
+}
 
 export class Tray {
   private setting: TraySetting = { on: false, apps: {} };
   private readonly state: Record<string, TrayAppState>;
+  /** app -> service -> what the service has on the menu */
+  private readonly svc = new Map<string, Map<string, ServiceBits>>();
   private readonly hidden = new Set<string>();
   private readonly streams = new Map<string, Set<http.ServerResponse>>();
   private child?: TrayChild;
@@ -358,6 +422,60 @@ export class Tray {
   /** The menu's Pause timed jobs: the host skips the app's every() and daily() runs while it is checked. */
   paused(app: string): boolean {
     return this.enabled(app) && this.state[app]?.paused === true;
+  }
+
+  /** The app is quit on this PC (ServiceTray.quit). */
+  quit(app: string): boolean {
+    return this.enabled(app) && this.state[app]?.quit === true;
+  }
+
+  /** The app's timed jobs are held back: paused from the menu, or the app is quit. */
+  held(app: string): boolean {
+    return this.paused(app) || this.quit(app);
+  }
+
+  /** A service's part of its app's tray (ServiceContext.tray); `release` ends it when the service stops. */
+  forService(app: string, service: string, autostart: AutostartControl): ServiceTray {
+    let apps = this.svc.get(app);
+    if (!apps) { apps = new Map(); this.svc.set(app, apps); }
+    const b: ServiceBits = { entries: [], windows: [], dead: false };
+    apps.set(service, b);
+    return {
+      setEntries: (entries) => {
+        const list = checkEntries(entries);
+        if (b.dead) return;
+        b.entries = list;
+        this.render(app);
+      },
+      onClick: (cb) => { if (!b.dead) b.click = cb; },
+      notify: (title, text) => { if (!b.dead) this.notify(app, title, text); },
+      setStatus: (text) => {
+        if (b.dead) return;
+        b.status = text?.trim() || undefined;
+        this.render(app);
+      },
+      windowOpen: () => this.open(app),
+      onWindow: (cb) => { if (!b.dead) b.windows.push(cb); },
+      quit: () => { if (!b.dead) this.quitApp(app, service); },
+      autostart,
+    };
+  }
+
+  /** The service stopped: its entries, status, click and window handlers go. */
+  release(app: string, service: string): void {
+    const b = this.svc.get(app)?.get(service);
+    if (!b) return;
+    b.dead = true;
+    this.svc.get(app)?.delete(service);
+    this.render(app);
+  }
+
+  /** A balloon from the app's icon: only while the host draws it (Windows, the icon shown). */
+  notify(app: string, title: string, text: string): void {
+    const conf = this.enabled(app) ? this.setting.apps[app] : undefined;
+    if (!conf || !this.up || !this.child) return;
+    const line = asciiJson({ notify: { app, title: cut(String(title).trim() || trayName(app, conf), TIP_MAX), text: cut(String(text).trim(), 255) } });
+    this.child.write(line);
   }
 
   /** A service's share of its app's count (ServiceContext.setCount). */
@@ -406,6 +524,9 @@ export class Tray {
     let set = this.streams.get(app);
     if (!set) { set = new Set(); this.streams.set(app, set); }
     set.add(res);
+    // a window of the app opening ends "quit"; the services hear of the first one
+    this.unquit(app, 'a window opened');
+    if (set.size === 1) this.tellWindows(app, true);
     const ping = setInterval(() => { res.write(': ping\n\n'); }, PING_MS);
     let closed = false;
     const done = () => {
@@ -417,6 +538,7 @@ export class Tray {
       if (s && s.size === 0) {
         this.streams.delete(app);
         if (this.hidden.delete(app)) this.render(app);
+        this.tellWindows(app, false);
       }
     };
     req.on('close', done);
@@ -432,6 +554,9 @@ export class Tray {
   async click(app: string, id: string): Promise<void> {
     const conf = this.enabled(app) ? this.setting.apps[app] : undefined;
     if (!conf) return;
+    if (id.startsWith('svc:')) { await this.serviceClick(app, id.slice('svc:'.length)); return; }
+    // opening the app from the tray (the icon, Open, Changes waiting, a quick action) ends "quit"
+    if (id === 'open' || id === 'pending' || id.startsWith('action:')) this.unquit(app, 'opened from the tray');
     if (id === 'open' || id === 'pending') { await this.launch(app, conf); return; }
     if (id === 'pause') {
       this.change(app, (s) => { s.paused = !s.paused; });
@@ -453,11 +578,11 @@ export class Tray {
   }
 
   /** What `tray status` and the cases read. */
-  status(): { on: boolean; drawing: boolean; apps: Record<string, { count: number; pending: number; paused: boolean; hidden: boolean; open: boolean }> } {
-    const apps: Record<string, { count: number; pending: number; paused: boolean; hidden: boolean; open: boolean }> = {};
+  status(): { on: boolean; drawing: boolean; apps: Record<string, TrayAppStatus> } {
+    const apps: Record<string, TrayAppStatus> = {};
     for (const app of Object.keys(this.setting.apps)) {
       const s = this.appState(app);
-      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, hidden: this.hidden.has(app), open: this.open(app) };
+      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, quit: s.quit, hidden: this.hidden.has(app), open: this.open(app) };
     }
     return { on: this.setting.on, drawing: this.up, apps };
   }
@@ -465,7 +590,14 @@ export class Tray {
   /** The view of an app's icon as it is now (undefined when the tray has none for it). */
   view(app: string): TrayView | undefined {
     const conf = this.enabled(app) ? this.setting.apps[app] : undefined;
-    return conf ? trayView(app, conf, this.appState(app), this.hidden.has(app)) : undefined;
+    if (!conf) return undefined;
+    const entries: Record<string, TrayEntry[]> = {};
+    const statuses: string[] = [];
+    for (const [service, b] of [...(this.svc.get(app) ?? [])].sort(([a], [z]) => (a < z ? -1 : a > z ? 1 : 0))) {
+      if (b.entries.length) entries[service] = b.entries;
+      if (b.status) statuses.push(b.status);
+    }
+    return trayView(app, conf, this.appState(app), this.hidden.has(app), entries, statuses.join('; ') || undefined);
   }
 
   async stop(): Promise<void> {
@@ -491,6 +623,41 @@ export class Tray {
       return false;
     }
     return true;
+  }
+
+  /** A click on a service's entry (`<service>:<entry id>`); ignored while the app is quit (the entries are hidden then). */
+  private async serviceClick(app: string, rest: string): Promise<void> {
+    if (this.quit(app)) return;
+    const i = rest.indexOf(':');
+    const service = rest.slice(0, i);
+    const entry = rest.slice(i + 1);
+    const b = i > 0 ? this.svc.get(app)?.get(service) : undefined;
+    if (!b?.click || !b.entries.some((e) => 'id' in e && e.id === entry)) return;
+    try {
+      await b.click(entry);
+    } catch (err) {
+      this.o.log.error(`${service}: the tray entry ${entry} failed`, err);
+    }
+  }
+
+  private quitApp(app: string, service: string): void {
+    if (!this.enabled(app) || this.appState(app).quit) return;
+    this.change(app, (s) => { s.quit = true; });
+    this.o.log.info(`${app}: quit by ${service}; its timed jobs are held until it is opened from the tray or a window opens`);
+  }
+
+  private unquit(app: string, why: string): void {
+    if (!this.appState(app).quit) return;
+    this.change(app, (s) => { s.quit = false; });
+    this.o.log.info(`${app}: running again (${why})`);
+  }
+
+  private tellWindows(app: string, open: boolean): void {
+    for (const [service, b] of this.svc.get(app) ?? []) {
+      for (const cb of b.windows) {
+        try { cb(open); } catch (err) { this.o.log.error(`${service}: its window handler failed`, err); }
+      }
+    }
   }
 
   private appState(app: string): TrayAppState {

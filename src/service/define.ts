@@ -8,6 +8,42 @@ import { assertName, type ServiceKind } from './profile';
 // start(). A scraper reads its pages through desktop-kit/scraper (Playwright over its pipe), never a browser of its own
 // with a debugging port.
 
+/** One entry a service puts on its app's tray menu: a plain item, a check box (`checked` set), or a separator. */
+export type TrayEntry = { id: string; text: string; checked?: boolean; disabled?: boolean } | { sep: true };
+
+/**
+ * A service's part of its app's tray menu (CHROME.BT.TRAY-MENU). Every call does nothing when the tray is off or does not
+ * name the app. The entries sit on the menu between the page's quick actions and "Changes waiting", and go when the
+ * service stops; they are not kept across a restart, so start() sets them again.
+ */
+export interface ServiceTray {
+  /** Replaces this service's entries (at most 12, ids of letters, digits, "_", "." and "-" up to 40 long, each id once). */
+  setEntries(entries: TrayEntry[]): void;
+  /** The one handler of a click on one of this service's entries (given the entry's id); a check box is not toggled by the menu, so set the entries again. */
+  onClick(cb: (id: string) => unknown): void;
+  /** A balloon from the app's icon (Windows' own notification area). */
+  notify(title: string, text: string): void;
+  /** A short state in the icon's tooltip ("checking wishlist prices"); undefined clears it. */
+  setStatus(text: string | undefined): void;
+  /** Whether a window of the app has its stream open (pwa-kit's connectService). */
+  windowOpen(): boolean;
+  /** Called when the first window of the app opens (true) and when the last one closes (false). */
+  onWindow(cb: (open: boolean) => void): void;
+  /**
+   * Quit the app's part of the service on this PC: its timed jobs are held (paused is a separate check box), its service
+   * entries hide and the tooltip says so, until the tray's Open, or a window of the app opening, ends it. Kept across restarts.
+   */
+  quit(): void;
+  /** Start at sign-in (the service's Startup shortcut); set throws where the host has no autostart. */
+  autostart: AutostartControl;
+}
+
+/** Whether the service starts at sign-in on this PC, and the switch for it (the host's: the Startup shortcut `autostart on` writes). */
+export interface AutostartControl {
+  get(): boolean;
+  set(on: boolean): void | Promise<void>;
+}
+
 export interface ServiceContext {
   name: string;
   app: string;
@@ -19,6 +55,12 @@ export interface ServiceContext {
   signal: AbortSignal;
   /** A folder of the service's own in the profile (its state, a scraper's browser profiles). */
   dataDir: string;
+  /** A folder shared by every service of the app (a setting several of them read), in the profile. */
+  appDataDir: string;
+  /** The host's own address (http://127.0.0.1:<port>), for a service that calls another service's routes. */
+  hostUrl: string;
+  /** The app's tray menu, its notifications, its window and quit (see ServiceTray). */
+  tray: ServiceTray;
   /**
    * Runs `job` every `ms` (at least a second), never two at once, until the service stops. For a leased service `ms` is
    * at least a minute: the job runs once per interval of the clock (the same intervals on every machine), and each run

@@ -3,7 +3,7 @@
 export { LOOPBACK, assertLoopbackHost, assertNoInspector, listenLoopback } from './bind';
 export {
   assertDefinition, defineService, definitionOf, dueDay, localDay,
-  type RunningService, type ServiceContext, type ServiceDefinition,
+  type AutostartControl, type RunningService, type ServiceContext, type ServiceDefinition, type ServiceTray, type TrayEntry,
 } from './define';
 export {
   CONTROL_HEADER, readControl, startServiceHost,
@@ -37,10 +37,10 @@ export {
   type FirestoreLeaseApp, type FirestoreLeaseSetting, type LeaseSetting, type ServiceEntry, type ServiceKind, type ServiceSettings,
   type TrayApp, type TraySetting,
 } from './profile';
-export { SHORTCUT_FILE, SHORTCUT_PS, autostartShortcut, startupFolder, type Shortcut } from './autostart';
+export { SHORTCUT_FILE, SHORTCUT_PS, autostartShortcut, hostAutostart, startupFolder, type Shortcut } from './autostart';
 export {
-  TRAY_SCRIPT, TRAY_STATE_FILE, Tray, asciiJson, loadOpenApp, powershellPath, readTrayState, spawnTrayHost, trayArgs, trayCount, trayEnv,
+  SERVICE_ENTRY_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, Tray, asciiJson, checkEntries, loadOpenApp, powershellPath, readTrayState, spawnTrayHost, trayArgs, trayCount, trayEnv,
   trayLabel, trayMenu, trayTip, trayView,
-  type TrayAction, type TrayAppState, type TrayChild, type TrayLauncher, type TrayMenuItem, type TrayOptions, type TrayReport, type TraySpawn,
+  type TrayAction, type TrayAppState, type TrayAppStatus, type TrayChild, type TrayLauncher, type TrayMenuItem, type TrayOptions, type TrayReport, type TraySpawn,
   type TrayView,
 } from './tray';
