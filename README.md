@@ -1083,6 +1083,48 @@ Two entries exist only in an app's own menu:
 pwa-kit 0.6.0's `connectService` sends only `count`, `pending` and `actions`, so a page posts these two itself (the
 same route, the same origin rules).
 
+### A daily backup of the app's Firestore data
+
+The Chrome app's counterpart of the desktop's local backup: a service reads the account's documents over Firestore's
+REST API as the shared lease's service account, and keeps them in the desktop's format and layout (`SyncCopy`,
+`BackupWriter`): `state.json`, the newest copy, and `backup/state-<day>.bak`, one a day, the newest 7.
+
+```js
+// lego-tracker/service/backup.mjs
+import { leaseFirestoreOf, startServiceBackup } from 'desktop-kit/service';
+
+export default {
+  name: 'lt-backup', app: 'lego-tracker', kind: 'local',
+  start(ctx) {
+    const backup = startServiceBackup(ctx, {
+      firestore: leaseFirestoreOf(ctx),               // null: not set up on this PC (a solo or no lease)
+      account: () => process.env.BRICK_TRACKER_UID ?? null,
+      spec: (uid) => ({
+        docs: [`userSettings/${uid}`],
+        queries: [{ collection: 'sets', where: { userId: uid }, subcollections: [{ id: 'priceHistory', appendOnly: 'createdAt' }] }],
+      }),
+      at: '05:00',
+    });
+    return { http: backup.http, stop: backup.stop };  // GET /status, POST /run, GET /files
+  },
+};
+```
+
+- **Where:** `<dataDir>/backup/<project>~<database>/<uid>/` by default, or `root` (absolute, outside every repository).
+- **When:** once a day at or after `at` on each PC where the service is on (a `local` service, as every desktop kept
+  its own), checked every 5 minutes; a failed run is tried again after 30 minutes.
+- **What it reads:** single documents (`docs`), whole collections (`collections`) and the account's documents of a
+  shared collection (`queries`, equality filters), with each found document's subcollections. The service account is
+  not held to the rules, so the spec names exactly what is the account's.
+- **What it costs:** one read per document. An `appendOnly` subcollection (documents created and deleted, never
+  changed, each with the server's time in that field) is read whole once and then only its newer documents. First
+  reads of subcollections stop starting after 10,000 reads a run (`budget`), so a big account is copied over a few
+  days; the status says how many wait.
+- **A mass drop:** nobody is there to confirm one, so when more than max(3, 10%) of the account's top-level documents
+  go at once, the copy before is kept for good as `backup/before-drop-<stamp>.json` and the new one written.
+- **Its status:** `GET /status` (the store, the account, the last run and the last good one, the newest daily file's
+  day) and `GET /files` (the copies, newest first, with their counts); no folder of this PC is in either.
+
 ### The lease
 
 The `lease` setting decides where the leased services run:

@@ -88,8 +88,8 @@ describe('the built package', { timeout: 60_000 }, () => {
   });
 
   it('resolves desktop-kit/service by its name from CommonJS and ESM, and its CLI runs from the bin script with plain node', () => {
-    const probe = 'console.log(typeof s.startServiceHost, typeof s.defineService, s.LOOPBACK, s.DEFAULT_PORT)';
-    const want = 'function function 127.0.0.1 47380';
+    const probe = 'console.log(typeof s.startServiceHost, typeof s.defineService, s.LOOPBACK, s.DEFAULT_PORT, typeof s.startServiceBackup, typeof s.readCopyRest)';
+    const want = 'function function 127.0.0.1 47380 function function';
     expect(node(['-e', `const s = require('desktop-kit/service'); ${probe}`])).toBe(want);
     expect(node(['--input-type=module', '-e', `const s = await import('desktop-kit/service'); ${probe}`])).toBe(want);
     const home = mkdtempSync(path.join(os.tmpdir(), 'dk-service-bin-'));
@@ -106,6 +106,8 @@ describe('the built package', { timeout: 60_000 }, () => {
       const text = readFileSync(path.join(root, 'dist', 'service', f), 'utf8');
       expect(text, f).not.toMatch(/(from\s*|require\(\s*|import\(\s*)['"]playwright(-core)?['"]/);
       expect(text, f).not.toMatch(/connectOverCDP|remote-debugging|_electron/);
+      // the backup reads Firestore over REST with plain node: no SDK, no Electron
+      expect(text, f).not.toMatch(/(from\s*|require\(\s*|import\(\s*)['"](firebase|electron)/);
     }
   });
 
