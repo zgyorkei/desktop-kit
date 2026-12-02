@@ -859,7 +859,8 @@ if (health.app.holdsLease) {
 ### The health route
 
 `GET /health`, or `HEAD`; any other method gets a 405. It holds no secrets: no token, no settings, no module
-paths, no origins and no folders of the PC. A failed service's error is redacted, with paths replaced by `<path>`.
+paths, no origins and no folders of the PC. A failed service's error, and a running service's note (below), are
+redacted, with paths replaced by `<path>`.
 
 ```json
 {
@@ -869,7 +870,7 @@ paths, no origins and no folders of the PC. A failed service's error is redacted
   "machine": { "id": "5f0c1a2e-...", "name": "MINI-PC" },
   "startedAt": "2026-11-20T06:00:00.000Z",
   "lease": { "mode": "solo", "apps": { "lego-tracker": { "holds": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" } } } },
-  "services": [{ "name": "lt-prices", "app": "lego-tracker", "kind": "leased", "state": "running", "since": "2026-11-20T06:00:01.000Z" }],
+  "services": [{ "name": "lt-prices", "app": "lego-tracker", "kind": "leased", "state": "running", "since": "2026-11-20T06:00:01.000Z", "note": "the price list is not set" }],
   "app": { "name": "lego-tracker", "holdsLease": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" } }
 }
 ```
@@ -880,6 +881,9 @@ paths, no origins and no folders of the PC. A failed service's error is redacted
 - `waiting`: on and leased, with the lease held elsewhere or not known;
 - `starting`, `running` or `stopping`;
 - `failed`: tried again on the next `reload`.
+
+A service may carry a `note` (the one line it set with `ctx.status`, shown after the state by `status`): a running
+service that cannot do its job says why there. It is gone when the service stops or fails.
 
 `/services/<name>/...` reaches a running service's own routes; while the service is not running it answers 503 with
 the state. `/control/stop` and `/control/reload` are for the CLI only. They take POST only, need the token from
@@ -936,13 +940,26 @@ The context gives:
   interval's run through the lease first;
 - `daily('HH:MM', job, { name })`: once a day at or after that local time, also on the first check after the PC
   wakes past it. A leased service claims each day's run through the lease first, so a hand-over between the machines
-  runs it once. The day is marked before the run, so a failed run waits for the next day instead of looping.
+  runs it once. The day is marked before the run, so a failed run waits for the next day instead of looping;
+- `status(note)`: sets the service's one-line note (shown by `status` and the health route), or clears it with no
+  argument. The note is redacted like an error and cut to 200 characters; it is cleared when the service stops or
+  fails. Name what is missing (a setting's name), never a value. A kit older than this one has no `status`, so a
+  module that must run on both calls `ctx.status?.(...)`.
 
 A job's name (lower case letters, digits and hyphens) defaults to `every-<ms>` or `daily-HHMM`; a leased service
 names its jobs when it has two of one kind, since the name is part of the run's record.
 
 A service stops when it is switched off, when its lease goes, or when the service stops: `signal` aborts, its timers
 end and its `stop` is called.
+
+#### Example: SmakMal's reminders
+
+SmakMal's reminder sender is a leased service of the app `smakmal` (`service/sm-reminders.mjs` in the SmakMal
+repository). Every 15 minutes, once per clock interval on whichever machine holds the lease, it POSTs to the
+website's `/api/reminders/run` with `Authorization: Bearer <secret>`. It reads two environment variables at each call
+and keeps neither: `SMAKMAL_URL` (the site's https address) and `SMAKMAL_CRON_SECRET`. With one missing it makes no
+call and says so once, with `ctx.status` and one warning, naming the variable and never a value. A failed call is one
+line in `reminders.log` in the service's `dataDir`, never the secret. The SmakMal README has the steps to register it.
 
 ### The lease
 

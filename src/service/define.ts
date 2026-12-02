@@ -32,6 +32,13 @@ export interface ServiceContext {
    * run that fails may be made once more by the next machine. The job's name defaults to "daily-HHMM".
    */
   daily(at: string, job: (signal: AbortSignal) => unknown, options?: { name?: string }): void;
+  /**
+   * Sets the service's one-line note, shown next to its state by `status` and by the health route (a job that cannot
+   * run says why here, for example a missing setting). The note is redacted like an error (no credential, no folder of
+   * this PC) and cut to 200 characters; no argument (or an empty one) clears it. It is cleared when the service stops
+   * or fails, and ignored once the service has been told to stop. Name what is missing, never a value.
+   */
+  status(note?: string): void;
 }
 
 /**
