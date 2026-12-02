@@ -1,13 +1,14 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  DEFAULT_MENU, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, addOrigin, asciiJson, defineService, loadOpenApp, loadSettings, memoryLogger,
-  parseSettings, powershellPath, readTrayState, removeTrayApp, setTrayApp, setTrayOn, startServiceHost, trayArgs, trayCount, trayEnv,
-  trayLabel, trayMenu, trayStatusText, trayTip, updateSettings, type ServiceHost, type ServiceHostOptions, type TrayAppState,
-  type TrayAutostart, type TrayChild, type TrayView,
+  DEFAULT_MENU, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, addOrigin, asciiJson, checkEntries, defineService,
+  loadOpenApp, loadSettings, memoryLogger, parseSettings, powershellPath, readTrayState, removeTrayApp, setTrayApp, setTrayOn,
+  startServiceHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, updateSettings, type AutostartControl,
+  type ServiceContext, type ServiceHost, type ServiceHostOptions, type TrayAppState, type TrayAutostart, type TrayChild, type TrayEntry,
+  type TrayView,
 } from '../src/service/index.ts';
 import { main } from '../src/service/cli.ts';
 
@@ -153,7 +154,7 @@ function events(port: number, app = APP, headers: Record<string, string> = { ori
   });
 }
 
-const state = (o: Partial<TrayAppState> = {}): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, ...o });
+const state = (o: Partial<TrayAppState> = {}): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, quit: false, ...o });
 
 describe('the tray view', () => {
   it('counts the page\'s own count plus every service\'s share', () => {
@@ -202,7 +203,7 @@ describe('the tray view', () => {
 
   it('builds an app\'s own menu in its order: Start with Windows and Quit only where it names them', () => {
     const actions = [{ id: 'refresh', title: 'Refresh prices now', url: `${VERCEL}/?refresh=prices` }, { id: 'settings', title: 'Settings...', url: `${VERCEL}/?open=storage` }];
-    const menu = trayMenu('Brick Tracker', state({ actions, menu: ['open', 'action:refresh', 'action:settings', '-', 'autostart', '-', 'quit'] }), true);
+    const menu = trayMenu('Brick Tracker', state({ actions, menu: ['open', 'action:refresh', 'action:settings', '-', 'autostart', '-', 'quit'] }), {}, true);
     expect(menu.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', 'action:refresh', 'action:settings', '-', 'autostart', '-', 'quit']);
     expect(menu.find((i) => i.id === 'autostart')).toEqual({ id: 'autostart', text: 'Start with Windows', checked: true });
     expect(menu.find((i) => i.id === 'quit')).toEqual({ id: 'quit', text: 'Quit' });
@@ -214,6 +215,67 @@ describe('the tray view', () => {
     expect(trayMenu('X', state()).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide']);
     expect(DEFAULT_MENU).not.toContain('quit');
     expect(DEFAULT_MENU).not.toContain('autostart');
+  });
+
+  it('puts the services\' entries between the quick actions and Changes waiting, ids svc:<service>:<id>, a check box with its state', () => {
+    const entries: Record<string, readonly TrayEntry[]> = {
+      'bt-tray': [
+        { id: 'check', text: 'Check wishlist prices now' },
+        { id: 'auto', text: 'Check prices automatically', checked: true },
+        { sep: true },
+        { id: 'quit', text: 'Quit & close', disabled: true },
+      ],
+      'a-first': [{ id: 'x', text: 'First', checked: false }],
+    };
+    const menu = trayMenu('BrickBudget', state({ actions: [{ id: 'add', title: 'Add', url: `${VERCEL}/add` }] }), entries);
+    expect(menu.map((i) => (i.sep ? '-' : i.id))).toEqual([
+      'open', '-', 'action:add', '-', 'svc:a-first:x', 'svc:bt-tray:check', 'svc:bt-tray:auto', '-', 'svc:bt-tray:quit', '-', 'pending', 'pause', '-', 'hide',
+    ]);
+    expect(menu.find((i) => i.id === 'svc:bt-tray:auto')).toEqual({ id: 'svc:bt-tray:auto', text: 'Check prices automatically', checked: true });
+    expect(menu.find((i) => i.id === 'svc:a-first:x')?.checked).toBe(false);
+    expect(menu.find((i) => i.id === 'svc:bt-tray:check')).toEqual({ id: 'svc:bt-tray:check', text: 'Check wishlist prices now' });
+    expect(menu.find((i) => i.id === 'svc:bt-tray:quit')).toMatchObject({ text: 'Quit && close', disabled: true });
+    // no services: the picked menu as it was
+    expect(trayMenu('BrickBudget', state(), {}).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide']);
+  });
+
+  it('hides the services\' entries while the app is quit, and says so in the tooltip', () => {
+    const entries = { 'bt-tray': [{ id: 'check', text: 'Check' }] };
+    const menu = trayMenu('BrickBudget', state({ quit: true }), entries);
+    expect(menu.some((i) => i.id?.startsWith('svc:'))).toBe(false);
+    expect(trayTip('BrickBudget', state({ quit: true }), 'checking wishlist prices')).toBe('BrickBudget: 0 new (none) (quit)');
+  });
+
+  it('appends a service\'s status to the tooltip, still 63 characters at most', () => {
+    expect(trayTip('BrickBudget', state(), 'checking wishlist prices')).toBe('BrickBudget: 0 new (none) - checking wishlist prices');
+    expect(trayTip('BrickBudget', state({ page: 2 }), 'checking wishlist prices')).toBe('BrickBudget: 2 new - checking wishlist prices');
+    const long = trayTip('BrickBudget', state({ page: 12, pending: 30, paused: true }), 'checking wishlist prices');
+    expect(long.length).toBeLessThanOrEqual(63);
+    expect(long.endsWith('...')).toBe(true);
+  });
+});
+
+describe('a service\'s tray entries (checkEntries)', () => {
+  it('keeps a plain item, a check box, a disabled item and a separator, trimmed', () => {
+    expect(checkEntries([
+      { id: 'a', text: ' A ' },
+      { sep: true },
+      { id: 'b', text: 'B', checked: false },
+      { id: 'c', text: 'C', checked: true, disabled: true },
+    ])).toEqual([{ id: 'a', text: 'A' }, { sep: true }, { id: 'b', text: 'B', checked: false }, { id: 'c', text: 'C', checked: true, disabled: true }]);
+    expect(checkEntries([])).toEqual([]);
+  });
+
+  it('refuses more than 12, a bad or repeated id, a missing text, and what is not a list of objects', () => {
+    expect(SERVICE_ENTRY_MAX).toBe(12);
+    const many = Array.from({ length: 13 }, (_, i) => ({ id: `e${i}`, text: 'E' }));
+    expect(() => checkEntries(many)).toThrow(/12 at most/);
+    expect(checkEntries(many.slice(0, 12))).toHaveLength(12);
+    expect(() => checkEntries([{ id: 'has space', text: 'x' }])).toThrow(/is not letters, digits/);
+    expect(() => checkEntries([{ id: 'a', text: 'x' }, { id: 'a', text: 'y' }])).toThrow(/two tray entries have the id a/);
+    expect(() => checkEntries([{ id: 'a', text: '  ' }])).toThrow(/has no text/);
+    expect(() => checkEntries('nope')).toThrow(/a list/);
+    expect(() => checkEntries([null])).toThrow(/is an object/);
   });
 });
 
@@ -559,6 +621,287 @@ describe('the tray in the service', () => {
     expect(f.spawned[0].messages().at(-1)).toEqual({ exit: true });
     expect(f.spawned[0].ended).toBe(true);
     page.close();
+  });
+});
+
+// CHROME.BT.TRAY-MENU: a service's own entries on its app's menu (ctx.tray), its balloon, status, window events and quit.
+describe('a service on the tray menu', () => {
+  const SVC = 'bt-tray';
+  const clickLine = (id: string, app = APP): string => JSON.stringify({ app, click: id });
+
+  /** The service is started and the tray's host spawned, not yet up (call boot()). */
+  async function startSvc(setup: (c: ServiceContext) => void = () => undefined, o: Partial<ServiceHostOptions> = {}, home = trayHome()) {
+    updateSettings(home, (s) => { s.services[SVC] = { on: true }; });
+    const box: { ctx?: ServiceContext } = {};
+    const def = defineService({ name: SVC, app: APP, kind: 'local', start: (c) => { box.ctx = c; setup(c); } });
+    const r = await startTray(home, { definitions: [def], ...o });
+    await until(() => !!box.ctx, 'the service to start');
+    return { ...r, home, ctx: box.ctx!, h: r.f.spawned[0] };
+  }
+  const svcIds = (v: TrayView | undefined): (string | undefined)[] => (v?.menu ?? []).filter((i) => i.id?.startsWith('svc:')).map((i) => i.id);
+
+  it('puts its entries on the icon\'s menu and routes a click to its one handler, with the entry\'s own id', async () => {
+    const clicks: string[] = [];
+    const { h, ctx } = await startSvc((c) => {
+      c.tray.setEntries([{ id: 'check', text: 'Check wishlist prices now' }, { id: 'auto', text: 'Check prices automatically', checked: true }]);
+      c.tray.onClick((id) => { clicks.push(id); });
+    });
+    h.boot();
+    expect(svcIds(h.last())).toEqual(['svc:bt-tray:check', 'svc:bt-tray:auto']);
+    expect(h.last()?.menu.find((i) => i.id === 'svc:bt-tray:auto')?.checked).toBe(true);
+    h.say(clickLine('svc:bt-tray:check'));
+    await until(() => clicks.length === 1, 'the click');
+    h.say(clickLine('svc:bt-tray:auto'));
+    await until(() => clicks.length === 2, 'the second click');
+    // an id the service did not set, another service, and a malformed id reach nobody
+    for (const id of ['svc:bt-tray:nope', 'svc:other:check', 'svc:bt-tray', 'svc::check', 'svc:']) h.say(clickLine(id));
+    await wait(40);
+    expect(clicks).toEqual(['check', 'auto']);
+    // the menu does not toggle a check box: the service sets its entries again
+    ctx.tray.setEntries([{ id: 'check', text: 'Check wishlist prices now' }, { id: 'auto', text: 'Check prices automatically', checked: false }]);
+    expect(h.last()?.menu.find((i) => i.id === 'svc:bt-tray:auto')?.checked).toBe(false);
+    // the same entries again send nothing more to the host
+    const sent = h.written.length;
+    ctx.tray.setEntries([{ id: 'check', text: 'Check wishlist prices now' }, { id: 'auto', text: 'Check prices automatically', checked: false }]);
+    expect(h.written.length).toBe(sent);
+  });
+
+  it('logs a click handler that fails, and keeps the menu', async () => {
+    const { h, log } = await startSvc((c) => {
+      c.tray.setEntries([{ id: 'check', text: 'Check' }]);
+      c.tray.onClick(() => { throw new Error('boom'); });
+    });
+    h.boot();
+    h.say(clickLine('svc:bt-tray:check'));
+    await until(() => log.lines.some((l) => /the tray entry check failed/.test(l)), 'the log line');
+    expect(svcIds(h.last())).toEqual(['svc:bt-tray:check']);
+  });
+
+  it('refuses entries that are too many or wrong, and keeps the ones it had', async () => {
+    const { h, ctx } = await startSvc((c) => { c.tray.setEntries([{ id: 'a', text: 'A' }]); });
+    h.boot();
+    expect(() => ctx.tray.setEntries(Array.from({ length: 13 }, (_, i) => ({ id: `e${i}`, text: 'E' })))).toThrow(/12 at most/);
+    expect(() => ctx.tray.setEntries([{ id: 'a', text: 'A' }, { id: 'a', text: 'B' }])).toThrow(/two tray entries/);
+    expect(svcIds(h.last())).toEqual(['svc:bt-tray:a']);
+    ctx.tray.setEntries([]);
+    expect(svcIds(h.last())).toEqual([]);
+  });
+
+  it('shows a status in the tooltip and takes it away again', async () => {
+    const { h, ctx } = await startSvc();
+    h.boot();
+    ctx.tray.setStatus('checking wishlist prices');
+    expect(h.last()?.tip).toBe('BrickBudget: 0 new (none) - checking wishlist prices');
+    ctx.tray.setStatus(undefined);
+    expect(h.last()?.tip).toBe('BrickBudget: 0 new (none)');
+    ctx.tray.setStatus('  ');
+    expect(h.last()?.tip).toBe('BrickBudget: 0 new (none)');
+  });
+
+  it('sends a balloon from the app\'s icon as a notify line, and only while the icon is drawn', async () => {
+    const { h, ctx } = await startSvc();
+    ctx.tray.notify('BrickBudget', 'before the host is up');
+    expect(h.written).toEqual([]);
+    h.boot();
+    ctx.tray.notify('BrickBudget', 'Another PC checks the prices (Köln)');
+    expect(h.messages().at(-1)).toEqual({ notify: { app: APP, title: 'BrickBudget', text: 'Another PC checks the prices (Köln)' } });
+    expect(h.written.at(-1)).not.toMatch(/[^\x20-\x7e]/);
+    ctx.tray.notify('', 'x'.repeat(400));
+    const n = (h.messages().at(-1) as { notify: { title: string; text: string } }).notify;
+    expect(n.title).toBe('BrickBudget');
+    expect(n.text.length).toBe(255);
+    expect(n.text.endsWith('...')).toBe(true);
+  });
+
+  it('tells the window events: the first window opens, the last one closes; stopping the service tells nobody', async () => {
+    const seen: boolean[] = [];
+    const { host, ctx } = await startSvc((c) => { c.tray.onWindow((open) => { seen.push(open); }); });
+    expect(ctx.tray.windowOpen()).toBe(false);
+    const a = await events(host.port);
+    const b = await events(host.port);
+    await until(() => seen.length === 1, 'the first window');
+    expect(seen).toEqual([true]);
+    expect(ctx.tray.windowOpen()).toBe(true);
+    a.close();
+    await wait(60);
+    expect(seen).toEqual([true]);
+    b.close();
+    await until(() => seen.length === 2, 'the last window to close');
+    expect(seen).toEqual([true, false]);
+    expect(ctx.tray.windowOpen()).toBe(false);
+    const c = await events(host.port);
+    await until(() => seen.length === 3, 'a window again');
+    await host.stop();
+    c.close();
+    await wait(40);
+    expect(seen).toEqual([true, false, true]);
+  });
+
+  it('quits the app on this PC: timed jobs held, its entries gone, the tooltip says so, kept across a restart', async () => {
+    const { host, h, ctx, home } = await startSvc((c) => { c.tray.setEntries([{ id: 'check', text: 'Check' }]); });
+    h.boot();
+    expect(svcIds(h.last())).toEqual(['svc:bt-tray:check']);
+    ctx.tray.quit();
+    expect(host.tray.quit(APP)).toBe(true);
+    expect(host.tray.held(APP)).toBe(true);
+    expect(host.tray.status().apps[APP].quit).toBe(true);
+    expect(svcIds(h.last())).toEqual([]);
+    expect(h.last()?.tip).toBe('BrickBudget: 0 new (none) (quit)');
+    expect(h.last()?.menu.some((i) => i.id === 'open')).toBe(true);
+    expect(readTrayState(home)[APP].quit).toBe(true);
+    // another quit changes nothing
+    const sent = h.written.length;
+    ctx.tray.quit();
+    expect(h.written.length).toBe(sent);
+    await host.stop();
+    const again = await startTray(home);
+    expect(again.host.tray.quit(APP)).toBe(true);
+    expect(again.host.tray.status().apps[APP].quit).toBe(true);
+  });
+
+  it('holds the app\'s timed jobs while it is quit, and runs them once the tray\'s Open ends it', async () => {
+    const home = trayHome();
+    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { quit: true } } }));
+    let runs = 0;
+    const { host, f, h } = await startSvc((c) => {
+      c.tray.setEntries([{ id: 'check', text: 'Check' }]);
+      c.daily('00:00', () => { runs++; });
+    }, { now: () => new Date(2026, 10, 29, 9, 0) }, home);
+    h.boot();
+    expect(host.tray.quit(APP)).toBe(true);
+    expect(svcIds(h.last())).toEqual([]);
+    await wait(200);
+    expect(runs).toBe(0);
+    h.say(clickLine('open'));
+    await until(() => f.opened.length === 1, 'the app to open');
+    expect(host.tray.quit(APP)).toBe(false);
+    expect(svcIds(h.last())).toEqual(['svc:bt-tray:check']);
+    expect(readTrayState(home)[APP].quit).toBe(false);
+    await until(() => runs === 1, 'the daily job to run after the quit');
+  });
+
+  it('is run again by the icon, Changes waiting or a quick action, or by a window of the app opening', async () => {
+    const { host, f, h, ctx } = await startSvc((c) => { c.tray.setEntries([{ id: 'check', text: 'Check' }]); });
+    h.boot();
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ pending: 1, actions: [{ id: 'add', title: 'Add', url: `${VERCEL}/add` }] }), { origin: VERCEL });
+    const quitThen = async (id: string | undefined, n: number) => {
+      ctx.tray.quit();
+      expect(host.tray.quit(APP)).toBe(true);
+      if (id) h.say(clickLine(id));
+      await until(() => f.opened.length === n, `the app to open from ${id}`);
+      expect(host.tray.quit(APP)).toBe(false);
+    };
+    await quitThen('open', 1);
+    await quitThen('pending', 2);
+    await quitThen('action:add', 3);
+    // Pause timed jobs and Hide do not end it
+    ctx.tray.quit();
+    h.say(clickLine('pause'));
+    h.say(clickLine('hide'));
+    expect(host.tray.quit(APP)).toBe(true);
+    const page = await events(host.port);
+    await until(() => !host.tray.quit(APP), 'a window to end the quit');
+    expect(svcIds(h.last())).toEqual(['svc:bt-tray:check']);
+    page.close();
+  });
+
+  it('ignores a click on its entry while the app is quit', async () => {
+    const clicks: string[] = [];
+    const { h, ctx } = await startSvc((c) => {
+      c.tray.setEntries([{ id: 'check', text: 'Check' }]);
+      c.tray.onClick((id) => { clicks.push(id); });
+    });
+    h.boot();
+    ctx.tray.quit();
+    h.say(clickLine('svc:bt-tray:check'));
+    await wait(40);
+    expect(clicks).toEqual([]);
+  });
+
+  it('takes its entries, status, handlers and window events away when it stops, and its calls then do nothing', async () => {
+    const clicks: string[] = [];
+    const seen: boolean[] = [];
+    const { host, h, ctx, home } = await startSvc((c) => {
+      c.tray.setEntries([{ id: 'check', text: 'Check' }]);
+      c.tray.setStatus('checking');
+      c.tray.onClick((id) => { clicks.push(id); });
+      c.tray.onWindow((open) => { seen.push(open); });
+    });
+    h.boot();
+    expect(svcIds(h.last())).toEqual(['svc:bt-tray:check']);
+    expect(h.last()?.tip).toContain('checking');
+    updateSettings(home, (s) => { s.services[SVC] = { on: false }; });
+    await host.reload();
+    expect(svcIds(h.last())).toEqual([]);
+    expect(h.last()?.tip).toBe('BrickBudget: 0 new (none)');
+    const sent = h.written.length;
+    ctx.tray.setEntries([{ id: 'late', text: 'Late' }]);
+    ctx.tray.setStatus('late');
+    ctx.tray.notify('Late', 'late');
+    ctx.tray.quit();
+    expect(h.written.length).toBe(sent);
+    expect(host.tray.quit(APP)).toBe(false);
+    h.say(clickLine('svc:bt-tray:check'));
+    const page = await events(host.port);
+    await until(() => host.tray.status().apps[APP].open, 'the page to connect');
+    page.close();
+    await wait(40);
+    expect(clicks).toEqual([]);
+    expect(seen).toEqual([]);
+    // started again, it has a fresh menu
+    updateSettings(home, (s) => { s.services[SVC] = { on: true }; });
+    await host.reload();
+    await until(() => svcIds(h.last()).length === 1, 'the service to set its entries again');
+  });
+
+  it('does nothing on an app the tray does not name, without throwing', async () => {
+    const home = tempDir();
+    updateSettings(home, (s) => { s.services[SVC] = { on: true }; });
+    const box: { ctx?: ServiceContext } = {};
+    const def = defineService({ name: SVC, app: 'other-app', kind: 'local', start: (c) => { box.ctx = c; } });
+    const { host, f } = await startTray(home, { definitions: [def] });
+    await until(() => !!box.ctx, 'the service to start');
+    const t = box.ctx!.tray;
+    t.setEntries([{ id: 'a', text: 'A' }]);
+    t.setStatus('x');
+    t.notify('x', 'y');
+    t.quit();
+    expect(t.windowOpen()).toBe(false);
+    expect(host.tray.quit('other-app')).toBe(false);
+    expect(host.tray.held('other-app')).toBe(false);
+    expect(f.spawned.length).toBe(0);
+    expect(() => t.setEntries([{ id: 'bad id', text: 'x' }])).toThrow();
+  });
+
+  it('switches start at sign-in through the host\'s autostart, never the Startup folder in a case', async () => {
+    const { ctx } = await startSvc();
+    expect(ctx.tray.autostart.get()).toBe(false);
+    expect(() => ctx.tray.autostart.set(true)).toThrow(/no autostart/);
+
+    let on = false;
+    const calls: boolean[] = [];
+    const autostart: AutostartControl = { get: () => on, set: (v) => { on = v; calls.push(v); } };
+    const b = await startSvc(undefined, { autostart }, trayHome());
+    expect(b.ctx.tray.autostart.get()).toBe(false);
+    await b.ctx.tray.autostart.set(true);
+    expect(b.ctx.tray.autostart.get()).toBe(true);
+    await b.ctx.tray.autostart.set(false);
+    expect(calls).toEqual([true, false]);
+  });
+
+  it('gives the app\'s services one shared folder and the host\'s own address', async () => {
+    const home = trayHome();
+    updateSettings(home, (s) => { s.services[SVC] = { on: true }; s.services['bt-other'] = { on: true }; });
+    const boxes: Record<string, ServiceContext> = {};
+    const defs = [SVC, 'bt-other'].map((name) => defineService({ name, app: APP, kind: 'local', start: (c) => { boxes[name] = c; } }));
+    const { host } = await startTray(home, { definitions: defs });
+    await until(() => Object.keys(boxes).length === 2, 'both services to start');
+    const a = boxes[SVC];
+    expect(a.appDataDir).toBe(path.join(home, 'apps', APP));
+    expect(boxes['bt-other'].appDataDir).toBe(a.appDataDir);
+    expect(a.appDataDir).not.toBe(a.dataDir);
+    expect(existsSync(a.appDataDir)).toBe(true);
+    expect(a.hostUrl).toBe(`http://127.0.0.1:${host.port}`);
   });
 });
 

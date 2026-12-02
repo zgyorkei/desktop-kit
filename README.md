@@ -950,7 +950,12 @@ A job's name (lower case letters, digits and hyphens) defaults to `every-<ms>` o
 names its jobs when it has two of one kind, since the name is part of the run's record.
 
 - `setCount(n)` and `addCount(n)`: this service's share of its app's number on the tray icon (below), for example
-  the new films a timed job found while no window is open. 0 clears it; nothing happens while the tray is off.
+  the new films a timed job found while no window is open. 0 clears it; nothing happens while the tray is off;
+- `appDataDir`: a folder shared by every service of the app (`apps/<app>` in the profile), for a setting several of
+  them read; `hostUrl`: the host's own address (`http://127.0.0.1:<port>`), for a service that calls another
+  service's routes;
+- `tray`: the service's part of its app's tray menu (below): its own entries, a balloon, a status, the window events,
+  quit and start at sign-in.
 
 A service stops when it is switched off, when its lease goes, or when the service stops: `signal` aborts, its timers
 end and its `stop` is called.
@@ -964,6 +969,33 @@ and keeps neither: `SMAKMAL_URL` (the site's https address) and `SMAKMAL_CRON_SE
 call and says so once, with `ctx.status` and one warning, naming the variable and never a value. A failed call is one
 line in `reminders.log` in the service's `dataDir`, never the secret. The SmakMal README has the steps to register it.
 
+### A service's own entries on the tray menu (CHROME.BT.TRAY-MENU)
+
+`ctx.tray` lets a service of an app the tray names add to that app's menu. Every call does nothing when the tray is off
+or does not name the app (a bad argument still throws), and everything a service set goes when it stops:
+
+- `setEntries(entries)`: replaces the service's entries, 12 at most. An entry is `{ id, text }`, a check box
+  `{ id, text, checked }`, `disabled: true` greys it, `{ sep: true }` is a separator. An id is letters, digits, `_`,
+  `.` and `-` (40 at most) and unique among the service's entries. They sit between the page's quick actions and
+  Changes waiting; on the menu the id is `svc:<service>:<id>`. They are not kept across a restart: `start()` sets them
+  again;
+- `onClick(cb)`: the one handler of a click on one of the service's entries, given the entry's own id. The menu does
+  not toggle a check box itself: the handler changes its setting and calls `setEntries` again with the new state. A
+  handler that throws is logged;
+- `notify(title, text)`: a balloon from the app's icon (Windows' own notification area, 6 seconds); only while the host
+  draws the icon;
+- `setStatus(text)`: a short state appended to the tooltip (`BrickBudget: 0 new (none) - checking wishlist prices`, 63
+  characters at most); `undefined` clears it;
+- `windowOpen()` and `onWindow(cb)`: whether a window of the app has its page stream open (pwa-kit's
+  `connectService`), and a callback when the first one opens (`true`) and the last one closes (`false`);
+- `quit()`: the app is quit on this PC. Its timed jobs (`every`, `daily`) are held like Pause timed jobs, but the
+  service's entries hide, the tooltip says `(quit)`, and the state is kept in `tray.json`. The tray's Open (the left
+  click, Open, Changes waiting, a quick action) or a window of the app opening ends it. The service itself keeps
+  running, so the routes still answer;
+- `autostart`: `get()` and `set(on)` for start at sign-in, the Startup shortcut `autostart on` writes. The host takes it
+  from the CLI's `run`; a host started from code has none (`get()` is false, `set` throws) unless it is given
+  `autostart: { get, set }`, so a case never touches the Startup folder.
+
 ### The tray icon (CHROME.TRAY)
 
 While the service runs, each Chrome app the tray setting names has an icon of its own in the Windows notification
@@ -975,10 +1007,11 @@ area (the user's pick A, one icon per app, shown always while the service runs):
   profile folder, so they survive a restart;
 - **a left click** opens the installed app through pwa-kit/browser's `openApp` with `--app-id`, which brings the
   window forward when it is open;
-- **the right-click menu**: Open, the page's quick actions, the changes waiting for the desktop (a click opens the
-  app), Pause timed jobs (a check box: the app's `every` and `daily` runs are skipped while it is checked, and a
-  skipped day stays unmarked), and Hide this icon until next close (not kept: the icon comes back when the app's last
-  window closes or its number rises). There is no Quit.
+- **the right-click menu**: Open, the page's quick actions, the entries the app's services add (above), the changes
+  waiting for the desktop (a click opens the app), Pause timed jobs (a check box: the app's `every` and `daily` runs
+  are skipped while it is checked, and a skipped day stays unmarked), and Hide this icon until next close (not kept:
+  the icon comes back when the app's last window closes or its number rises). This default menu has no Quit: an app
+  that wants one adds it as a service entry that calls `ctx.tray.quit()`, or names `quit` in its own menu (below).
 
 A quick action picked while a window of the app is open goes to that page as an `action` event and the window is
 brought forward; otherwise the app opens at the action's page (`--app-launch-url-for-shortcuts-menu-item`). Only
@@ -1030,9 +1063,10 @@ The same `POST /tray/<app>` takes two more fields, kept in `tray.json` like the 
 - `"status": "57 sets in Firebase, prices 1 Dec, 04:02"`: the tooltip's line in place of "N new" (120 characters at
   most, one line; the tooltip shows what fits in 63). An empty status gives the tray's own line back;
 - `"menu": ["open", "action:refresh", "action:settings", "-", "autostart", "-", "quit"]`: the app's menu in its own
-  order, 16 entries at most, from `open`, `actions` (all its quick actions), `action:<id>` (one of them), `pending`,
-  `pause`, `hide`, `autostart`, `quit` and `-` (a separator, shown only between two entries). An empty list gives the
-  menu above back.
+  order, 16 entries at most, from `open`, `actions` (all its quick actions), `action:<id>` (one of them), `services`
+  (the entries the app's services add), `pending`, `pause`, `hide`, `autostart`, `quit` and `-` (a separator, shown
+  only between two entries). A menu that does not name `services` still gets them, between separators, after its last
+  action (or after `open`), so a service's entries never vanish. An empty list gives the menu above back.
 
 Two entries exist only in an app's own menu:
 
@@ -1040,7 +1074,8 @@ Two entries exist only in an app's own menu:
   `autostart on | off` (shared by every app, so each icon that has the entry shows the same state);
 - **Quit**: the app's open pages get `event: action` with `data: {"id":"quit"}` (they close their windows) and its
   icon is hidden until a page of the app connects again or the service starts again. The service's own work for the
-  app goes on (Pause timed jobs is the way to stop that).
+  app goes on (Pause timed jobs is the way to stop that). This Quit is not `ctx.tray.quit()`: it holds no timed jobs
+  and is not kept in `tray.json`, while a service's `quit()` holds them and hides the service entries, not the icon.
 
 pwa-kit 0.6.0's `connectService` sends only `count`, `pending` and `actions`, so a page posts these two itself (the
 same route, the same origin rules).
