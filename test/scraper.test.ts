@@ -41,36 +41,37 @@ class FakePage {
   reads = 0;
   consentClicked = 0;
   constructor(private readonly sites: Record<string, Site | null>) {}
-  async goto(url: string) {
+  goto(url: string) {
     const site = this.sites[url];
-    if (site === undefined || site === null) return null;
+    if (site === undefined || site === null) return Promise.resolve(null);
     this.current = { ...site };
     this.at = url;
     this.reads = 0;
-    return { status: () => site.status ?? 200 };
+    return Promise.resolve({ status: () => site.status ?? 200 });
   }
-  async title() {
-    return this.current.title ?? 'Shop';
+  title() {
+    return Promise.resolve(this.current.title ?? 'Shop');
   }
-  async waitForFunction() {
+  waitForFunction() {
     if (this.current.clearsTo) this.current.title = this.current.clearsTo;
+    return Promise.resolve();
   }
   async waitForLoadState() {}
-  async evaluate() {
+  evaluate() {
     this.reads++;
-    if (this.current.laterAfter !== undefined && this.reads > this.current.laterAfter) return this.current.later ?? '';
-    return this.current.text ?? 'x'.repeat(500);
+    if (this.current.laterAfter !== undefined && this.reads > this.current.laterAfter) return Promise.resolve(this.current.later ?? '');
+    return Promise.resolve(this.current.text ?? 'x'.repeat(500));
   }
   locator(sel: string) {
-    const page = this;
     return {
       first: () => ({
-        isVisible: async () => sel === '#accept' && !!page.current.consent,
-        click: async () => {
-          page.consentClicked++;
+        isVisible: () => Promise.resolve(sel === '#accept' && !!this.current.consent),
+        click: () => {
+          this.consentClicked++;
+          return Promise.resolve();
         },
       }),
-      count: async () => (sel.includes('validateCaptcha') && page.current.captcha ? 1 : 0),
+      count: () => Promise.resolve(sel.includes('validateCaptcha') && this.current.captcha ? 1 : 0),
     };
   }
   url() {
@@ -88,11 +89,12 @@ class FakeContext {
   pages() {
     return [this.page];
   }
-  async newPage() {
-    return this.page;
+  newPage() {
+    return Promise.resolve(this.page);
   }
-  async close() {
+  close() {
     this.closed++;
+    return Promise.resolve();
   }
   closedByUser() {
     this.onClose.forEach((f) => f());
@@ -203,7 +205,7 @@ describe('opening a page', () => {
     });
     expect(await openPage(asPage(page), 'https://b.test/captcha', settings())).toMatchObject({ ok: false, reason: 'blocked' });
     expect(await openPage(asPage(page), 'https://b.test/akamai', settings())).toMatchObject({ ok: false, reason: 'blocked' });
-    expect(await openPage(asPage(page), 'https://b.test/app', settings(), { blocked: async () => true })).toMatchObject({ ok: false, reason: 'blocked' });
+    expect(await openPage(asPage(page), 'https://b.test/app', settings(), { blocked: () => Promise.resolve(true) })).toMatchObject({ ok: false, reason: 'blocked' });
   });
 
   it('calls an unexplained 5xx or 403 an HTTP error, unless the app reads such pages', async () => {
@@ -236,12 +238,12 @@ describe('the scraper', () => {
     'https://www.amazon.de/dp/1': {},
     'https://www.lego.com/blocked': { captcha: true },
   };
-  const launch = async (r: LaunchRequest) => {
+  const launch = (r: LaunchRequest) => {
     launches.push(r);
-    if (failing.has(r.choice)) throw new Error(`browserType.launchPersistentContext: ${r.choice} is not installed\nCall log: ...`);
+    if (failing.has(r.choice)) return Promise.reject(new Error(`browserType.launchPersistentContext: ${r.choice} is not installed\nCall log: ...`));
     const c = new FakeContext(new FakePage(sites));
     contexts.push(c);
-    return c as unknown as BrowserContext;
+    return Promise.resolve(c as unknown as BrowserContext);
   };
   const make = (over: Partial<ConstructorParameters<typeof Scraper>[0]> = {}) =>
     (scraper = new Scraper({
@@ -252,7 +254,7 @@ describe('the scraper', () => {
       warn: () => {},
       ...over,
     }));
-  const readTitle = async () => ({ title: 'A set', price: '19,99', currency: 'EUR' });
+  const readTitle = () => Promise.resolve({ title: 'A set', price: '19,99', currency: 'EUR' });
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-scraper-'));
@@ -271,7 +273,7 @@ describe('the scraper', () => {
     const s = make();
     const lego = await s.scrape('https://www.lego.com/p/1', readTitle);
     expect(lego).toEqual({ shop: 'lego.com', url: 'https://www.lego.com/p/1', title: 'A set', price: 19.99, currency: 'EUR', image: null, source: null });
-    const amazon = await s.withPage('https://www.amazon.de/dp/1', async (p) => [p.shop, p.browser]);
+    const amazon = await s.withPage('https://www.amazon.de/dp/1', (p) => Promise.resolve([p.shop, p.browser]));
     expect(amazon).toEqual(['Amazon', 'bundled']);
     expect(launches.map((l) => [l.choice, l.profileDir])).toEqual([
       ['chrome', path.join(root, 'chrome')],
@@ -286,7 +288,7 @@ describe('the scraper', () => {
 
   it('keeps an app its own profile folders', async () => {
     const s = make({ profileDir: (c) => path.join(root, `product-lookup-${c === 'bundled' ? 'chromium' : c}`) });
-    await s.withPage('https://www.amazon.de/dp/1', async () => null);
+    await s.withPage('https://www.amazon.de/dp/1', () => Promise.resolve(null));
     expect(launches[0].profileDir).toBe(path.join(root, 'product-lookup-chromium'));
   });
 
@@ -294,7 +296,7 @@ describe('the scraper', () => {
     failing.add('chrome').add('msedge');
     let t = 0;
     const s = make({ now: () => t, launchRetryMs: 1000 });
-    const e1 = await s.scrape('https://www.lego.com/p/1', readTitle).catch((e) => e);
+    const e1 = (await s.scrape('https://www.lego.com/p/1', readTitle).catch((e: unknown) => e)) as ScraperError;
     expect(isScraperError(e1, 'browser-did-not-start')).toBe(true);
     expect(e1.message).toBe(
       'lego.com: the browser did not start: chrome: browserType.launchPersistentContext: chrome is not installed | msedge: browserType.launchPersistentContext: msedge is not installed'
@@ -334,7 +336,7 @@ describe('the scraper', () => {
 
   it('gives up a job past its limit, closes the browsers, and runs the next job in a new one', async () => {
     const s = make();
-    const e = (await s.withPage('https://www.lego.com/p/1', () => new Promise(() => {}), { limitMs: 20 }).catch((x) => x)) as ScraperError;
+    const e = (await s.withPage('https://www.lego.com/p/1', () => new Promise(() => {}), { limitMs: 20 }).catch((x: unknown) => x)) as ScraperError;
     expect(isScraperError(e, 'timed-out')).toBe(true);
     expect(e.message).toBe('lego.com: reading the page took too long, so it was given up');
     expect(contexts[0].closed).toBe(1);
@@ -368,11 +370,11 @@ describe('the scraper', () => {
   it('refuses a link that is not http or https, and turns a blocked page into a ScraperError naming the shop', async () => {
     const s = make();
     for (const bad of ['ftp://lego.com/x', 'not a link']) {
-      const e = await s.scrape(bad, readTitle).catch((x) => x);
+      const e = await s.scrape(bad, readTitle).catch((x: unknown) => x);
       expect(isScraperError(e, 'invalid-url'), bad).toBe(true);
     }
     expect(launches).toHaveLength(0);
-    const e = await s.scrape('https://www.lego.com/blocked', readTitle).catch((x) => x);
+    const e = (await s.scrape('https://www.lego.com/blocked', readTitle).catch((x: unknown) => x)) as ScraperError;
     expect(isScraperError(e, 'blocked')).toBe(true);
     expect(e.shop).toBe('lego.com');
     expect(() => make({ args: ['--remote-debugging-port=0'] })).toThrow(/refused launch argument --remote-debugging-port/);
