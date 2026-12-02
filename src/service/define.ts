@@ -39,6 +39,14 @@ export interface ServiceContext {
    * or fails, and ignored once the service has been told to stop. Name what is missing, never a value.
    */
   status(note?: string): void;
+  /**
+   * Sets this service's share of its app's count on the tray icon (a whole number, 0 clears it), e.g. the new films a
+   * timed job found while no window is open. The app's count is the page's own count plus every service's share; a
+   * page that reports its count takes the shares as seen (they go back to 0). Nothing happens when the tray is off.
+   */
+  setCount(n: number): void;
+  /** Adds to this service's share of its app's tray count (see setCount). */
+  addCount(n: number): void;
 }
 
 /**

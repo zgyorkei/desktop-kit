@@ -1,0 +1,576 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  DEFAULT_MENU, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, addOrigin, asciiJson, defineService, loadOpenApp, loadSettings, memoryLogger,
+  parseSettings, powershellPath, readTrayState, removeTrayApp, setTrayApp, setTrayOn, startServiceHost, trayArgs, trayCount, trayEnv,
+  trayLabel, trayMenu, trayStatusText, trayTip, updateSettings, type ServiceHost, type ServiceHostOptions, type TrayAppState,
+  type TrayAutostart, type TrayChild, type TrayView,
+} from '../src/service/index.ts';
+import { main } from '../src/service/cli.ts';
+
+// CHROME.TRAY: the tray of the local service, the user's pick A (an icon per app, always while the service runs; a
+// left click opens the app, the menu: Open, quick actions, changes waiting, Pause timed jobs, Hide; no Quit). The
+// PowerShell host and pwa-kit's openApp are fakes here: no icon is drawn and no browser is started.
+
+const APP = 'lego-tracker';
+const APP_ID = 'abcdefghijklmnopabcdefghijklmnop';
+const VERCEL = 'https://lego-tracker.vercel.app';
+
+const dirs: string[] = [];
+const hosts: ServiceHost[] = [];
+const tempDir = (): string => {
+  const d = mkdtempSync(path.join(os.tmpdir(), 'dk-tray-'));
+  dirs.push(d);
+  return d;
+};
+
+afterEach(async () => {
+  for (const h of hosts.splice(0)) await h.stop();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(cond: () => boolean, what: string, ms = 3000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await wait(10);
+  }
+}
+
+/** The tray host as the cases drive it: what the service wrote to it, and lines it "prints". */
+class FakeHost implements TrayChild {
+  written: string[] = [];
+  ended = false;
+  killed = false;
+  exited = false;
+  private lines: ((l: string) => void)[] = [];
+  private exits: ((code: number | null, detail?: string) => void)[] = [];
+  write(line: string): void { this.written.push(line); }
+  end(): void { this.ended = true; queueMicrotask(() => { this.exit(0); }); }
+  kill(): void { this.killed = true; this.exit(null); }
+  onLine(cb: (l: string) => void): void { this.lines.push(cb); }
+  onExit(cb: (code: number | null, detail?: string) => void): void { if (this.exited) cb(0); else this.exits.push(cb); }
+  say(line: string): void { for (const cb of this.lines) cb(line); }
+  exit(code: number | null, detail?: string): void {
+    if (this.exited) return;
+    this.exited = true;
+    for (const cb of this.exits) cb(code, detail);
+  }
+  /** The host starts: ready, the start line, up. */
+  boot(): void { this.say('ready'); this.say('{"up":true}'); }
+  messages(): Record<string, unknown>[] { return this.written.map((l) => JSON.parse(l) as Record<string, unknown>); }
+  views(app = APP): TrayView[] { return this.messages().map((m) => m.set as TrayView | undefined).filter((v): v is TrayView => v?.app === app); }
+  last(app = APP): TrayView | undefined { return this.views(app).at(-1); }
+}
+
+function fakes() {
+  const spawned: FakeHost[] = [];
+  const opened: Array<{ appId: string; extraArgs?: string[] }> = [];
+  return {
+    spawned,
+    opened,
+    spawn: () => { const h = new FakeHost(); spawned.push(h); return h; },
+    openApp: (o: { appId: string; extraArgs?: string[] }) => { opened.push(o); return {}; },
+  };
+}
+
+/** A service folder with the app on the tray and the app's site allowed. */
+function trayHome(name = 'BrickBudget'): string {
+  const home = tempDir();
+  setTrayApp(home, APP, { appId: APP_ID, name });
+  addOrigin(home, VERCEL);
+  return home;
+}
+
+async function startHost(home: string, o: Partial<ServiceHostOptions> = {}) {
+  const log = memoryLogger();
+  const host = await startServiceHost({ home, port: 0, log, version: '9.9.9', execArgv: [], nodeOptions: '', dailyCheckMs: 40, ...o });
+  hosts.push(host);
+  return { host, log };
+}
+
+async function startTray(home: string, o: Partial<ServiceHostOptions> = {}) {
+  const f = fakes();
+  const { host, log } = await startHost(home, { tray: { spawn: f.spawn, openApp: f.openApp, platform: 'win32', restartDelayMs: 10 }, ...o });
+  return { host, log, f };
+}
+
+/** The Startup shortcut as a flag: the real one is never read or written here. */
+function fakeAutostart(on = false) {
+  const sets: boolean[] = [];
+  let fail = false;
+  const auto: TrayAutostart = {
+    on: () => on,
+    set: (next) => { if (fail) throw new Error('powershell.exe is not there'); sets.push(next); on = next; },
+  };
+  return { auto, sets, failing: () => { fail = true; } };
+}
+
+async function startTrayWith(home: string, autostart: TrayAutostart) {
+  const f = fakes();
+  const { host, log } = await startHost(home, { tray: { spawn: f.spawn, openApp: f.openApp, platform: 'win32', restartDelayMs: 10, autostart } });
+  return { host, log, f };
+}
+
+const BRICK_MENU = ['open', 'action:refresh', 'action:settings', '-', 'autostart', '-', 'quit'];
+
+interface Reply { status: number; json: unknown }
+function post(port: number, route: string, body: string, headers: Record<string, string> = {}): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port, method: 'POST', path: route,
+      headers: { host: `127.0.0.1:${port}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers },
+    }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c: string) => { text += c; });
+      res.on('end', () => {
+        let json: unknown;
+        try { json = JSON.parse(text); } catch { json = undefined; }
+        resolve({ status: res.statusCode ?? 0, json });
+      });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+/** Opens a page's event stream; resolves once it is open, with the events read so far and a close(). */
+function events(port: number, app = APP, headers: Record<string, string> = { origin: VERCEL }): Promise<{ status: number; text: () => string; close: () => void }> {
+  return new Promise((resolve, reject) => {
+    let text = '';
+    const req = http.get({ host: '127.0.0.1', port, path: `/tray/${app}/events`, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+      res.setEncoding('utf8');
+      res.on('data', (c: string) => { text += c; });
+      res.on('error', () => undefined);
+      resolve({ status: res.statusCode ?? 0, text: () => text, close: () => { req.destroy(); } });
+    });
+    req.on('error', (e) => { if (!text) reject(e); });
+  });
+}
+
+const state = (o: Partial<TrayAppState> = {}): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, ...o });
+
+describe('the tray view', () => {
+  it('counts the page\'s own count plus every service\'s share', () => {
+    expect(trayCount(state({ page: 2, services: { scraper: 3, prices: 1 } }))).toBe(6);
+    expect(trayCount(state({ page: -4, services: { a: Number.NaN } }))).toBe(0);
+  });
+
+  it('labels 1 to 99, then 99+, nothing at 0', () => {
+    expect([0, 1, 42, 99, 100, 5000].map(trayLabel)).toEqual(['', '1', '42', '99', '99+', '99+']);
+  });
+
+  it('words the tooltip as the design does, 63 characters at most', () => {
+    expect(trayTip('BrickBudget', state({ page: 3, pending: 2 }))).toBe('BrickBudget: 3 new, 2 changes waiting');
+    expect(trayTip('SmakMal', state())).toBe('SmakMal: 0 new (none)');
+    expect(trayTip('BrickBudget', state({ page: 1, paused: true }))).toBe('BrickBudget: 1 new (timed jobs paused)');
+    const long = trayTip('A name long enough to pass the limit of Windows', state({ page: 12, pending: 30, paused: true }));
+    expect(long.length).toBeLessThanOrEqual(63);
+    expect(long.endsWith('...')).toBe(true);
+  });
+
+  it('builds the picked menu: Open (bold), the quick actions, changes waiting, Pause timed jobs, Hide, and no Quit', () => {
+    const menu = trayMenu('BrickBudget', state({ pending: 0, paused: true, actions: [{ id: 'add', title: 'Add a set & price', url: `${VERCEL}/add` }] }));
+    expect(menu.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'action:add', '-', 'pending', 'pause', '-', 'hide']);
+    expect(menu[0]).toMatchObject({ text: 'Open BrickBudget', bold: true });
+    expect(menu[2].text).toBe('Add a set && price');
+    expect(menu.find((i) => i.id === 'pending')).toMatchObject({ text: 'Changes waiting for the desktop: 0', disabled: true });
+    expect(menu.find((i) => i.id === 'pause')?.checked).toBe(true);
+    expect(menu.find((i) => i.id === 'hide')?.text).toBe('Hide this icon until next close');
+    expect(menu.some((i) => /quit|exit/i.test(i.text ?? ''))).toBe(false);
+    expect(trayMenu('X', state({ pending: 4 })).find((i) => i.id === 'pending')?.disabled).toBe(false);
+  });
+
+  it('writes ASCII only to the host', () => {
+    expect(asciiJson({ tip: 'Smak\u00e5l: 1 new' })).toBe('{"tip":"Smak\\u00e5l: 1 new"}');
+  });
+
+  it('words the tooltip with the app\'s own status in place of "N new", 63 characters at most', () => {
+    expect(trayTip('Brick Tracker', state({ status: '57 sets in Firebase, prices 1 Dec, 04:02' }))).toBe('Brick Tracker: 57 sets in Firebase, prices 1 Dec, 04:02');
+    expect(trayTip('Brick Tracker', state({ page: 2, status: 'offline', pending: 1 }))).toBe('Brick Tracker: offline, 1 changes waiting');
+    const long = trayTip('Brick Tracker', state({ status: 'x'.repeat(100), paused: true }));
+    expect(long.length).toBe(63);
+    expect(long.endsWith('...')).toBe(true);
+    expect(trayStatusText('  in sync,\n\t57 sets\u0000 ')).toBe('in sync, 57 sets');
+    expect(trayStatusText('y'.repeat(500))).toHaveLength(STATUS_MAX);
+  });
+
+  it('builds an app\'s own menu in its order: Start with Windows and Quit only where it names them', () => {
+    const actions = [{ id: 'refresh', title: 'Refresh prices now', url: `${VERCEL}/?refresh=prices` }, { id: 'settings', title: 'Settings...', url: `${VERCEL}/?open=storage` }];
+    const menu = trayMenu('Brick Tracker', state({ actions, menu: ['open', 'action:refresh', 'action:settings', '-', 'autostart', '-', 'quit'] }), true);
+    expect(menu.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', 'action:refresh', 'action:settings', '-', 'autostart', '-', 'quit']);
+    expect(menu.find((i) => i.id === 'autostart')).toEqual({ id: 'autostart', text: 'Start with Windows', checked: true });
+    expect(menu.find((i) => i.id === 'quit')).toEqual({ id: 'quit', text: 'Quit' });
+    expect(trayMenu('Brick Tracker', state({ menu: ['autostart'] })).find((i) => i.id === 'autostart')?.checked).toBe(false);
+    // separators only between entries; an action it does not have, and an entry named twice, are left out
+    const odd = trayMenu('X', state({ actions, menu: ['-', 'open', '-', '-', 'action:gone', 'actions', 'action:refresh', '-', 'open', 'quit', '-'] }));
+    expect(odd.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'action:refresh', 'action:settings', '-', 'quit']);
+    // no menu of its own: the picked one, as before
+    expect(trayMenu('X', state()).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide']);
+    expect(DEFAULT_MENU).not.toContain('quit');
+    expect(DEFAULT_MENU).not.toContain('autostart');
+  });
+});
+
+describe('the tray host', () => {
+  it('is Windows\' own signed PowerShell, hidden, the script on stdin: no file, no encoded command, no policy change, no compiled code', () => {
+    expect(powershellPath({ SystemRoot: 'C:\\Windows' })).toBe(path.join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
+    const args = trayArgs();
+    expect(args).toEqual(['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-Command', '-']);
+    // the exact list above is the policy check: nothing but these flags reaches PowerShell
+    expect(args.join(' ')).not.toMatch(/EncodedCommand|remote-debugging|inspect/i);
+    expect(TRAY_SCRIPT).not.toContain('\n');
+    expect(TRAY_SCRIPT).not.toContain('"');
+    expect(TRAY_SCRIPT).not.toMatch(/Invoke-Expression|iex |DownloadString|Net\.WebClient|Invoke-WebRequest/i);
+    // only the installed Windows assemblies are loaded, by name: no compiled code, no other library
+    const loaded = [...TRAY_SCRIPT.matchAll(/Add-Type\s+(\S+)\s+([\w.]+)/g)].map((m) => `${m[1]} ${m[2]}`);
+    expect(loaded.sort()).toEqual([
+      '-AssemblyName System.Drawing',
+      '-AssemblyName System.Windows.Forms',
+      '-AssemblyName UIAutomationClient',
+      '-AssemblyName UIAutomationTypes',
+    ]);
+    expect(TRAY_SCRIPT.match(/Add-Type/g)).toHaveLength(4);
+    expect(TRAY_SCRIPT).toContain('NotifyIcon');
+  });
+
+  it('gives the host only the environment Windows needs, none of the service\'s keys', () => {
+    const env = trayEnv({ SystemRoot: 'C:\\Windows', Path: 'C:\\Windows', TEMP: 'C:\\t', GITHUB_TOKEN: 'x', DESKTOP_KIT_SERVICE_HOME: 'C:\\h', NODE_OPTIONS: '--inspect' });
+    expect(Object.keys(env).sort()).toEqual(['Path', 'SystemRoot', 'TEMP']);
+  });
+});
+
+describe('the tray settings', () => {
+  it('reads a file without a tray as on with no app (so no icon), and drops a doubtful entry', () => {
+    expect(parseSettings({ machine: { id: 'm', name: 'PC' } }).tray).toEqual({ on: true, apps: {} });
+    const warnings: string[] = [];
+    const s = parseSettings({
+      machine: { id: 'm', name: 'PC' },
+      tray: { on: false, apps: { a: { appId: APP_ID, name: 'A', color: '#3a5a40' }, b: { appId: 'not-an-id' }, c: { appId: APP_ID, icon: 'relative.ico' }, 'Bad Name': { appId: APP_ID } } },
+    }, (m) => warnings.push(m));
+    expect(s.tray).toEqual({ on: false, apps: { a: { appId: APP_ID, name: 'A', color: '#3a5a40' } } });
+    expect(warnings.length).toBe(3);
+  });
+
+  it('is changed by the helpers, a bad app id refused', () => {
+    const home = tempDir();
+    setTrayApp(home, APP, { appId: APP_ID, name: 'BrickBudget' });
+    setTrayOn(home, false);
+    expect(loadSettings(home).tray).toEqual({ on: false, apps: { [APP]: { appId: APP_ID, name: 'BrickBudget' } } });
+    expect(() => setTrayApp(home, APP, { appId: 'chrome-app' })).toThrow(/Chrome app id/);
+    expect(removeTrayApp(home, APP)).toBe(true);
+    expect(removeTrayApp(home, APP)).toBe(false);
+  });
+
+  it('is set from the command line', async () => {
+    const home = tempDir();
+    const lines: string[] = [];
+    const run = (...argv: string[]) => main(argv, { env: { DESKTOP_KIT_SERVICE_HOME: home }, out: (l) => lines.push(l), err: (l) => lines.push(l) });
+    expect(await run('tray', 'app', APP, APP_ID, '--name', 'BrickBudget', '--color', '#3a5a40')).toBe(0);
+    expect(await run('tray', 'off')).toBe(0);
+    lines.length = 0;
+    expect(await run('tray', 'status')).toBe(0);
+    expect(lines[0]).toMatch(/^tray: off/);
+    expect(lines.join('\n')).toContain(APP_ID);
+    expect(await run('tray', 'app', APP, 'nope')).toBe(1);
+  });
+});
+
+describe('the tray in the service', () => {
+  it('shows an icon per app while the service runs, with its count, tooltip and menu', async () => {
+    const { host, f } = await startTray(trayHome());
+    expect(f.spawned.length).toBe(1);
+    const h = f.spawned[0];
+    h.say('ready');
+    expect(JSON.parse(h.written[0])).toEqual({ pid: process.pid });
+    h.say('{"up":true}');
+    expect(h.last()).toMatchObject({ app: APP, tip: 'BrickBudget: 0 new (none)', label: '', visible: true, letter: 'B' });
+    expect(host.tray.status()).toMatchObject({ on: true, drawing: true });
+  });
+
+  it('totals the page\'s count and the services\' shares; a page report takes the shares as seen', async () => {
+    let ctx: { setCount(n: number): void; addCount(n: number): void } | undefined;
+    const scraper = defineService({ name: 'lt-scraper', app: APP, kind: 'local', start: (c) => { ctx = c; } });
+    const home = trayHome();
+    updateSettings(home, (s) => { s.services['lt-scraper'] = { on: true }; });
+    const { host, f } = await startTray(home, { definitions: [scraper] });
+    await until(() => !!ctx, 'the service to start');
+    f.spawned[0].boot();
+    ctx!.addCount(2);
+    ctx!.addCount(1);
+    expect(host.tray.status().apps[APP].count).toBe(3);
+    expect(f.spawned[0].last()?.label).toBe('3');
+    const r = await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 4, pending: 2 }), { origin: VERCEL });
+    expect(r).toEqual({ status: 200, json: { ok: true } });
+    expect(host.tray.status().apps[APP]).toMatchObject({ count: 4, pending: 2 });
+    ctx!.setCount(5);
+    expect(host.tray.status().apps[APP].count).toBe(9);
+    expect(f.spawned[0].last()).toMatchObject({ label: '9', tip: 'BrickBudget: 9 new, 2 changes waiting' });
+    ctx!.setCount(0);
+    expect(host.tray.status().apps[APP].count).toBe(4);
+    // kept for the next start
+    expect(readTrayState(home)[APP]).toMatchObject({ page: 4, pending: 2, services: {} });
+  });
+
+  it('labels a large count 99+', async () => {
+    const { host, f } = await startTray(trayHome());
+    f.spawned[0].boot();
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 250 }));
+    expect(f.spawned[0].last()?.label).toBe('99+');
+  });
+
+  it('keeps the icon while no window is open, hides it on Hide until the app\'s window closes or the count rises', async () => {
+    const { host, f } = await startTray(trayHome());
+    const h = f.spawned[0];
+    h.boot();
+    expect(h.last()?.visible).toBe(true);
+    const page = await events(host.port);
+    expect(page.status).toBe(200);
+    await until(() => host.tray.status().apps[APP].open, 'the page to connect');
+    expect(h.last()?.visible).toBe(true);
+    h.say(`{"app":"${APP}","click":"hide"}`);
+    expect(h.last()?.visible).toBe(false);
+    expect(host.tray.status().apps[APP].hidden).toBe(true);
+    // the window closes: the icon is back
+    page.close();
+    await until(() => !host.tray.status().apps[APP].open, 'the page to go');
+    expect(h.last()?.visible).toBe(true);
+    // hidden again, then a new count shows it
+    h.say(`{"app":"${APP}","click":"hide"}`);
+    expect(h.last()?.visible).toBe(false);
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 1 }));
+    expect(h.last()).toMatchObject({ visible: true, label: '1' });
+  });
+
+  it('opens the app by its Chrome app id on a click, a quick action in the open window or at its address', async () => {
+    const { host, f } = await startTray(trayHome());
+    const h = f.spawned[0];
+    h.boot();
+    h.say(`{"app":"${APP}","click":"open"}`);
+    await until(() => f.opened.length === 1, 'the app to open');
+    expect(f.opened[0]).toEqual({ appId: APP_ID });
+
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ actions: [{ id: 'add', title: 'Add a set', url: `${VERCEL}/add` }, { id: 'evil', title: 'Elsewhere', url: 'https://example.com/x' }] }), { origin: VERCEL });
+    expect(h.last()?.menu.filter((i) => i.id?.startsWith('action:')).map((i) => i.id)).toEqual(['action:add']);
+    h.say(`{"app":"${APP}","click":"action:add"}`);
+    await until(() => f.opened.length === 2, 'the action to open');
+    expect(f.opened[1]).toEqual({ appId: APP_ID, extraArgs: [`--app-launch-url-for-shortcuts-menu-item=${VERCEL}/add`] });
+
+    const page = await events(host.port);
+    await until(() => host.tray.status().apps[APP].open, 'the page to connect');
+    h.say(`{"app":"${APP}","click":"action:add"}`);
+    await until(() => f.opened.length === 3, 'the window to come forward');
+    expect(f.opened[2]).toEqual({ appId: APP_ID });
+    await until(() => page.text().includes('event: action'), 'the action event');
+    expect(page.text()).toContain(`data: {"id":"add","url":"${VERCEL}/add"}`);
+    page.close();
+
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ pending: 2 }));
+    h.say(`{"app":"${APP}","click":"pending"}`);
+    await until(() => f.opened.length === 4, 'changes waiting to open the app');
+    expect(f.opened.every((o) => o.appId === APP_ID)).toBe(true);
+  });
+
+  it('pauses the app\'s timed jobs from the menu, and runs them again when unchecked', async () => {
+    const home = trayHome();
+    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { paused: true } } }));
+    let runs = 0;
+    const job = defineService({ name: 'lt-daily', app: APP, kind: 'local', start: (c) => { c.daily('00:00', () => { runs++; }); } });
+    updateSettings(home, (s) => { s.services['lt-daily'] = { on: true }; });
+    const { host, f } = await startTray(home, { definitions: [job], now: () => new Date(2026, 10, 29, 9, 0) });
+    f.spawned[0].boot();
+    expect(host.tray.paused(APP)).toBe(true);
+    expect(f.spawned[0].last()?.menu.find((i) => i.id === 'pause')?.checked).toBe(true);
+    expect(f.spawned[0].last()?.tip).toContain('(timed jobs paused)');
+    await wait(200);
+    expect(runs).toBe(0);
+    f.spawned[0].say(`{"app":"${APP}","click":"pause"}`);
+    expect(host.tray.paused(APP)).toBe(false);
+    await until(() => runs === 1, 'the daily job to run after the pause');
+  });
+
+  it('answers 404 for an app without a tray icon, 400 for a body that is not a report', async () => {
+    const { host } = await startTray(trayHome());
+    expect((await post(host.port, '/tray/other-app', '{"count":1}')).status).toBe(404);
+    expect((await post(host.port, `/tray/${APP}`, '{"count":-1}')).status).toBe(400);
+    expect((await post(host.port, `/tray/${APP}`, 'not json')).status).toBe(400);
+    expect((await post(host.port, `/tray/${APP}`, '[1]')).status).toBe(400);
+    expect((await post(host.port, `/tray/${APP}`, '{"count":1}', { origin: 'https://evil.example' })).status).toBe(403);
+    expect((await events(host.port, 'other-app')).status).toBe(404);
+  });
+
+  it('draws no tray with the switch off, and follows the switch on a reload', async () => {
+    const home = trayHome();
+    setTrayOn(home, false);
+    const { host, f } = await startTray(home);
+    expect(f.spawned.length).toBe(0);
+    expect((await post(host.port, `/tray/${APP}`, '{"count":1}')).status).toBe(404);
+    setTrayOn(home, true);
+    await host.reload();
+    expect(f.spawned.length).toBe(1);
+    f.spawned[0].boot();
+    setTrayOn(home, false);
+    await host.reload();
+    expect(f.spawned[0].messages().at(-1)).toEqual({ exit: true });
+    expect(f.spawned[0].ended).toBe(true);
+    expect(host.tray.status().drawing).toBe(false);
+  });
+
+  it('draws no tray without an app, off Windows, or when the host is started with tray: false', async () => {
+    const a = await startTray(tempDir());
+    expect(a.f.spawned.length).toBe(0);
+    const b = await startTray(trayHome(), { tray: { spawn: () => { throw new Error('not called'); }, platform: 'linux' } });
+    expect(b.host.tray.status().drawing).toBe(false);
+    expect(b.log.lines.some((l) => /Windows only/.test(l))).toBe(true);
+    const c = await startHost(trayHome(), { tray: false });
+    expect(c.host.tray.status().on).toBe(false);
+  });
+
+  it('keeps the tray when pwa-kit cannot be loaded, and says so once', async () => {
+    const f = fakes();
+    const { log } = await startHost(trayHome(), { tray: { spawn: f.spawn, importModule: () => Promise.reject(new Error('Cannot find package')), platform: 'win32' } });
+    const h = f.spawned[0];
+    h.boot();
+    h.say(`{"app":"${APP}","click":"open"}`);
+    h.say(`{"app":"${APP}","click":"open"}`);
+    await until(() => log.lines.some((l) => /could not open lego-tracker: pwa-kit\/browser does not load/.test(l)), 'the warning');
+    await wait(20);
+    expect(log.lines.filter((l) => /does not load/.test(l)).length).toBe(1);
+    expect(h.ended).toBe(false);
+  });
+
+  it('starts a host that ended again, three times, then gives up until a reload; a host that cannot start is logged', async () => {
+    const { host, log, f } = await startTray(trayHome());
+    for (let i = 0; i < 4; i++) {
+      await until(() => f.spawned.length === i + 1, `start ${i + 1}`);
+      f.spawned[i].exit(1, 'boom');
+    }
+    await wait(50);
+    expect(f.spawned.length).toBe(4);
+    expect(log.lines.some((l) => /ended .* 4 times; no tray until the service is reloaded/.test(l))).toBe(true);
+    await host.reload();
+    expect(f.spawned.length).toBe(5);
+
+    const broken = await startHost(trayHome(), { tray: { spawn: () => { throw new Error('powershell.exe is not there'); }, platform: 'win32' } });
+    expect(broken.log.lines.some((l) => /could not start the tray host: .*powershell\.exe is not there/.test(l))).toBe(true);
+    expect(broken.host.tray.status().drawing).toBe(false);
+  });
+
+  it('takes an app\'s own status and menu from its report, keeps them for the next start, and refuses a bad one', async () => {
+    const home = trayHome('Brick Tracker');
+    const { auto } = fakeAutostart();
+    const { host, f } = await startTrayWith(home, auto);
+    const h = f.spawned[0];
+    h.boot();
+    const actions = [{ id: 'refresh', title: 'Refresh prices now', url: `${VERCEL}/?refresh=prices` }, { id: 'settings', title: 'Settings...', url: `${VERCEL}/?open=storage` }];
+    const r = await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 0, actions, status: '57 sets in Firebase, prices 1 Dec, 04:02', menu: BRICK_MENU }), { origin: VERCEL });
+    expect(r).toEqual({ status: 200, json: { ok: true } });
+    expect(h.last()?.tip).toBe('Brick Tracker: 57 sets in Firebase, prices 1 Dec, 04:02');
+    expect(h.last()?.menu.map((i) => (i.sep ? '-' : i.id))).toEqual(BRICK_MENU);
+    expect(readTrayState(home)[APP]).toMatchObject({ status: '57 sets in Firebase, prices 1 Dec, 04:02', menu: BRICK_MENU });
+    expect((await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: ['open', 'reboot'] }), { origin: VERCEL })).status).toBe(400);
+    expect((await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: 'open' }), { origin: VERCEL })).status).toBe(400);
+    expect((await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: Array(17).fill('-') }), { origin: VERCEL })).status).toBe(400);
+    expect((await post(host.port, `/tray/${APP}`, JSON.stringify({ status: 5 }), { origin: VERCEL })).status).toBe(400);
+    // a report without them leaves them as they are
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 0 }), { origin: VERCEL });
+    expect(h.last()?.tip).toBe('Brick Tracker: 57 sets in Firebase, prices 1 Dec, 04:02');
+    // an empty status and an empty menu give the app the tray's own again
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ status: '', menu: [] }), { origin: VERCEL });
+    expect(h.last()?.tip).toBe('Brick Tracker: 0 new (none)');
+    expect(h.last()?.menu.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'action:refresh', 'action:settings', '-', 'pending', 'pause', '-', 'hide']);
+  });
+
+  it('shows and sets the service\'s start at sign-in from Start with Windows, on every icon that has it', async () => {
+    const home = trayHome('Brick Tracker');
+    setTrayApp(home, 'smakmal', { appId: 'bcdefghijklmnopabcdefghijklmnopa', name: 'SmakMal' });
+    const a = fakeAutostart(false);
+    const { host, log, f } = await startTrayWith(home, a.auto);
+    const h = f.spawned[0];
+    h.boot();
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: BRICK_MENU }), { origin: VERCEL });
+    await post(host.port, '/tray/smakmal', JSON.stringify({ menu: ['open', 'autostart'] }), { origin: VERCEL });
+    const checked = (app: string) => h.last(app)?.menu.find((i) => i.id === 'autostart')?.checked;
+    expect(checked(APP)).toBe(false);
+    h.say(`{"app":"${APP}","click":"autostart"}`);
+    await until(() => a.sets.length === 1, 'the shortcut to be written');
+    expect(a.sets).toEqual([true]);
+    expect(checked(APP)).toBe(true);
+    expect(checked('smakmal')).toBe(true);
+    expect(log.lines.some((l) => /start with Windows on/.test(l))).toBe(true);
+    h.say('{"app":"smakmal","click":"autostart"}');
+    await until(() => a.sets.length === 2, 'the shortcut to be removed');
+    expect(a.sets).toEqual([true, false]);
+    expect(checked(APP)).toBe(false);
+    // a failure is logged and the check box stays as it was
+    a.failing();
+    h.say(`{"app":"${APP}","click":"autostart"}`);
+    await until(() => log.lines.some((l) => /could not change Start with Windows: .*powershell\.exe is not there/.test(l)), 'the failure');
+    expect(checked(APP)).toBe(false);
+    // an app whose menu does not have it cannot set it
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: [] }), { origin: VERCEL });
+    const before = a.sets.length;
+    h.say(`{"app":"${APP}","click":"autostart"}`);
+    await wait(30);
+    expect(a.sets.length).toBe(before);
+  });
+
+  it('asks the app\'s windows to close on Quit and hides its icon until the app opens again; the service runs on', async () => {
+    const home = trayHome('Brick Tracker');
+    const { host, f } = await startTrayWith(home, fakeAutostart().auto);
+    const h = f.spawned[0];
+    h.boot();
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: BRICK_MENU }), { origin: VERCEL });
+    const page = await events(host.port);
+    await until(() => host.tray.status().apps[APP].open, 'the page to connect');
+    h.say(`{"app":"${APP}","click":"quit"}`);
+    await until(() => page.text().includes('data: {"id":"quit"}'), 'the quit event');
+    expect(page.text()).toContain('event: action');
+    expect(h.last()?.visible).toBe(false);
+    expect(host.tray.status().apps[APP]).toMatchObject({ quit: true });
+    expect(f.opened).toEqual([]);
+    // the window closes: still no icon; the app opens again: the icon is back
+    page.close();
+    await until(() => !host.tray.status().apps[APP].open, 'the page to go');
+    expect(h.last()?.visible).toBe(false);
+    const again = await events(host.port);
+    await until(() => host.tray.status().apps[APP].open, 'the page to connect again');
+    expect(h.last()?.visible).toBe(true);
+    expect(host.tray.status().apps[APP].quit).toBe(false);
+    again.close();
+    // an app whose menu has no Quit is not quit by a stray click
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: [] }), { origin: VERCEL });
+    h.say(`{"app":"${APP}","click":"quit"}`);
+    await wait(30);
+    expect(host.tray.status().apps[APP].quit).toBe(false);
+  });
+
+  it('ends the host and the pages\' streams when the service stops', async () => {
+    const { host, f } = await startTray(trayHome());
+    f.spawned[0].boot();
+    const page = await events(host.port);
+    await until(() => host.tray.status().apps[APP].open, 'the page to connect');
+    await host.stop();
+    expect(f.spawned[0].messages().at(-1)).toEqual({ exit: true });
+    expect(f.spawned[0].ended).toBe(true);
+    page.close();
+  });
+});
+
+describe('loading pwa-kit\'s openApp', () => {
+  it('takes the package first, else the built kit in the named folder, else none', async () => {
+    const calls: unknown[] = [];
+    const kit = path.resolve('/kits/pwa-kit');
+    const fromFolder = await loadOpenApp(kit, (spec) => (spec.startsWith('file:') ? Promise.resolve({ openApp: (o: unknown) => { calls.push(o); } }) : Promise.reject(new Error('no package'))));
+    expect(fromFolder).toBeDefined();
+    await fromFolder!({ appId: APP_ID });
+    expect(calls).toEqual([{ appId: APP_ID }]);
+    expect(await loadOpenApp(undefined, () => Promise.reject(new Error('no package')))).toBeUndefined();
+    expect(await loadOpenApp(kit, () => Promise.resolve({}))).toBeUndefined();
+  });
+});

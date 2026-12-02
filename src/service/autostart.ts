@@ -2,12 +2,17 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // Started at sign-in the way Skuggbyran's broker is: a shortcut in the user's Startup folder to node.exe (the signed
 // one already installed) running the CLI's `start` from the repository, minimised. No installer, no exe of its own,
 // no script file: Windows' own WScript.Shell COM object writes the shortcut from a PowerShell command line.
 
 export const SHORTCUT_FILE = 'desktop-kit service.lnk';
+
+/** The CLI's bin script, bin/desktop-kit-service.mjs in the kit (the built dist/service/*.js are two folders down). */
+export const serviceBin = (): string =>
+  path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..'), 'bin', 'desktop-kit-service.mjs');
 
 export interface Shortcut { file: string; target: string; args: string; dir: string; windowStyle: number; description: string }
 
