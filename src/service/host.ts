@@ -597,11 +597,19 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     req.url = `${rest || '/'}${url.search}`;
+    let finished = false;
     const done = (err?: unknown) => {
-      if (res.headersSent) { res.end(); return; }
+      if (finished) return;
+      finished = true;
+      if (res.headersSent) { if (err) log.error(`${name} failed a request`, err); res.end(); return; }
       if (err) { log.error(`${name} failed a request`, err); sendJson(res, 500, { error: 'Server error' }); } else sendJson(res, 404, { error: 'Not found' });
     };
-    try { handler(req, res, done); } catch (err) { done(err ?? new Error('failed')); }
+    // a handler may be async: its rejection is a failure of this request, never an unhandled rejection (which ends the
+    // host, and every service in it, on Node 22 and later)
+    try {
+      const out: unknown = handler(req, res, done);
+      Promise.resolve(out).catch((err: unknown) => { done(err ?? new Error('failed')); });
+    } catch (err) { done(err ?? new Error('failed')); }
   };
 
   // CHROME.TRAY: a page of an app the tray shows keeps GET /tray/<app>/events open while its window is (a quick action

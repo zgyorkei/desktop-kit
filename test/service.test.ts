@@ -8,7 +8,7 @@ import {
   DEFAULT_PORT, assertLoopbackHost, assertNoInspector, autostartShortcut, checkRequest, defineService, dueDay, isOn,
   listenLoopback, loadSettings, memoryLogger, noLease, normalizeOrigin, parseSettings, publicMessage, redact, registerService,
   saveSettings, serviceHome, setServiceOn, soloLease, startServiceHost, fileLogger, addOrigin, updateSettings,
-  type Lease, type LeaseState, type ServiceDefinition, type ServiceHost, type ServiceHostOptions,
+  type Lease, type LeaseState, type RunningService, type ServiceDefinition, type ServiceHost, type ServiceHostOptions,
 } from '../src/service/index.ts';
 import { main } from '../src/service/cli.ts';
 
@@ -493,6 +493,92 @@ describe('the services', () => {
     expect((await request(host.port, { path: '/services/nope/ping' })).status).toBe(404);
     expect((await request(host.port, { path: '/services/lt-local/ping', headers: { origin: 'https://evil.example' } })).status).toBe(403);
     expect(local.calls.start).toBe(1);
+  });
+
+  describe('a service\'s route handler that fails', () => {
+    type Route = NonNullable<RunningService['http']>;
+
+    /** A running local service whose only route is `route`, behind a host that must outlive the route's failures. */
+    async function withRoute(route: Route) {
+      const home = tempDir();
+      const def = defineService({ name: 'lt-route', app: 'lego-tracker', kind: 'local', start: () => ({ http: route }) });
+      registerService(home, 'lt-route', { on: true });
+      return startHost(home, { definitions: [def] });
+    }
+    const serverError = { error: 'Server error' };
+
+    it('answers 500 when an async handler rejects, the host and a second request live on', async () => {
+      const seen: unknown[] = [];
+      const onRejection = (reason: unknown) => { seen.push(reason); };
+      process.on('unhandledRejection', onRejection);
+      try {
+        const { host, log } = await withRoute(() => Promise.reject(new Error('service bug')));
+        const r = await request(host.port, { path: '/services/lt-route/x' });
+        expect(r.status).toBe(500);
+        expect(r.json).toEqual(serverError);
+        expect(r.headers['content-type']).toContain('application/json');
+        expect(log.lines.some((l) => l.startsWith('ERROR') && l.includes('lt-route failed a request') && l.includes('service bug'))).toBe(true);
+        // the host is still up (a rejection that ends the process would end it with every service in it)
+        const again = await request(host.port, { path: '/services/lt-route/y' });
+        expect(again.status).toBe(500);
+        expect((await request(host.port, { path: '/health' })).status).toBe(200);
+        await wait(20);
+        expect(seen).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onRejection);
+      }
+    });
+
+    it('answers 500 when an async handler throws after an await', async () => {
+      const { host } = await withRoute(async () => { await wait(5); throw new Error('late bug'); });
+      const r = await request(host.port, { path: '/services/lt-route/x' });
+      expect(r.status).toBe(500);
+      expect(r.json).toEqual(serverError);
+      expect((await request(host.port, { path: '/health' })).status).toBe(200);
+    });
+
+    it('answers 500 when a handler throws at once', async () => {
+      const { host, log } = await withRoute(() => { throw new Error('sync bug'); });
+      const r = await request(host.port, { path: '/services/lt-route/x' });
+      expect(r.status).toBe(500);
+      expect(r.json).toEqual(serverError);
+      expect(log.lines.some((l) => l.includes('sync bug'))).toBe(true);
+      expect((await request(host.port, { path: '/health' })).status).toBe(200);
+    });
+
+    it('answers what an async handler that works writes', async () => {
+      const { host, log } = await withRoute(async (req, res) => {
+        await wait(5);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ url: req.url }));
+      });
+      const r = await request(host.port, { path: '/services/lt-route/ok?x=1' });
+      expect(r.status).toBe(200);
+      expect(r.json).toEqual({ url: '/ok?x=1' });
+      expect(log.lines.some((l) => l.startsWith('ERROR'))).toBe(false);
+    });
+
+    it('ends the answer, not a second 500, when an async handler rejects after it began to write', async () => {
+      const { host, log } = await withRoute(async (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.write('part');
+        await wait(5);
+        throw new Error('broke midway');
+      });
+      const r = await request(host.port, { path: '/services/lt-route/x' });
+      expect(r.status).toBe(200);
+      expect(r.text).toBe('part');
+      expect(log.lines.filter((l) => l.includes('broke midway'))).toHaveLength(1);
+      expect((await request(host.port, { path: '/health' })).status).toBe(200);
+    });
+
+    it('logs one failure when a handler calls next(err) and then rejects too', async () => {
+      const { host, log } = await withRoute(async (_req, _res, next) => { next(new Error('first')); await wait(5); throw new Error('second'); });
+      const r = await request(host.port, { path: '/services/lt-route/x' });
+      expect(r.status).toBe(500);
+      await wait(30);
+      expect(log.lines.filter((l) => l.includes('lt-route failed a request'))).toHaveLength(1);
+    });
   });
 
   it('refuses a module that defines another name, and tries a failed service again on reload', async () => {

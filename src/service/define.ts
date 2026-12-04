@@ -84,10 +84,16 @@ export interface ServiceContext {
   addCount(n: number): void;
 }
 
+/**
+ * A service's route handler: an ApiHandler that may also be async. A throw, or a rejected promise, is logged and answers
+ * 500 (the answer is ended when it had begun); it never ends the host.
+ */
+export type ServiceHttpHandler = (...args: Parameters<ApiHandler>) => void | Promise<void>;
+
 /** A started service: what to call to stop it, and its routes (mounted at /services/<name>/). */
 export interface RunningService {
   stop?(): void | Promise<void>;
-  http?: ApiHandler;
+  http?: ServiceHttpHandler;
 }
 
 export interface ServiceDefinition {
