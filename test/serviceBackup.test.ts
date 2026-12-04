@@ -422,6 +422,22 @@ describe('the daily backup on this PC', () => {
     expect(log.lines.some((l) => l.includes('dropped'))).toBe(true);
   });
 
+  it('keeps the copy before a mass drop in a collection the spec reads whole by its nested path', async () => {
+    const entries = `users/${UID}/entries`;
+    for (let e = 1; e <= 8; e++) f.put(`${entries}/e${e}`, { text: `entry ${e}` });
+    const b = start({ spec: (uid) => ({ collections: [`users/${uid}/entries`] }) });
+    at(16);
+    await tick();
+    expect(Object.keys(state().collections[entries])).toHaveLength(8);
+    for (let e = 2; e <= 8; e++) f.delete(`${entries}/e${e}`);
+    at(17);
+    await tick();
+    const kept = b.status().lastDone!.keptBeforeDrop!;
+    expect(kept).toMatch(/^backup\/before-drop-/);
+    expect(Object.keys((JSON.parse(fs.readFileSync(path.join(folder(), kept), 'utf8')) as SyncCopy).collections[entries])).toHaveLength(8);
+    expect(Object.keys(state().collections[entries])).toEqual(['e1']);
+  });
+
   it('counts only the account\'s own documents for that: a set leaving with its history is no mass drop', async () => {
     for (let r = 4; r <= 30; r++) f.put(`sets/s2/priceHistory/r${r}`, { date: '2026-11-10', createdAt: { ts: '2026-11-10T04:00:00Z' } });
     const b = start();

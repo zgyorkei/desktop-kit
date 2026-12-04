@@ -23,8 +23,10 @@ import { repositoryOf } from './profile';
 // It runs once a day at or after `at`, on each PC where the service is on (a 'local' service: every PC keeps its own,
 // as every desktop did), and a run that fails is tried again after `retryMs`. Nobody is there to answer the desktop's
 // "keep it?" for a copy that drops more than max(3, 10%) of the account's documents, so the copy before it is kept for
-// good and the new one written: the backups go on, and nothing is lost without a file that has it. Only top-level
-// documents count for that (a set's price history goes with its set).
+// good and the new one written: the backups go on, and nothing is lost without a file that has it. Only the account's
+// own documents count for that, in the collections the app's spec names: the parent collection of each `docs` path,
+// each `collections` path (a nested one such as users/<uid>/entries too) and each query's collection. The
+// subcollections of a queried document do not count (a set's price history goes with its set).
 
 export const BACKUP_KEPT = 7;
 export const BACKUP_AT = '05:00';
@@ -113,10 +115,22 @@ interface Saved {
   lastRun?: BackupRun | null;
 }
 
-/** The documents of the copy's top-level collections only (a mass drop counts those). */
-const topLevel = (copy: SyncCopy): SyncCopy => ({
+/**
+ * The collections of the account's own documents, as the spec names them (by their full paths, as readCopyRest keys
+ * them in the copy): the parent collection of each `docs` path (the part before its last '/'), each `collections`
+ * path and each query's collection. A queried document's subcollections are not among them.
+ */
+const ownCollections = (spec: Omit<RestCopySpec, 'source'>): Set<string> =>
+  new Set([
+    ...(spec.docs ?? []).filter((p) => p.includes('/')).map((p) => p.slice(0, p.lastIndexOf('/'))),
+    ...(spec.collections ?? []),
+    ...(spec.queries ?? []).map((q) => q.collection),
+  ]);
+
+/** The copy with the documents of those collections only (a mass drop counts those). */
+const inCollections = (copy: SyncCopy, collections: ReadonlySet<string>): SyncCopy => ({
   ...copy,
-  collections: Object.fromEntries(Object.entries(copy.collections).filter(([p]) => !p.includes('/'))),
+  collections: Object.fromEntries(Object.entries(copy.collections).filter(([p]) => collections.has(p))),
 });
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -181,12 +195,14 @@ export function startServiceBackup(ctx: Pick<ServiceContext, 'dataDir' | 'every'
       if (!isFirebaseUid(uid)) throw new Error('The account named for the backup is not a Firebase Auth uid');
       const w = await openWriter(uid, store);
       const previous = await w.read('state.json');
-      const { copy, pending } = await readCopyRest(reader, { source: { ...store, uid }, ...o.spec(uid) }, { previous, budget: o.budget ?? BACKUP_READ_BUDGET, now: now() });
+      const spec = o.spec(uid);
+      const own = ownCollections(spec);
+      const { copy, pending } = await readCopyRest(reader, { source: { ...store, uid }, ...spec }, { previous, budget: o.budget ?? BACKUP_READ_BUDGET, now: now() });
       signal.throwIfAborted();
       let keptBeforeDrop: string | undefined;
       const put = w.put(copy);
       if (put.held) {
-        if (previous && massDrop(topLevel(previous), topLevel(copy)).hold) {
+        if (previous && massDrop(inCollections(previous, own), inCollections(copy, own)).hold) {
           keptBeforeDrop = await w.saveNamed('drop', previous);
           ctx.log.warn(`the account dropped ${put.held.removed} of ${put.held.total} documents; the copy before it is kept as ${keptBeforeDrop}`);
         }
