@@ -966,7 +966,8 @@ or does not name the app (a bad argument still throws), and everything a service
   not toggle a check box itself: the handler changes its setting and calls `setEntries` again with the new state. A
   handler that throws is logged;
 - `notify(title, text)`: a balloon from the app's icon (Windows' own notification area, 6 seconds); only while the host
-  draws the icon;
+  draws the icon; an empty or blank `text` sends no balloon (Windows refuses one, and it would end the tray host), a
+  warning is logged;
 - `setStatus(text)`: a short state appended to the tooltip (`BrickBudget: 0 new (none) - checking wishlist prices`, 63
   characters at most); `undefined` clears it;
 - `windowOpen()` and `onWindow(cb)`: whether a window of the app has its page stream open (pwa-kit's

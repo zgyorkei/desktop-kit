@@ -578,6 +578,42 @@ describe('a service on the tray menu', () => {
     expect(n.text.endsWith('...')).toBe(true);
   });
 
+  // Skinner, blocking: NotifyIcon.ShowBalloonTip throws on an empty text, the tick's catch ends the host's thread, every app's icon goes
+  // and one of TRAY_RESTARTS is used up. A blank text sends no balloon, and the host script skips one as a second guard.
+  it('sends no balloon for an empty or blank text, keeps the host running, and still sends a normal one', async () => {
+    const { h, f, ctx, log } = await startSvc();
+    h.boot();
+    const sent = h.written.length;
+    ctx.tray.notify('BrickBudget', '');
+    ctx.tray.notify('BrickBudget', '   ');
+    ctx.tray.notify('BrickBudget', ' \t\r\n ');
+    ctx.tray.notify('', '');
+    expect(h.written.length).toBe(sent);
+    expect(h.messages().some((m) => m.notify !== undefined)).toBe(false);
+    expect(log.lines.some((l) => /no balloon sent: its text is empty/.test(l))).toBe(true);
+    // the host is not ended, killed or started again
+    await wait(60);
+    expect(h.ended).toBe(false);
+    expect(h.killed).toBe(false);
+    expect(h.exited).toBe(false);
+    expect(f.spawned.length).toBe(1);
+    // a normal balloon still goes out, and so does one whose text has spaces around it
+    ctx.tray.notify('BrickBudget', 'Prices checked');
+    expect(h.messages().at(-1)).toEqual({ notify: { app: APP, title: 'BrickBudget', text: 'Prices checked' } });
+    ctx.tray.notify('BrickBudget', '  padded  ');
+    expect(h.messages().at(-1)).toEqual({ notify: { app: APP, title: 'BrickBudget', text: 'padded' } });
+    expect(h.written.length).toBe(sent + 2);
+  });
+
+  it('skips a blank balloon in the host script too, so a bad line never ends the host thread', () => {
+    const balloon = TRAY_SCRIPT.match(/function Balloon\(\$j\) \{.*?ShowBalloonTip\(/)?.[0] ?? '';
+    expect(balloon).toContain('[string]::IsNullOrWhiteSpace([string]$j.text)');
+    // the guard comes before the call that throws
+    expect(balloon.indexOf('IsNullOrWhiteSpace')).toBeGreaterThan(0);
+    expect(balloon.indexOf('IsNullOrWhiteSpace')).toBeLessThan(balloon.indexOf('ShowBalloonTip'));
+    expect(balloon).toMatch(/IsNullOrWhiteSpace\(\[string\]\$j\.text\)\) \{ return \}/);
+  });
+
   it('tells the window events: the first window opens, the last one closes; stopping the service tells nobody', async () => {
     const seen: boolean[] = [];
     const { host, ctx } = await startSvc((c) => { c.tray.onWindow((open) => { seen.push(open); }); });
