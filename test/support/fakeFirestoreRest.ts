@@ -57,8 +57,14 @@ export class FakeFirestoreRest {
     return { name: `${DB}/documents/${path}`, fields: this.docs.get(path), createTime: '2026-11-01T00:00:00Z', updateTime: '2026-11-01T00:00:00Z' };
   }
 
-  readonly fetch: typeof fetch = async (input, init) => {
-    const url = String(input);
+  /** fetch, as the reader calls it: the answer is made at once, and a throw while making it rejects the promise. */
+  readonly fetch: typeof fetch = (input, init) =>
+    new Promise<Response>((resolve) => {
+      resolve(this.answer(input, init));
+    });
+
+  private answer(input: RequestInfo | URL, init?: RequestInit): Response {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
     const auth = new Headers(init?.headers).get('Authorization') ?? undefined;
@@ -78,7 +84,7 @@ export class FakeFirestoreRest {
         startAt?: { values: Rest[]; before: boolean };
         limit?: number;
       };
-      const coll = parent ? `${parent}/${q.from[0]!.collectionId}` : q.from[0]!.collectionId;
+      const coll = parent ? `${parent}/${q.from[0].collectionId}` : q.from[0].collectionId;
       const filters = q.where?.fieldFilter ? [q.where.fieldFilter] : (q.where?.compositeFilter?.filters ?? []).map((f) => f.fieldFilter);
       const matches = (fields: Record<string, Rest>) =>
         filters.every((f) => {
@@ -95,8 +101,8 @@ export class FakeFirestoreRest {
       const key = (p: string): Array<string | [number, number]> => order.map((f) => (f === '__name__' ? `${DB}/documents/${p}` : (tsOf(this.docs.get(p)![f]) ?? [0, 0])));
       const cmpKey = (a: Array<string | [number, number]>, b: Array<string | [number, number]>) => {
         for (let i = 0; i < a.length; i++) {
-          const x = a[i]!;
-          const y = b[i]!;
+          const x = a[i];
+          const y = b[i];
           const c = typeof x === 'string' ? (x < (y as string) ? -1 : x > (y as string) ? 1 : 0) : cmpTs(x, y as [number, number]);
           if (c) return c;
         }
@@ -123,5 +129,5 @@ export class FakeFirestoreRest {
     const all = this.inCollection(at);
     const page = all.slice(from, from + size);
     return json(200, { ...(page.length ? { documents: page.map((p) => this.doc(p)) } : {}), ...(from + size < all.length ? { nextPageToken: String(from + size) } : {}) });
-  };
+  }
 }
