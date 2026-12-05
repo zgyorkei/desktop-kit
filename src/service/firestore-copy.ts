@@ -4,8 +4,9 @@ import { sameStore, type StoreId } from '../sync/config';
 import { COPY_FORMAT, type PlainData, type SyncCopy } from '../sync/copy';
 import { isCollectionPath, isDocPath } from '../sync/writes';
 import type { ServiceContext } from './define';
-import { FIRESTORE_URL, serviceAccountToken, type TokenOptions } from './firestore-rest';
-import { DATABASE_ID, PROJECT_ID, isFirestoreLease, parseSettings, settingsFile } from './profile';
+import { FIRESTORE_URL, readServiceAccountKey, serviceAccountToken, type TokenOptions } from './firestore-rest';
+import { publicMessage } from './log';
+import { DATABASE_ID, PROJECT_ID, isFirestoreLease, parseSettings, settingsFile, type FirestoreLeaseApp } from './profile';
 
 // An account's data read over Firestore's REST API as desktop-kit/sync's copy (SyncCopy), for a service: no browser
 // and no SDK, so the shared lease's service account reads it. That account is not held to the rules, so the spec names
@@ -64,19 +65,58 @@ export interface FirestoreReaderOptions {
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** Why a 200 answer's body could not be read, in words that carry nothing of the body (a proxy's page, a token). */
+function bodyProblem(err: unknown): string {
+  if (err instanceof SyntaxError) return 'not JSON';
+  if (err instanceof Error && err.name === 'TimeoutError') return 'timed out';
+  const code = err instanceof Error && isObject(err.cause) && typeof err.cause.code === 'string' ? ` ${err.cause.code}` : '';
+  return `the read broke off${code}`;
+}
+
+export interface LeaseFirestoreOptions extends TokenOptions {
+  /**
+   * The name of an environment variable the user sets on this PC to the absolute path of a service account key file
+   * (outside every repository, nothing of it kept by the service). While it is set, that key signs in, whatever key
+   * the lease names, and the app need not be in the lease at all: its project is then the key's own `project_id` and
+   * its database "(default)" (a lease entry for the app still names a database). The lease's key file is the way only
+   * when the variable is not set.
+   */
+  keyFileVariable?: string;
+  /** Where the variable is read (default process.env). */
+  env?: Record<string, string | undefined>;
+}
+
+/** A key file's `project_id`, or undefined when it cannot be read or has none. */
+function keyProjectId(file: string): string | undefined {
+  try { return readServiceAccountKey(file).project_id; } catch { return undefined; }
+}
+
 /**
  * A service's way to its app's Firestore on this machine: the app's project in the shared lease's settings, with
- * tokens of the lease's service account (its key file stays in the profile, read only by serviceAccountToken). Null
- * with a solo or no lease, or an app not in it. Reads the host's settings, never writes them (a service's dataDir is
- * <home>/data/<name>).
+ * tokens of the service account in the key file the user's environment variable names (`keyFileVariable`), else of
+ * the lease's service account (its key file stays in the profile). Both are read only by serviceAccountToken, with no
+ * key store. Null with no key at all: no variable, and a solo or no lease or an app not in it (or, with the variable
+ * and no lease entry, a key file that cannot be read or has no project_id). Reads the host's settings, never writes
+ * them (a service's dataDir is <home>/data/<name>).
  */
-export function leaseFirestoreOf(ctx: Pick<ServiceContext, 'app' | 'dataDir'>, o: TokenOptions = {}): Pick<FirestoreReaderOptions, 'projectId' | 'databaseId' | 'token'> | null {
-  let settings: ReturnType<typeof parseSettings>;
-  try { settings = parseSettings(JSON.parse(fs.readFileSync(settingsFile(path.resolve(ctx.dataDir, '..', '..')), 'utf8'))); } catch { return null; }
-  if (!isFirestoreLease(settings.lease)) return null;
-  const app = settings.lease.firestore.apps[ctx.app];
+export function leaseFirestoreOf(ctx: Pick<ServiceContext, 'app' | 'dataDir'>, o: LeaseFirestoreOptions = {}): Pick<FirestoreReaderOptions, 'projectId' | 'databaseId' | 'token'> | null {
+  const { keyFileVariable, env = process.env, ...tokenOptions } = o;
+  const named = keyFileVariable ? env[keyFileVariable]?.trim() : undefined;
+  let app: FirestoreLeaseApp | undefined;
+  try {
+    const settings = parseSettings(JSON.parse(fs.readFileSync(settingsFile(path.resolve(ctx.dataDir, '..', '..')), 'utf8')));
+    app = isFirestoreLease(settings.lease) ? settings.lease.firestore.apps[ctx.app] : undefined;
+  } catch { /* no settings: no lease */ }
+  if (named) {
+    const projectId = app?.projectId ?? keyProjectId(named);
+    if (!projectId) return null;
+    const tokenOf = serviceAccountToken(named, tokenOptions);
+    // the user's own variable is named in a failure, so it says where to look
+    const token = () => tokenOf().catch((err: unknown) => { throw new Error(`${keyFileVariable}: ${publicMessage(err)}`, { cause: err }); });
+    return { projectId, databaseId: app?.databaseId ?? '(default)', token };
+  }
   if (!app) return null;
-  return { projectId: app.projectId, databaseId: app.databaseId ?? '(default)', token: serviceAccountToken(app.keyFile, o) };
+  return { projectId: app.projectId, databaseId: app.databaseId ?? '(default)', token: serviceAccountToken(app.keyFile, tokenOptions) };
 }
 
 /** An RFC 3339 time as Firestore writes it ("2026-11-16T10:00:00.123456789Z") as [seconds, nanoseconds]. */
@@ -159,7 +199,7 @@ export function firestoreReader(o: FirestoreReaderOptions): FirestoreReader {
   const base = `${FIRESTORE_URL}/${segments(db)}/documents`;
   let reads = 0;
 
-  const call = async (what: string, url: string, body?: unknown): Promise<{ status: number; json: unknown }> => {
+  const call = async (what: string, url: string, body?: unknown, missingOk = false): Promise<{ status: number; json: unknown }> => {
     const token = await o.token();
     const timeout = AbortSignal.timeout(timeoutMs);
     const res = await f(url, {
@@ -168,18 +208,25 @@ export function firestoreReader(o: FirestoreReaderOptions): FirestoreReader {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: o.signal ? AbortSignal.any([o.signal, timeout]) : timeout,
     });
+    // The body is read inside the same limits as the request: a timeout or reset while it streams, or a page that is
+    // not JSON, never becomes an empty page (a copy is whole or not made).
     let json: unknown;
-    try { json = await res.json(); } catch { json = undefined; }
+    let unreadable: string | undefined;
+    try { json = await res.json(); } catch (err) { unreadable = bodyProblem(err); }
     const error = isObject(json) && isObject(json.error) ? json.error : undefined;
-    // a missing document is "not found"; a missing database ("The database ... does not exist") is an error
-    const missingDoc = res.status === 404 && error?.status === 'NOT_FOUND' && !/does not exist/i.test(String(error.message ?? ''));
+    // a missing document is "not found" (only a document's own read may say so, with Firestore's error body); a
+    // missing database ("The database ... does not exist") is an error
+    const missingDoc = missingOk && res.status === 404 && error?.status === 'NOT_FOUND' && !/does not exist/i.test(String(error.message ?? ''));
     if (res.status !== 200 && !missingDoc) {
       const status = typeof error?.status === 'string' ? ` ${error.status}` : '';
       const message = typeof error?.message === 'string' ? `: ${error.message}` : '';
       throw new Error(`Firestore refused the read of ${what} (${res.status}${status}${message})`);
     }
+    if (res.status === 200 && unreadable !== undefined) throw new Error(`Firestore's answer to the read of ${what} could not be read (200, ${unreadable})`);
     return { status: res.status, json };
   };
+  /** An answer of 200 that is JSON but not what the read asks for (a document, a page, the rows of a query). */
+  const oddAnswer = (what: string) => new Error(`Firestore's answer to the read of ${what} is not in the shape a read answers with (200)`);
   const docOf = (d: RestDoc): ReadDoc => {
     const path = docPathOf(String(d.name));
     return { id: path.slice(path.lastIndexOf('/') + 1), path, data: fieldsToPlain(d.fields) };
@@ -193,10 +240,11 @@ export function firestoreReader(o: FirestoreReaderOptions): FirestoreReader {
 
     async get(path) {
       if (!isDocPath(path)) throw new Error(`Not a document path: ${path}`);
-      const r = await call(path, `${base}/${segments(path)}`);
+      const r = await call(path, `${base}/${segments(path)}`, undefined, true);
       reads += 1;
       if (r.status !== 200) return null;
-      return docOf(r.json as RestDoc).data;
+      if (!isObject(r.json)) throw oddAnswer(path);
+      return docOf(r.json).data;
     },
 
     async list(collection) {
@@ -206,7 +254,8 @@ export function firestoreReader(o: FirestoreReaderOptions): FirestoreReader {
       do {
         const q = new URLSearchParams({ pageSize: String(pageSize), ...(pageToken ? { pageToken } : {}) });
         const r = await call(collection, `${base}/${segments(collection)}?${q}`);
-        const body = isObject(r.json) ? r.json : {};
+        if (!isObject(r.json)) throw oddAnswer(collection);
+        const body = r.json;
         const docs = Array.isArray(body.documents) ? (body.documents as RestDoc[]) : [];
         reads += Math.max(1, docs.length);
         out.push(...docs.map(docOf));
@@ -242,7 +291,8 @@ export function firestoreReader(o: FirestoreReaderOptions): FirestoreReader {
           limit: pageSize,
         };
         const r = await call(collection, `${parent}:runQuery`, { structuredQuery });
-        const rows = Array.isArray(r.json) ? (r.json as Array<{ document?: RestDoc & { fields?: Record<string, unknown> } }>) : [];
+        if (!Array.isArray(r.json)) throw oddAnswer(collection);
+        const rows = r.json as Array<{ document?: RestDoc & { fields?: Record<string, unknown> } }>;
         const docs = rows.flatMap((row) => (row.document ? [row.document] : []));
         reads += Math.max(1, docs.length);
         out.push(...docs.map(docOf));
