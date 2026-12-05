@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { AutostartControl } from './define';
 
 // Started at sign-in the way Skuggbyran's broker is: a shortcut in the user's Startup folder to node.exe (the signed
 // one already installed) running the CLI's `start` from the repository, minimised. No installer, no exe of its own,
@@ -61,4 +62,12 @@ export function autostartOff(env: NodeJS.ProcessEnv = process.env): boolean {
 export function autostartFile(env: NodeJS.ProcessEnv = process.env): string | null {
   const file = path.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
   return fs.existsSync(file) ? file : null;
+}
+
+/** What the host's `autostart` option is for a running service: the Startup shortcut, written and removed as `autostart on` and `off` do. */
+export function hostAutostart(bin: string, env: NodeJS.ProcessEnv = process.env): AutostartControl {
+  return {
+    get: () => autostartFile(env) !== null,
+    set: (on) => { if (on) autostartOn(bin, env); else autostartOff(env); },
+  };
 }

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { autostartFile, autostartOff, autostartOn } from './autostart';
+import { autostartFile, autostartOff, autostartOn, hostAutostart } from './autostart';
 import { LOOPBACK } from './bind';
 import { definitionOf } from './define';
 import { CONTROL_HEADER, readControl, startServiceHost, type Health } from './host';
@@ -12,7 +12,9 @@ import { fileLogger } from './log';
 import {
   addOrigin, assertName, DATABASE_ID, isFirestoreLease, type LeaseSetting, loadSettings, PROJECT_ID, registerService, removeLeaseApp,
   removeOrigin, serviceHome, setFirestoreLease, setLeaseApp, setLeasePreferred, setServiceOn, unregisterService, updateSettings,
+  removeTrayApp, setTrayApp, setTrayOn, setTrayPwaKit,
 } from './profile';
+import { readTrayState, trayCount } from './tray';
 
 // desktop-kit-service: the service's command line (bin/desktop-kit-service.mjs runs it with node). `run` is the
 // service itself in the foreground; `start` runs it in the background, without a window, and waits for its health
@@ -52,6 +54,13 @@ const USAGE = `desktop-kit-service <command>
   lease app remove <app>
   lease preferred on | off this machine is the preferred holder (the mini PC)
   lease module <file>      a lease module of your own
+
+  tray [status]            the tray switch, its apps and their counts
+  tray on | off            the tray on this machine (off on the mini PC)
+  tray app <app> <chrome app id> [--name <name>] [--icon <file.ico|png>] [--color #rrggbb]
+                           an icon for the app while the service runs; a click opens the installed app
+  tray app-remove <app>
+  tray pwa-kit <folder> | none   a built pwa-kit's folder, when desktop-kit cannot import pwa-kit
 
   autostart on | off | status   the Startup shortcut that runs "start" at sign-in (Windows)
   log [lines]              the end of the log file
@@ -145,7 +154,7 @@ export async function main(argv: string[], o: CliOptions = {}): Promise<number> 
         const log = fileLogger(path.join(home, 'logs', 'service.log'), { echo: quiet ? undefined : out });
         let resolveExit!: (code: number) => void;
         const exited = new Promise<number>((r) => { resolveExit = r; });
-        const host = await startServiceHost({ home, log, version: kitVersion(), onStopped: () => resolveExit(0) });
+        const host = await startServiceHost({ home, log, version: kitVersion(), onStopped: () => resolveExit(0), autostart: hostAutostart(bin, env) });
         const onSignal = () => { host.stop().then(() => resolveExit(0), () => resolveExit(1)); };
         process.once('SIGINT', onSignal);
         process.once('SIGTERM', onSignal);
@@ -207,6 +216,7 @@ export async function main(argv: string[], o: CliOptions = {}): Promise<number> 
 
       case 'services': return await servicesCommand(home, sub, rest, out, err);
       case 'origins': return await originsCommand(home, sub, rest, out, err);
+      case 'tray': return await trayCommand(home, sub, rest, out, err);
 
       case 'lease': return await leaseCommand(home, sub, rest, out, err);
 
@@ -293,6 +303,60 @@ async function originsCommand(home: string, sub: string | undefined, rest: strin
       if (!origin) { err(`origins ${sub} <origin>`); return 2; }
       const what = sub === 'add' ? `added ${addOrigin(home, origin)}` : removeOrigin(home, origin) ? `removed ${origin}` : `${origin} was not in the list`;
       out(`${what}${(await reloadRunning(home)) ? ' (the running service follows it now)' : ''}`);
+      return 0;
+    }
+    default: err(USAGE); return 2;
+  }
+}
+
+async function trayCommand(home: string, sub: string | undefined, rest: string[], out: (l: string) => void, err: (l: string) => void): Promise<number> {
+  const after = async (what: string) => out(`${what}${(await reloadRunning(home)) ? ' (the running service follows it now)' : ''}`);
+  switch (sub) {
+    case undefined: case 'status': {
+      const s = loadSettings(home);
+      const t = s.tray ?? { on: true, apps: {} };
+      const counts = readTrayState(home);
+      const apps = Object.keys(t.apps).sort();
+      out(`tray: ${t.on ? 'on' : 'off'}${apps.length ? '' : ' (no app named, so no icon)'}${process.platform === 'win32' ? '' : ` (it draws on Windows only, not ${process.platform})`}`);
+      if (t.pwaKit) out(`pwa-kit: ${t.pwaKit}`);
+      for (const app of apps) {
+        const a = t.apps[app];
+        const c = counts[app];
+        const state = c ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ', timed jobs paused' : ''}` : 'nothing reported yet';
+        out(`  ${app.padEnd(18)} ${a.appId}  ${a.name ?? app}  ${state}`);
+      }
+      return 0;
+    }
+    case 'on': case 'off': {
+      setTrayOn(home, sub === 'on');
+      await after(`the tray is ${sub} on this machine`);
+      return 0;
+    }
+    case 'app': {
+      const [app, appId] = rest;
+      if (!app || !appId || app.startsWith('--') || appId.startsWith('--')) { err('tray app <app> <chrome app id> [--name <name>] [--icon <file.ico|png>] [--color #rrggbb]'); return 2; }
+      const name = flag(rest, '--name');
+      const icon = flag(rest, '--icon');
+      const color = flag(rest, '--color');
+      setTrayApp(home, app, { appId, ...(name ? { name } : {}), ...(icon ? { icon: path.resolve(icon) } : {}), ...(color ? { color } : {}) });
+      await after(`the tray shows ${app} (${appId})`);
+      return 0;
+    }
+    case 'app-remove': {
+      const app = rest[0];
+      if (!app) { err('tray app-remove <app>'); return 2; }
+      if (!removeTrayApp(home, app)) { out(`${app} had no tray icon`); return 0; }
+      await after(`removed ${app} from the tray`);
+      return 0;
+    }
+    case 'pwa-kit': {
+      const folder = rest[0];
+      if (!folder) { err('tray pwa-kit <folder> | none'); return 2; }
+      if (folder === 'none') { setTrayPwaKit(home, undefined); await after('the tray imports pwa-kit as a package'); return 0; }
+      const abs = path.resolve(folder);
+      if (!fs.existsSync(path.join(abs, 'dist', 'browser', 'index.js'))) { err(`desktop-kit-service: ${abs} holds no built pwa-kit (dist/browser/index.js); run its build first`); return 1; }
+      setTrayPwaKit(home, abs);
+      await after(`the tray opens apps through ${abs}`);
       return 0;
     }
     default: err(USAGE); return 2;

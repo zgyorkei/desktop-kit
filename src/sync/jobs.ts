@@ -247,14 +247,14 @@ export function createJobs<P extends object = Record<string, unknown>>(api: Jobs
     }
     const outcome = await new Promise<JobOutcome>((resolve) => {
       let settled = false;
-      let runTimer: ReturnType<typeof setTimeout> | undefined;
-      let claimTimer: ReturnType<typeof setTimeout> | undefined;
+      // settle and the snapshot handler may run inside onSnapshot, before the claim timer below is set
+      const timers: { claim?: ReturnType<typeof setTimeout>; run?: ReturnType<typeof setTimeout> } = {};
       let unsubscribe: () => void = () => {};
       const settle = (x: JobOutcome) => {
         if (settled) return;
         settled = true;
-        clearTimeout(claimTimer);
-        clearTimeout(runTimer);
+        clearTimeout(timers.claim);
+        clearTimeout(timers.run);
         unsubscribe();
         resolve(x);
       };
@@ -264,9 +264,9 @@ export function createJobs<P extends object = Record<string, unknown>>(api: Jobs
           const job = snap.data() as JobFields | undefined;
           const x = outcomeFor(job?.status);
           if (x) return settle(x);
-          if (job?.status === 'running' && !runTimer) {
-            clearTimeout(claimTimer);
-            runTimer = setTimeout(() => settle('failed'), t.runTimeoutMs);
+          if (job?.status === 'running' && !timers.run) {
+            clearTimeout(timers.claim);
+            timers.run = setTimeout(() => settle('failed'), t.runTimeoutMs);
           }
         },
         () => settle('unavailable'),
@@ -274,7 +274,7 @@ export function createJobs<P extends object = Record<string, unknown>>(api: Jobs
       if (settled) return unsubscribe();
       // Not claimed in time: cancel it, so no desktop starts it after the page went its own way. If one claimed it
       // meanwhile, the transaction leaves it alone and the wait goes on.
-      claimTimer = setTimeout(async () => {
+      const cancelUnclaimed = async () => {
         try {
           const cancelled = await api.runTransaction(db, async (tx) => {
             const snap = await tx.get(ref);
@@ -286,7 +286,8 @@ export function createJobs<P extends object = Record<string, unknown>>(api: Jobs
         } catch {
           settle('unavailable');
         }
-      }, t.claimTimeoutMs);
+      };
+      timers.claim = setTimeout(() => { void cancelUnclaimed(); }, t.claimTimeoutMs);
     });
     // The job has served its purpose; its results are in the app's own documents.
     await api.deleteDoc(ref).catch(() => {});

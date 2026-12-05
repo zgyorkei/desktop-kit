@@ -30,6 +30,9 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 `package.json` when it lands, never as an empty stub.
 
+Beside the parts, `template/` and the `desktop-kit create` command make a new app
+(below, "A new app"); they are no import of their own.
+
 Electron is a peer dependency, optional: the parts that use it import the
 app's own Electron, and the parts that do not need none installed.
 
@@ -941,6 +944,14 @@ The context gives:
 A job's name (lower case letters, digits and hyphens) defaults to `every-<ms>` or `daily-HHMM`; a leased service
 names its jobs when it has two of one kind, since the name is part of the run's record.
 
+- `setCount(n)` and `addCount(n)`: this service's share of its app's number on the tray icon (below), for example
+  the new films a timed job found while no window is open. 0 clears it; nothing happens while the tray is off;
+- `appDataDir`: a folder shared by every service of the app (`apps/<app>` in the profile), for a setting several of
+  them read; `hostUrl`: the host's own address (`http://127.0.0.1:<port>`), for a service that calls another
+  service's routes;
+- `tray`: the service's part of its app's tray menu (below): its own entries, a balloon, a status, the window events,
+  quit and start at sign-in.
+
 A service stops when it is switched off, when its lease goes, or when the service stops: `signal` aborts, its timers
 end and its `stop` is called.
 
@@ -1000,6 +1011,94 @@ export default {
   go at once, the copy before is kept for good as `backup/before-drop-<stamp>.json` and the new one written.
 - **Its status:** `GET /status` (the store, the account, the last run and the last good one, the newest daily file's
   day) and `GET /files` (the copies, newest first, with their counts); no folder of this PC is in either.
+
+### A service's own entries on the tray menu (CHROME.BT.TRAY-MENU)
+
+`ctx.tray` lets a service of an app the tray names add to that app's menu. Every call does nothing when the tray is off
+or does not name the app (a bad argument still throws), and everything a service set goes when it stops:
+
+- `setEntries(entries)`: replaces the service's entries, 12 at most. An entry is `{ id, text }`, a check box
+  `{ id, text, checked }`, `disabled: true` greys it, `{ sep: true }` is a separator. An id is letters, digits, `_`,
+  `.` and `-` (40 at most) and unique among the service's entries. They sit between the page's quick actions and
+  Changes waiting; on the menu the id is `svc:<service>:<id>`. They are not kept across a restart: `start()` sets them
+  again;
+- `onClick(cb)`: the one handler of a click on one of the service's entries, given the entry's own id. The menu does
+  not toggle a check box itself: the handler changes its setting and calls `setEntries` again with the new state. A
+  handler that throws is logged;
+- `notify(title, text)`: a balloon from the app's icon (Windows' own notification area, 6 seconds); only while the host
+  draws the icon; an empty or blank `text` sends no balloon (Windows refuses one, and it would end the tray host), a
+  warning is logged;
+- `setStatus(text)`: a short state appended to the tooltip (`BrickBudget: 0 new (none) - checking wishlist prices`, 63
+  characters at most); `undefined` clears it;
+- `windowOpen()` and `onWindow(cb)`: whether a window of the app has its page stream open (pwa-kit's
+  `connectService`), and a callback when the first one opens (`true`) and the last one closes (`false`);
+- `quit()`: the app is quit on this PC. Its timed jobs (`every`, `daily`) are held like Pause timed jobs, but the
+  service's entries hide, the tooltip says `(quit)`, and the state is kept in `tray.json`. The tray's Open (the left
+  click, Open, Changes waiting, a quick action) or a window of the app opening ends it. The service itself keeps
+  running, so the routes still answer;
+- `autostart`: `get()` and `set(on)` for start at sign-in, the Startup shortcut `autostart on` writes. The host takes it
+  from the CLI's `run`; a host started from code has none (`get()` is false, `set` throws) unless it is given
+  `autostart: { get, set }`, so a case never touches the Startup folder.
+
+### The tray icon (CHROME.TRAY)
+
+While the service runs, each Chrome app the tray setting names has an icon of its own in the Windows notification
+area (the user's pick A, one icon per app, shown always while the service runs):
+
+- **the number**: the app's notifications as a red number on the icon (1 to 99, then `99+`), and a tooltip such as
+  `BrickBudget: 3 new, 2 changes waiting`. The number is the page's own count plus each service's share
+  (`setCount`); a page that reports its count takes the shares as seen. The counts are kept in `tray.json` in the
+  profile folder, so they survive a restart;
+- **a left click** opens the installed app through pwa-kit/browser's `openApp` with `--app-id`, which brings the
+  window forward when it is open;
+- **the right-click menu**: Open, the page's quick actions, the entries the app's services add (above), the changes
+  waiting for the desktop (a click opens the app), Pause timed jobs (a check box: the app's `every` and `daily` runs
+  are skipped while it is checked, and a skipped day stays unmarked), and Hide this icon until next close (not kept:
+  the icon comes back when the app's last window closes or its number rises). The menu has no Quit of its own: an app
+  that wants one adds it as a service entry that calls `ctx.tray.quit()`.
+
+A quick action picked while a window of the app is open goes to that page as an `action` event and the window is
+brought forward; otherwise the app opens at the action's page (`--app-launch-url-for-shortcuts-menu-item`). Only
+actions of the reporting page's own origin are kept, 8 at most.
+
+The icons are drawn by Windows' own signed PowerShell (System32, hidden) with a NotifyIcon per app, its fixed script
+fed on its stdin: no script file, no `-EncodedCommand`, no compiled code, the way SKB draws its tray. When Explorer
+restarts the icons are added again; a host that ends on its own is started again, 3 times. Off Windows nothing is
+drawn.
+
+The switch is per machine, on by default, but no icon shows until an app is named. On the mini PC, which has no
+desktop to show it on:
+
+```powershell
+node bin/desktop-kit-service.mjs tray off
+```
+
+On the user's PC, one line per app, with the app id from `chrome://apps` (or pwa-kit's install):
+
+```powershell
+node bin/desktop-kit-service.mjs tray app brickbudget <chrome app id> --name BrickBudget
+```
+
+`--icon` takes an `.ico` or `.png` file for the icon (without one, a tile with the name's first letter) and `--color`
+the tile's colour (`#rrggbb`). `tray status` shows the switch, the apps and their counts; `tray app-remove <app>`
+takes an app off. When desktop-kit cannot import `pwa-kit/browser` itself, `tray pwa-kit <folder>` names a built
+pwa-kit's folder (`none` clears it). The setting, in `settings.json`:
+
+```json
+"tray": {
+  "on": true,
+  "apps": { "brickbudget": { "appId": "<32 letters a to p>", "name": "BrickBudget" } }
+}
+```
+
+The page's side is `connectService` from `pwa-kit/service` (pwa-kit 0.6.0). It uses two routes, both under the
+origin list, and both 404 for an app the tray does not name:
+
+- `GET /tray/<app>/events`: an event stream the page holds open while its window is (a `: ping` comment every 25 s;
+  a quick action comes down it as `event: action` with `data: {"id":"...","url":"..."}`);
+- `POST /tray/<app>` with `{ "count": 3, "pending": 2, "actions": [{ "id": "deals", "title": "Open the deals",
+  "url": "https://.../deals" }] }`, each field optional, answered `{ "ok": true }` (a 400 for a body that is not
+  one).
 
 ### The lease
 
@@ -1136,6 +1235,61 @@ in the console at once: that stops it everywhere.
 **What it costs.** Per app, each machine reads the lease once a minute and the holder writes it once a minute: about
 3,000 reads and 1,500 writes a day. A claimed run costs two reads and two writes, so an hourly job adds about 50 of
 each. This is well inside Firestore's free quota (50,000 reads and 20,000 writes a day).
+
+## A new app (`desktop-kit create`)
+
+From APPS.TEMPLATE. The user: "any future application made as a proper application". Every new app of the user's
+own starts from `template/`, the layout SmakMal already has:
+
+- the web app at the root, Vite and React with react-router, on its Vercel site, with its server routes in `api/`
+  (`lib/api.ts`, shared with the dev server `server.ts`);
+- the PWA from pwa-kit (`pwa.config.ts`, `src/sw.ts`): installed from Chrome as an app window on the PC and on the
+  phone's home screen, updating itself, with pwa-kit's navigation (a bar under 600 px, a rail from 600, the expanded
+  rail from 1200) and quick actions;
+- Firestore and Google sign-in through `desktop-kit/sync`, with the rules template (`firestore.rules`) and a small
+  example collection (notes);
+- the local service's modules in `service/`: a leased daily job and a local service whose key comes from an
+  environment variable the user sets;
+- a fixed loopback port of its own (below, "Ports"), and secrets read at run time, never built into the page.
+
+On a PC the app follows "The standard: the Chrome app matches the desktop app" (below): `npm run app` opens it in a
+1400 x 900 window in the desktop layout. The stack is the user's pick for the starter after APPS.CHROME.PLAN (a PWA
+on pwa-kit plus the local service), so it has no Electron of its own.
+
+From this folder, once the kit is built:
+
+```powershell
+node bin/desktop-kit.mjs create brick-notes C:\git_personal\brick-notes
+```
+
+Where the kit is a dependency, `npx --no desktop-kit create <name> [folder]` runs the same bin (`--no` keeps npx
+from installing anything). The options: `--title "<title>"` (by default from the name), `--port <port>` (by default
+the next free one below), `--pwa-kit <dir>` (pwa-kit's checkout; by default `PWA_KIT_DIR`, else `pwa-kit` beside
+this folder) and `--no-kits`. The name is lower case letters, digits and hyphens, at most 42, and the folder is made
+if missing and refused unless empty.
+
+It copies `template/` with `__APP_NAME__`, `__APP_TITLE__`, `__APP_PORT__` and `__APP_ENV__` filled in, in the files
+and their names (`gitignore` becomes `.gitignore` and `env.example` becomes `.env.example`: npm pack drops the one
+and this repository's `.gitignore` keeps out the other). Then the kits step packs this kit and pwa-kit into the
+app's `vendor/` (the app's `scripts/kits-refresh.mjs`) and points its `package.json` at the tarballs. **Temporary:**
+until DK.RELEASE tags the kits, the app pins them as `file:vendor/...` tarballs; after it, the tags. It prints the
+next steps; the new app's README holds the person's setup (the Firebase project, the Vercel project and its
+variables, the sign-in domains, the first install, the local service on each PC).
+
+The kit's tests make an app from the template (`test/create.test.ts`); `template/` itself is kept out of the kit's
+type check and `npm test`, since its code needs the app's own packages.
+
+## Ports
+
+Each app has a fixed port on 127.0.0.1 for its dev server and preview, so its origin (the browser's storage, the
+installed app, the local service's origins) never moves. `desktop-kit create` gives a new app the next free port from
+47341 in steps of 10, reading this table, and prints the row to add here.
+
+| App | Port |
+| --- | --- |
+| Brick Tracker | 47321 |
+| SmakMal | 47331 |
+| desktop-kit service | 47380 |
 
 ## Building and testing
 

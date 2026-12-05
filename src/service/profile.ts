@@ -49,6 +49,31 @@ export interface FirestoreLeaseSetting {
  */
 export type LeaseSetting = 'none' | 'solo' | { module: string } | { firestore: FirestoreLeaseSetting };
 
+/** A Chrome app the tray shows an icon for (CHROME.TRAY): its installed app id, the name on its tooltip, its face. */
+export interface TrayApp {
+  /** Chrome's id of the installed app (32 letters a to p), as chrome://apps or pwa-kit's install shows it. */
+  appId: string;
+  /** The name on the tooltip and the menu (default the app's name in the settings). */
+  name?: string;
+  /** An .ico or .png file (an absolute path) drawn as the icon; without one, a tile with the name's first letter. */
+  icon?: string;
+  /** The letter tile's colour, #rrggbb. */
+  color?: string;
+}
+
+/** The tray on this machine: one icon per app while the service runs, the switch off on a machine without a desktop. */
+export interface TraySetting {
+  /** The per-machine switch (default on; no app named means no tray either). */
+  on: boolean;
+  apps: Record<string, TrayApp>;
+  /** The folder of a built pwa-kit (its dist/browser holds openApp), when desktop-kit cannot import pwa-kit itself. */
+  pwaKit?: string;
+}
+
+export const APP_ID = /^[a-p]{32}$/;
+const COLOR = /^#[0-9a-fA-F]{6}$/;
+const ICON_FILE = /\.(ico|png)$/i;
+
 export interface ServiceSettings {
   /** This machine as the lease and the health route name it: a random id kept for good, and the computer's name. */
   machine: { id: string; name: string };
@@ -57,6 +82,8 @@ export interface ServiceSettings {
   origins: string[];
   services: Record<string, ServiceEntry>;
   lease: LeaseSetting;
+  /** The tray (read settings always have it; a file without it reads as on with no app, so no tray). */
+  tray?: TraySetting;
 }
 
 export const DEFAULT_PORT = 47380;
@@ -134,6 +161,37 @@ function readLease(v: unknown, warn: (message: string) => void): LeaseSetting {
   throw new Error(`desktop-kit/service: the lease setting ${JSON.stringify(v)} is not "none", "solo", { "firestore": ... } or { "module": "<absolute path>" }`);
 }
 
+/** Checks one tray app entry; a reason when it is not one. */
+export function trayAppProblem(e: TrayApp): string | undefined {
+  if (typeof e.appId !== 'string' || !APP_ID.test(e.appId)) return 'names no Chrome app id (32 letters a to p)';
+  if (e.name !== undefined && (typeof e.name !== 'string' || e.name.length > 40)) return 'names a name that is not text of 40 characters at most';
+  if (e.icon !== undefined && (typeof e.icon !== 'string' || !path.isAbsolute(e.icon) || !ICON_FILE.test(e.icon))) return 'names an icon that is not an absolute .ico or .png path';
+  if (e.color !== undefined && (typeof e.color !== 'string' || !COLOR.test(e.color))) return 'names a colour that is not #rrggbb';
+  return undefined;
+}
+
+function readTray(v: unknown, warn: (message: string) => void): TraySetting {
+  if (v === undefined) return { on: true, apps: {} };
+  if (!isObject(v)) { warn('ignored the tray setting: it is not an object, so no tray'); return { on: false, apps: {} }; }
+  const apps: Record<string, TrayApp> = {};
+  for (const [app, e] of Object.entries(isObject(v.apps) ? v.apps : {})) {
+    if (!NAME.test(app) || !isObject(e)) { warn(`ignored the tray entry ${JSON.stringify(app)}`); continue; }
+    const entry = { ...e } as unknown as TrayApp;
+    const problem = trayAppProblem(entry);
+    if (problem) { warn(`the tray entry of ${app} ${problem}: it has no icon`); continue; }
+    apps[app] = {
+      appId: entry.appId,
+      ...(entry.name !== undefined ? { name: entry.name } : {}),
+      ...(entry.icon !== undefined ? { icon: entry.icon } : {}),
+      ...(entry.color !== undefined ? { color: entry.color } : {}),
+    };
+  }
+  const tray: TraySetting = { on: v.on !== false, apps };
+  if (typeof v.pwaKit === 'string' && path.isAbsolute(v.pwaKit)) tray.pwaKit = v.pwaKit;
+  else if (v.pwaKit !== undefined) warn('ignored the tray\'s pwaKit folder: it is not an absolute path');
+  return tray;
+}
+
 /** Whether the setting is the shared (Firestore) lease. */
 export const isFirestoreLease = (s: LeaseSetting): s is { firestore: FirestoreLeaseSetting } => typeof s === 'object' && 'firestore' in s;
 
@@ -171,7 +229,7 @@ export function parseSettings(raw: unknown, warn: (message: string) => void = ()
     if (e.kind === 'leased' || e.kind === 'local') entry.kind = e.kind;
     services[name] = entry;
   }
-  return { machine: { id: m.id, name: m.name }, port, origins, services, lease: readLease(raw.lease, warn) };
+  return { machine: { id: m.id, name: m.name }, port, origins, services, lease: readLease(raw.lease, warn), tray: readTray(raw.tray, warn) };
 }
 
 /** Fresh settings for this machine: a new id, the computer's name, nothing registered, nothing on. */
@@ -181,6 +239,7 @@ export const defaultSettings = (): ServiceSettings => ({
   origins: [],
   services: {},
   lease: 'none',
+  tray: { on: true, apps: {} },
 });
 
 export const settingsFile = (home: string): string => path.join(home, SETTINGS_FILE);
@@ -302,4 +361,42 @@ export function removeOrigin(home: string, origin: string): boolean {
   let had = false;
   updateSettings(home, (s) => { had = s.origins.includes(n); s.origins = s.origins.filter((o) => o !== n); });
   return had;
+}
+
+const trayOf = (s: ServiceSettings): TraySetting => (s.tray ??= { on: true, apps: {} });
+
+/** The tray's per-machine switch (off on the mini PC, which has no desktop to show it on). */
+export function setTrayOn(home: string, on: boolean): ServiceSettings {
+  return updateSettings(home, (s) => { trayOf(s).on = on; });
+}
+
+/** Names an app the tray shows an icon for, or changes its entry. */
+export function setTrayApp(home: string, app: string, entry: TrayApp): ServiceSettings {
+  assertName(app, 'app');
+  const problem = trayAppProblem(entry);
+  if (problem) throw new Error(`desktop-kit/service: the tray entry of ${app} ${problem}`);
+  return updateSettings(home, (s) => {
+    trayOf(s).apps[app] = {
+      appId: entry.appId,
+      ...(entry.name !== undefined ? { name: entry.name } : {}),
+      ...(entry.icon !== undefined ? { icon: entry.icon } : {}),
+      ...(entry.color !== undefined ? { color: entry.color } : {}),
+    };
+  });
+}
+
+export function removeTrayApp(home: string, app: string): boolean {
+  let had = false;
+  updateSettings(home, (s) => { const t = trayOf(s); had = app in t.apps; delete t.apps[app]; });
+  return had;
+}
+
+/** Names the folder of a built pwa-kit for the tray's clicks (absolute), or clears it (undefined). */
+export function setTrayPwaKit(home: string, folder: string | undefined): ServiceSettings {
+  if (folder !== undefined && !path.isAbsolute(folder)) throw new Error('desktop-kit/service: the pwa-kit folder is given by its absolute path');
+  return updateSettings(home, (s) => {
+    const t = trayOf(s);
+    if (folder === undefined) delete t.pwaKit;
+    else t.pwaKit = folder;
+  });
 }
