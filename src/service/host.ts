@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFileAtomicSync } from '../store/files';
 import { LOOPBACK, assertLoopbackHost, assertNoInspector, listenLoopback } from './bind';
-import { assertDefinition, assertTimeOfDay, definitionOf, dueDay, type RunningService, type ServiceContext, type ServiceDefinition } from './define';
+import { assertDefinition, assertTimeOfDay, definitionOf, dueDay, type AutostartControl, type RunningService, type ServiceContext, type ServiceDefinition } from './define';
 import { failClosed, leaseFromSetting, type Lease, type LeaseHolder, type LeaseRole, type LeaseState } from './lease';
 import { fileLogger, publicMessage, type Logger } from './log';
 import { checkRequest, corsHeaders, preflightHeaders } from './origins';
@@ -53,6 +53,12 @@ export interface ServiceHostOptions {
    * Windows' PowerShell, a click opening the app through pwa-kit's openApp. false: no tray whatever the settings say.
    */
   tray?: Partial<Omit<TrayOptions, 'home' | 'log'>> | false;
+  /**
+   * Start at sign-in, as a service's ctx.tray.autostart reads and switches it (CHROME.BT.TRAY-MENU). The CLI's `run`
+   * passes the Startup shortcut (autostartOn and autostartOff); the default has none (get is false, set throws), so a
+   * case never touches the Startup folder.
+   */
+  autostart?: AutostartControl;
 }
 
 export interface HealthLease {
@@ -71,6 +77,8 @@ export interface HealthService {
   since: string;
   /** Why it failed: redacted, without this PC's folders. */
   error?: string;
+  /** The note the running service set with ctx.status(): redacted, without this PC's folders. */
+  note?: string;
 }
 
 /** The health route's answer. Holds no settings, no module paths, no origins and no token. */
@@ -118,6 +126,8 @@ interface Slot {
   state: ServiceState;
   since: number;
   error?: string;
+  /** The note the service set with ctx.status(); gone once the slot is not starting or running. */
+  note?: string;
   running?: RunningService;
   abort?: AbortController;
   timers: Set<NodeJS.Timeout>;
@@ -193,7 +203,13 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   let port = 0;
   let stopping = false;
   // started once the server listens (a host that fails to start leaves no tray behind)
-  const tray = new Tray({ ...(o.tray || {}), home, log: log.child('tray') });
+  // start at sign-in as a service can switch it: the host's own (`run` passes the Startup shortcut), none in the cases;
+  // the tray's own Start with Windows (CHROME.LT.TRAY-MENU) is the same switch, unless the tray options name another
+  const autostart: AutostartControl = o.autostart ?? {
+    get: () => false,
+    set: () => { throw new Error('this host has no autostart'); },
+  };
+  const tray = new Tray({ autostart, ...(o.tray || {}), home, log: log.child('tray') });
   const trayOn = o.tray !== false;
 
   let queue: Promise<unknown> = Promise.resolve();
@@ -207,6 +223,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     if (slot.state !== state) slot.since = now().getTime();
     slot.state = state;
     slot.error = error;
+    if (state !== 'starting' && state !== 'running') slot.note = undefined;
   };
 
   const loadDefinition = async (name: string): Promise<ServiceDefinition> => {
@@ -223,6 +240,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     const slog = log.child(def.name);
     const dataDir = path.join(home, 'data', def.name);
     fs.mkdirSync(dataDir, { recursive: true });
+    const appDataDir = path.join(home, 'apps', def.app);
+    fs.mkdirSync(appDataDir, { recursive: true });
     const dailyFile = path.join(dataDir, '.daily.json');
     const track = (t: NodeJS.Timeout) => { slot.timers.add(t); return t; };
     const leased = def.kind === 'leased';
@@ -265,6 +284,14 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       log: slog,
       signal,
       dataDir,
+      status(note) {
+        // a job that outlives its service (or a stopped one's late call) never writes a note on the next run's slot
+        if (signal.aborted) return;
+        slot.note = typeof note === 'string' && note.trim() ? publicMessage(note) : undefined;
+      },
+      appDataDir,
+      get hostUrl() { return `http://${LOOPBACK}:${port}`; },
+      tray: tray.forService(def.app, def.name, autostart),
       setCount: (n) => { tray.setCount(def.app, def.name, n); },
       addCount: (n) => { tray.addCount(def.app, def.name, n); },
       every(ms, job, options) {
@@ -276,8 +303,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
         let busy = false;
         if (!leased) {
           const run = async () => {
-            // the tray menu's Pause timed jobs skips the app's runs until it is unchecked
-            if (busy || signal.aborted || tray.paused(def.app)) return;
+            // the tray menu's Pause timed jobs, or the app quit, skips the app's runs until it is unchecked or opened
+            if (busy || signal.aborted || tray.held(def.app)) return;
             busy = true;
             try { await job(signal); } catch (err) { slog.error('a timed job failed', err); } finally { busy = false; }
           };
@@ -293,7 +320,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
           if (signal.aborted) return;
           const t = now().getTime();
           later(Math.floor(t / ms) * ms + ms - t + offset);
-          if (busy || !lease.state(def.app).holds || tray.paused(def.app)) return;
+          if (busy || !lease.state(def.app).holds || tray.held(def.app)) return;
           busy = true;
           try {
             const runSlot = new Date(Math.floor(t / ms) * ms).toISOString().replace(/:/g, '');
@@ -323,8 +350,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
           let last: Record<string, string> = {};
           try { last = JSON.parse(fs.readFileSync(dailyFile, 'utf8')) as Record<string, string>; } catch { /* first run */ }
           const day = dueDay(now(), at, last[jobName]);
-          // paused from the tray: the day stays unmarked, so it runs on the first check after the pause ends
-          if (!day || tray.paused(def.app)) return;
+          // paused or quit from the tray: the day stays unmarked, so it runs on the first check after it ends
+          if (!day || tray.held(def.app)) return;
           busy = true;
           try {
             if (leased) {
@@ -379,6 +406,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       for (const t of slot.timers) clearInterval(t);
       slot.timers.clear();
       slot.running = undefined;
+      tray.release(def.app, def.name);
       setState(slot, 'failed', publicMessage(err));
       log.error(`${def.name} failed to start`, err);
     }
@@ -396,6 +424,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       log.error(`${slot.name} did not stop cleanly`, err);
     }
     slot.running = undefined;
+    // its menu entries, status and handlers go with it
+    if (slot.def) tray.release(slot.def.app, slot.name);
     setState(slot, next);
     log.info(`stopped ${slot.name}${next === 'waiting' ? ' (the lease is held elsewhere)' : ''}`);
   };
@@ -496,6 +526,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       if (appName) out.app = appName;
       if (kind) out.kind = kind;
       if (s.error) out.error = s.error;
+      if (s.note) out.note = s.note;
       return out;
     });
     const h: Health = {
@@ -578,11 +609,19 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     req.url = `${rest || '/'}${url.search}`;
+    let finished = false;
     const done = (err?: unknown) => {
-      if (res.headersSent) { res.end(); return; }
+      if (finished) return;
+      finished = true;
+      if (res.headersSent) { if (err) log.error(`${name} failed a request`, err); res.end(); return; }
       if (err) { log.error(`${name} failed a request`, err); sendJson(res, 500, { error: 'Server error' }); } else sendJson(res, 404, { error: 'Not found' });
     };
-    try { handler(req, res, done); } catch (err) { done(err ?? new Error('failed')); }
+    // a handler may be async: its rejection is a failure of this request, never an unhandled rejection (which ends the
+    // host, and every service in it, on Node 22 and later)
+    try {
+      const out: unknown = handler(req, res, done);
+      Promise.resolve(out).catch((err: unknown) => { done(err ?? new Error('failed')); });
+    } catch (err) { done(err ?? new Error('failed')); }
   };
 
   // CHROME.TRAY: a page of an app the tray shows keeps GET /tray/<app>/events open while its window is (a quick action

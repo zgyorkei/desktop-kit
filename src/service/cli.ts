@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { autostartFile, autostartOff, autostartOn, serviceBin } from './autostart';
+import { autostartFile, autostartOff, autostartOn, hostAutostart, serviceBin } from './autostart';
 import { LOOPBACK } from './bind';
 import { definitionOf } from './define';
 import { CONTROL_HEADER, readControl, startServiceHost, type Health } from './host';
@@ -121,7 +121,7 @@ function describeHealth(h: Health, port: number): string[] {
   }
   lines.push(h.services.length ? 'services:' : 'services: none registered');
   for (const s of h.services) {
-    lines.push(`  ${s.name.padEnd(24)} ${(s.kind ?? '?').padEnd(7)} ${(s.app ?? '?').padEnd(18)} ${s.state.padEnd(8)} since ${s.since}${s.error ? `  (${s.error})` : ''}`);
+    lines.push(`  ${s.name.padEnd(24)} ${(s.kind ?? '?').padEnd(7)} ${(s.app ?? '?').padEnd(18)} ${s.state.padEnd(8)} since ${s.since}${s.error ? `  (${s.error})` : ''}${s.note ? `  note: ${s.note}` : ''}`);
   }
   return lines;
 }
@@ -154,7 +154,7 @@ export async function main(argv: string[], o: CliOptions = {}): Promise<number> 
         const log = fileLogger(path.join(home, 'logs', 'service.log'), { echo: quiet ? undefined : out });
         let resolveExit!: (code: number) => void;
         const exited = new Promise<number>((r) => { resolveExit = r; });
-        const host = await startServiceHost({ home, log, version: kitVersion(), onStopped: () => resolveExit(0) });
+        const host = await startServiceHost({ home, log, version: kitVersion(), onStopped: () => resolveExit(0), autostart: hostAutostart(bin, env) });
         const onSignal = () => { host.stop().then(() => resolveExit(0), () => resolveExit(1)); };
         process.once('SIGINT', onSignal);
         process.once('SIGTERM', onSignal);

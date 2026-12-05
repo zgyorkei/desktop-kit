@@ -30,6 +30,9 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 `package.json` when it lands, never as an empty stub.
 
+Beside the parts, `template/` and the `desktop-kit create` command make a new app
+(below, "A new app"); they are no import of their own.
+
 Electron is a peer dependency, optional: the parts that use it import the
 app's own Electron, and the parts that do not need none installed.
 
@@ -859,7 +862,8 @@ if (health.app.holdsLease) {
 ### The health route
 
 `GET /health`, or `HEAD`; any other method gets a 405. It holds no secrets: no token, no settings, no module
-paths, no origins and no folders of the PC. A failed service's error is redacted, with paths replaced by `<path>`.
+paths, no origins and no folders of the PC. A failed service's error, and a running service's note (below), are
+redacted, with paths replaced by `<path>`.
 
 ```json
 {
@@ -869,7 +873,7 @@ paths, no origins and no folders of the PC. A failed service's error is redacted
   "machine": { "id": "5f0c1a2e-...", "name": "MINI-PC" },
   "startedAt": "2026-11-20T06:00:00.000Z",
   "lease": { "mode": "solo", "apps": { "lego-tracker": { "holds": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" } } } },
-  "services": [{ "name": "lt-prices", "app": "lego-tracker", "kind": "leased", "state": "running", "since": "2026-11-20T06:00:01.000Z" }],
+  "services": [{ "name": "lt-prices", "app": "lego-tracker", "kind": "leased", "state": "running", "since": "2026-11-20T06:00:01.000Z", "note": "the price list is not set" }],
   "app": { "name": "lego-tracker", "holdsLease": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" } }
 }
 ```
@@ -881,10 +885,17 @@ paths, no origins and no folders of the PC. A failed service's error is redacted
 - `starting`, `running` or `stopping`;
 - `failed`: tried again on the next `reload`.
 
+A service may carry a `note` (the one line it set with `ctx.status`, shown after the state by `status`): a running
+service that cannot do its job says why there. It is gone when the service stops or fails.
+
 `/services/<name>/...` reaches a running service's own routes; while the service is not running it answers 503 with
 the state. `/control/stop` and `/control/reload` are for the CLI only. They take POST only, need the token from
 `control.json` (in the profile folder, written at each start), and refuse any request from a page (one with an
 `Origin` or `Sec-Fetch-Site` header).
+
+A service's `http` handler may be `async`. A throw, or a rejected promise, is logged and answers 500
+`{"error":"Server error"}` when nothing was sent yet (the answer is ended when it had begun), and the host and its
+other services go on.
 
 ### Writing a service
 
@@ -932,16 +943,62 @@ The context gives:
   interval's run through the lease first;
 - `daily('HH:MM', job, { name })`: once a day at or after that local time, also on the first check after the PC
   wakes past it. A leased service claims each day's run through the lease first, so a hand-over between the machines
-  runs it once. The day is marked before the run, so a failed run waits for the next day instead of looping.
+  runs it once. The day is marked before the run, so a failed run waits for the next day instead of looping;
+- `status(note)`: sets the service's one-line note (shown by `status` and the health route), or clears it with no
+  argument. The note is redacted like an error and cut to 200 characters; it is cleared when the service stops or
+  fails. Name what is missing (a setting's name), never a value. A kit older than this one has no `status`, so a
+  module that must run on both calls `ctx.status?.(...)`.
 
 A job's name (lower case letters, digits and hyphens) defaults to `every-<ms>` or `daily-HHMM`; a leased service
 names its jobs when it has two of one kind, since the name is part of the run's record.
 
 - `setCount(n)` and `addCount(n)`: this service's share of its app's number on the tray icon (below), for example
-  the new films a timed job found while no window is open. 0 clears it; nothing happens while the tray is off.
+  the new films a timed job found while no window is open. 0 clears it; nothing happens while the tray is off;
+- `appDataDir`: a folder shared by every service of the app (`apps/<app>` in the profile), for a setting several of
+  them read; `hostUrl`: the host's own address (`http://127.0.0.1:<port>`), for a service that calls another
+  service's routes;
+- `tray`: the service's part of its app's tray menu (below): its own entries, a balloon, a status, the window events,
+  quit and start at sign-in.
 
 A service stops when it is switched off, when its lease goes, or when the service stops: `signal` aborts, its timers
 end and its `stop` is called.
+
+#### Example: SmakMal's reminders
+
+SmakMal's reminder sender is a leased service of the app `smakmal` (`service/sm-reminders.mjs` in the SmakMal
+repository). Every 15 minutes, once per clock interval on whichever machine holds the lease, it POSTs to the
+website's `/api/reminders/run` with `Authorization: Bearer <secret>`. It reads two environment variables at each call
+and keeps neither: `SMAKMAL_URL` (the site's https address) and `SMAKMAL_CRON_SECRET`. With one missing it makes no
+call and says so once, with `ctx.status` and one warning, naming the variable and never a value. A failed call is one
+line in `reminders.log` in the service's `dataDir`, never the secret. The SmakMal README has the steps to register it.
+
+### A service's own entries on the tray menu (CHROME.BT.TRAY-MENU)
+
+`ctx.tray` lets a service of an app the tray names add to that app's menu. Every call does nothing when the tray is off
+or does not name the app (a bad argument still throws), and everything a service set goes when it stops:
+
+- `setEntries(entries)`: replaces the service's entries, 12 at most. An entry is `{ id, text }`, a check box
+  `{ id, text, checked }`, `disabled: true` greys it, `{ sep: true }` is a separator. An id is letters, digits, `_`,
+  `.` and `-` (40 at most) and unique among the service's entries. They sit between the page's quick actions and
+  Changes waiting; on the menu the id is `svc:<service>:<id>`. They are not kept across a restart: `start()` sets them
+  again;
+- `onClick(cb)`: the one handler of a click on one of the service's entries, given the entry's own id. The menu does
+  not toggle a check box itself: the handler changes its setting and calls `setEntries` again with the new state. A
+  handler that throws is logged;
+- `notify(title, text)`: a balloon from the app's icon (Windows' own notification area, 6 seconds); only while the host
+  draws the icon; an empty or blank `text` sends no balloon (Windows refuses one, and it would end the tray host), a
+  warning is logged;
+- `setStatus(text)`: a short state appended to the tooltip (`BrickBudget: 0 new (none) - checking wishlist prices`, 63
+  characters at most); `undefined` clears it;
+- `windowOpen()` and `onWindow(cb)`: whether a window of the app has its page stream open (pwa-kit's
+  `connectService`), and a callback when the first one opens (`true`) and the last one closes (`false`);
+- `quit()`: the app is quit on this PC. Its timed jobs (`every`, `daily`) are held like Pause timed jobs, but the
+  service's entries hide, the tooltip says `(quit)`, and the state is kept in `tray.json`. The tray's Open (the left
+  click, Open, Changes waiting, a quick action) or a window of the app opening ends it. The service itself keeps
+  running, so the routes still answer;
+- `autostart`: `get()` and `set(on)` for start at sign-in, the Startup shortcut `autostart on` writes. The host takes it
+  from the CLI's `run`; a host started from code has none (`get()` is false, `set` throws) unless it is given
+  `autostart: { get, set }`, so a case never touches the Startup folder.
 
 ### The tray icon (CHROME.TRAY)
 
@@ -954,10 +1011,12 @@ area (the user's pick A, one icon per app, shown always while the service runs):
   profile folder, so they survive a restart;
 - **a left click** opens the installed app through pwa-kit/browser's `openApp` with `--app-id`, which brings the
   window forward when it is open;
-- **the right-click menu**: Open, the page's quick actions, the changes waiting for the desktop (a click opens the
-  app), Pause timed jobs (a check box: the app's `every` and `daily` runs are skipped while it is checked, and a
-  skipped day stays unmarked), and Hide this icon until next close (not kept: the icon comes back when the app's last
-  window closes or its number rises). There is no Quit.
+- **the right-click menu**: Open, the page's quick actions, the entries the app's services add (above), the changes
+  waiting for the desktop (a click opens the app), Pause timed jobs (a check box: the app's `every` and `daily` runs
+  are skipped while it is checked, and a skipped day stays unmarked), and Hide this icon until next close (not kept:
+  the icon comes back when the app's last window closes or its number rises). This default menu has no Quit of its
+  own: an app that wants one reports its own menu with `quit` in it (see "An app's own menu and tooltip" below), or
+  adds a service entry that calls `ctx.tray.quit()`.
 
 A quick action picked while a window of the app is open goes to that page as an `action` event and the window is
 brought forward; otherwise the app opens at the action's page (`--app-launch-url-for-shortcuts-menu-item`). Only
@@ -1008,18 +1067,23 @@ The same `POST /tray/<app>` takes two more fields, kept in `tray.json` like the 
 
 - `"status": "57 sets in Firebase, prices 1 Dec, 04:02"`: the tooltip's line in place of "N new" (120 characters at
   most, one line; the tooltip shows what fits in 63). An empty status gives the tray's own line back;
-- `"menu": ["open", "action:refresh", "action:settings", "-", "autostart", "-", "quit"]`: the app's menu in its own
-  order, 16 entries at most, from `open`, `actions` (all its quick actions), `action:<id>` (one of them), `pending`,
-  `pause`, `hide`, `autostart`, `quit` and `-` (a separator, shown only between two entries). An empty list gives the
-  menu above back.
+- `"menu": ["open", "action:refresh", "action:settings", "-", "services", "-", "autostart", "-", "quit"]`: the app's
+  menu in its own order, 16 entries at most, from `open`, `actions` (all its quick actions), `action:<id>` (one of
+  them), `services` (the entries its services add with `ctx.tray.setEntries`, above), `pending`, `pause`, `hide`,
+  `autostart`, `quit` and `-` (a separator, shown only between two entries). Each entry shows once. An empty list
+  gives the menu above back. The default menu has `services` between the quick actions and Changes waiting, but a
+  custom menu without a `services` token shows no service entries at all, so name it where they should sit.
 
 Two entries exist only in an app's own menu:
 
 - **Start with Windows**, a check box for the service's own start at sign-in: the same Startup shortcut as
-  `autostart on | off` (shared by every app, so each icon that has the entry shows the same state);
-- **Quit**: the app's open pages get `event: action` with `data: {"id":"quit"}` (they close their windows) and its
-  icon is hidden until a page of the app connects again or the service starts again. The service's own work for the
-  app goes on (Pause timed jobs is the way to stop that).
+  `autostart on | off` and `ctx.tray.autostart` (shared by every app, so each icon that has the entry shows the same
+  state). A host started from code with no `autostart` has none: the box stays off and a click logs the failure;
+- **Quit**: the app's open pages get `event: action` with `data: {"id":"quit"}` (they close their windows) and the app
+  is quit like `ctx.tray.quit()` does it: the icon stays, its tooltip says `(quit)` instead of the status line, its
+  services' entries hide and its timed jobs are held. The tray's Open (the left click, Open, Changes waiting, a quick
+  action) or a window of the app opening ends it. The service itself keeps running. A click on `quit` is ignored for
+  an app whose reported menu does not have it.
 
 pwa-kit 0.6.0's `connectService` sends only `count`, `pending` and `actions`, so a page posts these two itself (the
 same route, the same origin rules).
@@ -1159,6 +1223,61 @@ in the console at once: that stops it everywhere.
 **What it costs.** Per app, each machine reads the lease once a minute and the holder writes it once a minute: about
 3,000 reads and 1,500 writes a day. A claimed run costs two reads and two writes, so an hourly job adds about 50 of
 each. This is well inside Firestore's free quota (50,000 reads and 20,000 writes a day).
+
+## A new app (`desktop-kit create`)
+
+From APPS.TEMPLATE. The user: "any future application made as a proper application". Every new app of the user's
+own starts from `template/`, the layout SmakMal already has:
+
+- the web app at the root, Vite and React with react-router, on its Vercel site, with its server routes in `api/`
+  (`lib/api.ts`, shared with the dev server `server.ts`);
+- the PWA from pwa-kit (`pwa.config.ts`, `src/sw.ts`): installed from Chrome as an app window on the PC and on the
+  phone's home screen, updating itself, with pwa-kit's navigation (a bar under 600 px, a rail from 600, the expanded
+  rail from 1200) and quick actions;
+- Firestore and Google sign-in through `desktop-kit/sync`, with the rules template (`firestore.rules`) and a small
+  example collection (notes);
+- the local service's modules in `service/`: a leased daily job and a local service whose key comes from an
+  environment variable the user sets;
+- a fixed loopback port of its own (below, "Ports"), and secrets read at run time, never built into the page.
+
+On a PC the app follows "The standard: the Chrome app matches the desktop app" (below): `npm run app` opens it in a
+1400 x 900 window in the desktop layout. The stack is the user's pick for the starter after APPS.CHROME.PLAN (a PWA
+on pwa-kit plus the local service), so it has no Electron of its own.
+
+From this folder, once the kit is built:
+
+```powershell
+node bin/desktop-kit.mjs create brick-notes C:\git_personal\brick-notes
+```
+
+Where the kit is a dependency, `npx --no desktop-kit create <name> [folder]` runs the same bin (`--no` keeps npx
+from installing anything). The options: `--title "<title>"` (by default from the name), `--port <port>` (by default
+the next free one below), `--pwa-kit <dir>` (pwa-kit's checkout; by default `PWA_KIT_DIR`, else `pwa-kit` beside
+this folder) and `--no-kits`. The name is lower case letters, digits and hyphens, at most 42, and the folder is made
+if missing and refused unless empty.
+
+It copies `template/` with `__APP_NAME__`, `__APP_TITLE__`, `__APP_PORT__` and `__APP_ENV__` filled in, in the files
+and their names (`gitignore` becomes `.gitignore` and `env.example` becomes `.env.example`: npm pack drops the one
+and this repository's `.gitignore` keeps out the other). Then the kits step packs this kit and pwa-kit into the
+app's `vendor/` (the app's `scripts/kits-refresh.mjs`) and points its `package.json` at the tarballs. **Temporary:**
+until DK.RELEASE tags the kits, the app pins them as `file:vendor/...` tarballs; after it, the tags. It prints the
+next steps; the new app's README holds the person's setup (the Firebase project, the Vercel project and its
+variables, the sign-in domains, the first install, the local service on each PC).
+
+The kit's tests make an app from the template (`test/create.test.ts`); `template/` itself is kept out of the kit's
+type check and `npm test`, since its code needs the app's own packages.
+
+## Ports
+
+Each app has a fixed port on 127.0.0.1 for its dev server and preview, so its origin (the browser's storage, the
+installed app, the local service's origins) never moves. `desktop-kit create` gives a new app the next free port from
+47341 in steps of 10, reading this table, and prints the row to add here.
+
+| App | Port |
+| --- | --- |
+| Brick Tracker | 47321 |
+| SmakMal | 47331 |
+| desktop-kit service | 47380 |
 
 ## Building and testing
 
