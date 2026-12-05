@@ -890,6 +890,10 @@ the state. `/control/stop` and `/control/reload` are for the CLI only. They take
 `control.json` (in the profile folder, written at each start), and refuse any request from a page (one with an
 `Origin` or `Sec-Fetch-Site` header).
 
+A service's `http` handler may be `async`. A throw, or a rejected promise, is logged and answers 500
+`{"error":"Server error"}` when nothing was sent yet (the answer is ended when it had begun), and the host and its
+other services go on.
+
 ### Writing a service
 
 The app's module default-exports its definition (`defineService` only checks it; a plain object works too). Its top
@@ -945,6 +949,14 @@ The context gives:
 A job's name (lower case letters, digits and hyphens) defaults to `every-<ms>` or `daily-HHMM`; a leased service
 names its jobs when it has two of one kind, since the name is part of the run's record.
 
+- `setCount(n)` and `addCount(n)`: this service's share of its app's number on the tray icon (below), for example
+  the new films a timed job found while no window is open. 0 clears it; nothing happens while the tray is off;
+- `appDataDir`: a folder shared by every service of the app (`apps/<app>` in the profile), for a setting several of
+  them read; `hostUrl`: the host's own address (`http://127.0.0.1:<port>`), for a service that calls another
+  service's routes;
+- `tray`: the service's part of its app's tray menu (below): its own entries, a balloon, a status, the window events,
+  quit and start at sign-in.
+
 A service stops when it is switched off, when its lease goes, or when the service stops: `signal` aborts, its timers
 end and its `stop` is called.
 
@@ -956,6 +968,94 @@ website's `/api/reminders/run` with `Authorization: Bearer <secret>`. It reads t
 and keeps neither: `SMAKMAL_URL` (the site's https address) and `SMAKMAL_CRON_SECRET`. With one missing it makes no
 call and says so once, with `ctx.status` and one warning, naming the variable and never a value. A failed call is one
 line in `reminders.log` in the service's `dataDir`, never the secret. The SmakMal README has the steps to register it.
+
+### A service's own entries on the tray menu (CHROME.BT.TRAY-MENU)
+
+`ctx.tray` lets a service of an app the tray names add to that app's menu. Every call does nothing when the tray is off
+or does not name the app (a bad argument still throws), and everything a service set goes when it stops:
+
+- `setEntries(entries)`: replaces the service's entries, 12 at most. An entry is `{ id, text }`, a check box
+  `{ id, text, checked }`, `disabled: true` greys it, `{ sep: true }` is a separator. An id is letters, digits, `_`,
+  `.` and `-` (40 at most) and unique among the service's entries. They sit between the page's quick actions and
+  Changes waiting; on the menu the id is `svc:<service>:<id>`. They are not kept across a restart: `start()` sets them
+  again;
+- `onClick(cb)`: the one handler of a click on one of the service's entries, given the entry's own id. The menu does
+  not toggle a check box itself: the handler changes its setting and calls `setEntries` again with the new state. A
+  handler that throws is logged;
+- `notify(title, text)`: a balloon from the app's icon (Windows' own notification area, 6 seconds); only while the host
+  draws the icon; an empty or blank `text` sends no balloon (Windows refuses one, and it would end the tray host), a
+  warning is logged;
+- `setStatus(text)`: a short state appended to the tooltip (`BrickBudget: 0 new (none) - checking wishlist prices`, 63
+  characters at most); `undefined` clears it;
+- `windowOpen()` and `onWindow(cb)`: whether a window of the app has its page stream open (pwa-kit's
+  `connectService`), and a callback when the first one opens (`true`) and the last one closes (`false`);
+- `quit()`: the app is quit on this PC. Its timed jobs (`every`, `daily`) are held like Pause timed jobs, but the
+  service's entries hide, the tooltip says `(quit)`, and the state is kept in `tray.json`. The tray's Open (the left
+  click, Open, Changes waiting, a quick action) or a window of the app opening ends it. The service itself keeps
+  running, so the routes still answer;
+- `autostart`: `get()` and `set(on)` for start at sign-in, the Startup shortcut `autostart on` writes. The host takes it
+  from the CLI's `run`; a host started from code has none (`get()` is false, `set` throws) unless it is given
+  `autostart: { get, set }`, so a case never touches the Startup folder.
+
+### The tray icon (CHROME.TRAY)
+
+While the service runs, each Chrome app the tray setting names has an icon of its own in the Windows notification
+area (the user's pick A, one icon per app, shown always while the service runs):
+
+- **the number**: the app's notifications as a red number on the icon (1 to 99, then `99+`), and a tooltip such as
+  `BrickBudget: 3 new, 2 changes waiting`. The number is the page's own count plus each service's share
+  (`setCount`); a page that reports its count takes the shares as seen. The counts are kept in `tray.json` in the
+  profile folder, so they survive a restart;
+- **a left click** opens the installed app through pwa-kit/browser's `openApp` with `--app-id`, which brings the
+  window forward when it is open;
+- **the right-click menu**: Open, the page's quick actions, the entries the app's services add (above), the changes
+  waiting for the desktop (a click opens the app), Pause timed jobs (a check box: the app's `every` and `daily` runs
+  are skipped while it is checked, and a skipped day stays unmarked), and Hide this icon until next close (not kept:
+  the icon comes back when the app's last window closes or its number rises). The menu has no Quit of its own: an app
+  that wants one adds it as a service entry that calls `ctx.tray.quit()`.
+
+A quick action picked while a window of the app is open goes to that page as an `action` event and the window is
+brought forward; otherwise the app opens at the action's page (`--app-launch-url-for-shortcuts-menu-item`). Only
+actions of the reporting page's own origin are kept, 8 at most.
+
+The icons are drawn by Windows' own signed PowerShell (System32, hidden) with a NotifyIcon per app, its fixed script
+fed on its stdin: no script file, no `-EncodedCommand`, no compiled code, the way SKB draws its tray. When Explorer
+restarts the icons are added again; a host that ends on its own is started again, 3 times. Off Windows nothing is
+drawn.
+
+The switch is per machine, on by default, but no icon shows until an app is named. On the mini PC, which has no
+desktop to show it on:
+
+```powershell
+node bin/desktop-kit-service.mjs tray off
+```
+
+On the user's PC, one line per app, with the app id from `chrome://apps` (or pwa-kit's install):
+
+```powershell
+node bin/desktop-kit-service.mjs tray app brickbudget <chrome app id> --name BrickBudget
+```
+
+`--icon` takes an `.ico` or `.png` file for the icon (without one, a tile with the name's first letter) and `--color`
+the tile's colour (`#rrggbb`). `tray status` shows the switch, the apps and their counts; `tray app-remove <app>`
+takes an app off. When desktop-kit cannot import `pwa-kit/browser` itself, `tray pwa-kit <folder>` names a built
+pwa-kit's folder (`none` clears it). The setting, in `settings.json`:
+
+```json
+"tray": {
+  "on": true,
+  "apps": { "brickbudget": { "appId": "<32 letters a to p>", "name": "BrickBudget" } }
+}
+```
+
+The page's side is `connectService` from `pwa-kit/service` (pwa-kit 0.6.0). It uses two routes, both under the
+origin list, and both 404 for an app the tray does not name:
+
+- `GET /tray/<app>/events`: an event stream the page holds open while its window is (a `: ping` comment every 25 s;
+  a quick action comes down it as `event: action` with `data: {"id":"...","url":"..."}`);
+- `POST /tray/<app>` with `{ "count": 3, "pending": 2, "actions": [{ "id": "deals", "title": "Open the deals",
+  "url": "https://.../deals" }] }`, each field optional, answered `{ "ok": true }` (a 400 for a body that is not
+  one).
 
 ### The lease
 

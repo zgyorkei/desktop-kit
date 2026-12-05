@@ -5,11 +5,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFileAtomicSync } from '../store/files';
 import { LOOPBACK, assertLoopbackHost, assertNoInspector, listenLoopback } from './bind';
-import { assertDefinition, assertTimeOfDay, definitionOf, dueDay, type RunningService, type ServiceContext, type ServiceDefinition } from './define';
+import { assertDefinition, assertTimeOfDay, definitionOf, dueDay, type AutostartControl, type RunningService, type ServiceContext, type ServiceDefinition } from './define';
 import { failClosed, leaseFromSetting, type Lease, type LeaseHolder, type LeaseRole, type LeaseState } from './lease';
 import { fileLogger, publicMessage, type Logger } from './log';
 import { checkRequest, corsHeaders, preflightHeaders } from './origins';
 import { CONTROL_FILE, NAME, isOn, loadSettings, serviceHome, type ServiceKind, type ServiceSettings } from './profile';
+import { Tray, readJsonBody, type TrayOptions } from './tray';
 
 // The service host: one Node process on 127.0.0.1 that runs the services an app registered and the switch has on.
 // A service that is off is never imported, let alone started. A local service starts as soon as it is on; a leased one
@@ -47,6 +48,17 @@ export interface ServiceHostOptions {
   now?: () => Date;
   execArgv?: readonly string[];
   nodeOptions?: string;
+  /**
+   * The tray (CHROME.TRAY): its host, launcher and platform for the cases. Default: the settings' tray, drawn by
+   * Windows' PowerShell, a click opening the app through pwa-kit's openApp. false: no tray whatever the settings say.
+   */
+  tray?: Partial<Omit<TrayOptions, 'home' | 'log'>> | false;
+  /**
+   * Start at sign-in, as a service's ctx.tray.autostart reads and switches it (CHROME.BT.TRAY-MENU). The CLI's `run`
+   * passes the Startup shortcut (autostartOn and autostartOff); the default has none (get is false, set throws), so a
+   * case never touches the Startup folder.
+   */
+  autostart?: AutostartControl;
 }
 
 export interface HealthLease {
@@ -98,6 +110,8 @@ export interface ServiceHost {
   stop(): Promise<void>;
   /** Settles once the host has stopped. */
   readonly stopped: Promise<void>;
+  /** The tray (its status and views; the cases click it). */
+  readonly tray: Tray;
 }
 
 export const CONTROL_HEADER = 'x-desktop-kit-control';
@@ -188,6 +202,14 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   const token = randomBytes(32).toString('base64url');
   let port = 0;
   let stopping = false;
+  // started once the server listens (a host that fails to start leaves no tray behind)
+  const tray = new Tray({ ...(o.tray || {}), home, log: log.child('tray') });
+  const trayOn = o.tray !== false;
+  // start at sign-in as a service can switch it: the host's own (`run` passes the Startup shortcut), none in the cases
+  const autostart: AutostartControl = o.autostart ?? {
+    get: () => false,
+    set: () => { throw new Error('this host has no autostart'); },
+  };
 
   let queue: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -217,6 +239,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     const slog = log.child(def.name);
     const dataDir = path.join(home, 'data', def.name);
     fs.mkdirSync(dataDir, { recursive: true });
+    const appDataDir = path.join(home, 'apps', def.app);
+    fs.mkdirSync(appDataDir, { recursive: true });
     const dailyFile = path.join(dataDir, '.daily.json');
     const track = (t: NodeJS.Timeout) => { slot.timers.add(t); return t; };
     const leased = def.kind === 'leased';
@@ -264,6 +288,11 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
         if (signal.aborted) return;
         slot.note = typeof note === 'string' && note.trim() ? publicMessage(note) : undefined;
       },
+      appDataDir,
+      get hostUrl() { return `http://${LOOPBACK}:${port}`; },
+      tray: tray.forService(def.app, def.name, autostart),
+      setCount: (n) => { tray.setCount(def.app, def.name, n); },
+      addCount: (n) => { tray.addCount(def.app, def.name, n); },
       every(ms, job, options) {
         if (!Number.isFinite(ms) || ms < 1000) throw new Error('desktop-kit/service: every() runs at most once a second');
         if (leased && ms < leasedEveryMinMs) {
@@ -273,7 +302,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
         let busy = false;
         if (!leased) {
           const run = async () => {
-            if (busy || signal.aborted) return;
+            // the tray menu's Pause timed jobs, or the app quit, skips the app's runs until it is unchecked or opened
+            if (busy || signal.aborted || tray.held(def.app)) return;
             busy = true;
             try { await job(signal); } catch (err) { slog.error('a timed job failed', err); } finally { busy = false; }
           };
@@ -289,7 +319,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
           if (signal.aborted) return;
           const t = now().getTime();
           later(Math.floor(t / ms) * ms + ms - t + offset);
-          if (busy || !lease.state(def.app).holds) return;
+          if (busy || !lease.state(def.app).holds || tray.held(def.app)) return;
           busy = true;
           try {
             const runSlot = new Date(Math.floor(t / ms) * ms).toISOString().replace(/:/g, '');
@@ -319,7 +349,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
           let last: Record<string, string> = {};
           try { last = JSON.parse(fs.readFileSync(dailyFile, 'utf8')) as Record<string, string>; } catch { /* first run */ }
           const day = dueDay(now(), at, last[jobName]);
-          if (!day) return;
+          // paused or quit from the tray: the day stays unmarked, so it runs on the first check after it ends
+          if (!day || tray.held(def.app)) return;
           busy = true;
           try {
             if (leased) {
@@ -374,6 +405,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       for (const t of slot.timers) clearInterval(t);
       slot.timers.clear();
       slot.running = undefined;
+      tray.release(def.app, def.name);
       setState(slot, 'failed', publicMessage(err));
       log.error(`${def.name} failed to start`, err);
     }
@@ -391,6 +423,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       log.error(`${slot.name} did not stop cleanly`, err);
     }
     slot.running = undefined;
+    // its menu entries, status and handlers go with it
+    if (slot.def) tray.release(slot.def.app, slot.name);
     setState(slot, next);
     log.info(`stopped ${slot.name}${next === 'waiting' ? ' (the lease is held elsewhere)' : ''}`);
   };
@@ -468,6 +502,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       log.info(`the lease is now ${lease.mode}`);
     }
     if (settings.port !== port && o.port === undefined) log.warn(`the port changed to ${settings.port}: it takes effect when the service restarts`);
+    tray.configure(trayOn ? settings.tray : undefined);
     await reconcile();
     log.info('settings reloaded');
   });
@@ -530,6 +565,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
         leasedApps = new Set();
       });
       await lease.close();
+      // the tray's icons go, and the pages' event streams end, so the server can close
+      await tray.stop();
       try {
         const c = JSON.parse(fs.readFileSync(controlFile, 'utf8')) as ControlInfo;
         if (c.token === token) fs.rmSync(controlFile, { force: true });
@@ -571,11 +608,41 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     req.url = `${rest || '/'}${url.search}`;
+    let finished = false;
     const done = (err?: unknown) => {
-      if (res.headersSent) { res.end(); return; }
+      if (finished) return;
+      finished = true;
+      if (res.headersSent) { if (err) log.error(`${name} failed a request`, err); res.end(); return; }
       if (err) { log.error(`${name} failed a request`, err); sendJson(res, 500, { error: 'Server error' }); } else sendJson(res, 404, { error: 'Not found' });
     };
-    try { handler(req, res, done); } catch (err) { done(err ?? new Error('failed')); }
+    // a handler may be async: its rejection is a failure of this request, never an unhandled rejection (which ends the
+    // host, and every service in it, on Node 22 and later)
+    try {
+      const out: unknown = handler(req, res, done);
+      Promise.resolve(out).catch((err: unknown) => { done(err ?? new Error('failed')); });
+    } catch (err) { done(err ?? new Error('failed')); }
+  };
+
+  // CHROME.TRAY: a page of an app the tray shows keeps GET /tray/<app>/events open while its window is (a quick action
+  // picked from the menu comes down it) and reports its count with POST /tray/<app> (pwa-kit/service's connectService)
+  const trayRoute = async (req: http.IncomingMessage, res: http.ServerResponse, app: string, events: boolean, origin: string | undefined, cors: Record<string, string>) => {
+    if (!NAME.test(app) || !tray.enabled(app)) { sendJson(res, 404, { error: 'No tray for this app' }, cors); return; }
+    if (events) {
+      if (req.method !== 'GET') { sendJson(res, 405, { error: 'Method not allowed' }, { ...cors, Allow: 'GET' }); return; }
+      tray.connect(app, req, res, cors);
+      return;
+    }
+    if (req.method !== 'POST') { sendJson(res, 405, { error: 'Method not allowed' }, { ...cors, Allow: 'POST' }); return; }
+    let body: unknown;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJson(res, (err as { status?: number }).status ?? 400, { error: (err as Error).message }, cors);
+      return;
+    }
+    const r = tray.report(app, body, origin);
+    if ('error' in r) { sendJson(res, 400, r, cors); return; }
+    sendJson(res, 200, r, cors);
   };
 
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -601,6 +668,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       return;
     }
     if (isControl) { await control(req, res, url); return; }
+    const t = /^\/tray\/([^/]+)(\/events)?$/.exec(url.pathname);
+    if (t) { await trayRoute(req, res, t[1], !!t[2], check.origin, cors); return; }
     const m = /^\/services\/([^/]+)(\/.*)?$/.exec(url.pathname);
     if (m && NAME.test(m[1])) { serviceRoute(req, res, m[1], m[2] ?? '/', url, cors); return; }
     sendJson(res, 404, { error: 'Not found' }, cors);
@@ -626,6 +695,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     const info: ControlInfo = { pid: process.pid, port, token, startedAt: startedAt.toISOString(), version };
     writeFileAtomicSync(controlFile, `${JSON.stringify(info, null, 2)}\n`);
   }
+  // before the services start, so a count a service sets in start() is kept
+  tray.configure(trayOn ? settings.tray : undefined);
   subscribe();
   await enqueue(reconcile);
   log.info(`listening on http://${LOOPBACK}:${port} as ${machine.name}, lease ${lease.mode}`);
@@ -640,6 +711,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     reload,
     stop,
     stopped,
+    tray,
   };
 }
 
