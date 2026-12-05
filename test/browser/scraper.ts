@@ -37,6 +37,32 @@ let base: string;
 let root: string;
 let scraper: Scraper;
 
+// A browser closing on a loaded machine can take longer than the kit's 15 s before it is left to itself: the tests wait.
+const CLOSE_MS = 60_000;
+const TEMP_PREFIX = 'dk-scraper-browser-';
+
+/**
+ * Removes this run's temporary profiles, retried while Windows still holds a file the closing Edge had open (EPERM,
+ * EBUSY), and best effort: a folder left behind is reported, never a failure. Only a folder of this run's own, inside
+ * the temp folder (containment by path, not by string prefix).
+ */
+function removeTemp(dir: string): void {
+  const tmp = path.resolve(os.tmpdir());
+  const target = path.resolve(dir);
+  // path.relative is case-blind on Windows; a direct child of the temp folder is one plain segment, no '..', no drive
+  const rel = path.relative(tmp, target);
+  const directChild = rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) && !rel.includes(path.sep);
+  if (!directChild || !rel.startsWith(TEMP_PREFIX)) {
+    console.warn(`not removed (not this run's temp folder): ${target}`);
+    return;
+  }
+  try {
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (e) {
+    console.warn(`temp profile left behind, remove it later: ${target} (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})`);
+  }
+}
+
 const readProduct = ({ page }: PageSession) =>
   page.evaluate(() => {
     const ld = JSON.parse(document.querySelector('script[type="application/ld+json"]')?.textContent ?? '{}');
@@ -51,14 +77,14 @@ beforeAll(async () => {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-scraper-browser-'));
+  root = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_PREFIX));
   scraper = new Scraper({
     profileRoot: root,
     browsers: { default: ['msedge'] },
     headless: true,
     locale: 'en-US',
     pace: { minMs: 0, maxMs: 0 },
-    timeouts: { navMs: 15_000, challengeMs: 8_000 },
+    timeouts: { navMs: 15_000, challengeMs: 8_000, closeMs: CLOSE_MS },
     idleCloseMs: 60_000,
   });
 });
@@ -66,7 +92,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await scraper?.close();
   await new Promise((resolve) => server?.close(resolve));
-  if (root) fs.rmSync(root, { recursive: true, force: true });
+  if (root) removeTemp(root);
 });
 
 describe('the scraper in the installed Edge', () => {
@@ -115,7 +141,7 @@ describe('the scraper in the installed Edge', () => {
       headless: true,
       pace: { minMs: 0, maxMs: 0 },
       // BrickBudget's own window (BOT_CHECK_TIMEOUT_MS): on a loaded machine the page's 800 ms reload fired 4.4 s late
-      timeouts: { challengeMs: 30_000 },
+      timeouts: { challengeMs: 30_000, closeMs: CLOSE_MS },
       realPageMinChars: 200,
       idleCloseMs: 0,
     });
