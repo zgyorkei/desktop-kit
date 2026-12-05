@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import type http from 'node:http';
 import os from 'node:os';
@@ -142,6 +143,58 @@ describe('the REST reader', () => {
     f.failWith = null;
     const missing = firestoreReader({ projectId: 'other-project', token, fetch: f.fetch });
     await expect(missing.get(`userSettings/${UID}`)).rejects.toThrow(/404 NOT_FOUND: The database/);
+  });
+
+  describe('a 200 answer whose body cannot be read is an error, never an empty page', () => {
+    const laterPage = /pageToken=/;
+    for (const kind of ['not-json', 'reset'] as const) {
+      const why = kind === 'not-json' ? 'not JSON' : 'the read broke off ECONNRESET';
+
+      it(`list: a page that is ${kind} throws, naming what was read, and nothing of the answer`, async () => {
+        f.unreadable = { url: /priceHistory/, kind };
+        const err = await reader().list('sets/s1/priceHistory').catch((e: Error) => e);
+        expect(String(err)).toBe(`Error: Firestore's answer to the read of sets/s1/priceHistory could not be read (200, ${why})`);
+        expect(String(err)).not.toMatch(/Bad gateway|documents/);
+        expect(String(err)).not.toContain(TOKEN);
+      });
+
+      it(`list: a later page that is ${kind} fails the whole read, with no partial list`, async () => {
+        f.unreadable = { url: laterPage, kind };
+        await expect(reader(2).list('sets/s1/priceHistory')).rejects.toThrow(/read of sets\/s1\/priceHistory could not be read \(200, /);
+      });
+
+      it(`query: a page that is ${kind} throws`, async () => {
+        f.unreadable = { url: /:runQuery$/, kind };
+        await expect(reader().query('sets', { where: { userId: UID } })).rejects.toThrow(`read of sets could not be read (200, ${why})`);
+        f.unreadable = { url: /:runQuery$/, kind };
+        await expect(reader(2).query('sets/s1/priceHistory', { after: { field: 'createdAt', ts: [0, 0] } })).rejects.toThrow(/could not be read \(200, /);
+      });
+
+      it(`get: a document that is ${kind} throws`, async () => {
+        f.unreadable = { url: /userSettings/, kind };
+        await expect(reader().get(`userSettings/${UID}`)).rejects.toThrow(`read of userSettings/${UID} could not be read (200, ${why})`);
+      });
+    }
+
+    it('only a document\'s own 404 NOT_FOUND is "no document": the same on a list or query, or without Firestore\'s body, is an error', async () => {
+      expect(await reader().get(`users/${UID}`)).toBeNull();
+      // a proxy's 404 page for a document is not Firestore saying the document is missing
+      f.unreadable = { url: /users\//, kind: 'not-json', status: 404 };
+      await expect(reader().get(`users/${UID}`)).rejects.toThrow(/refused the read of users\/.+ \(404\)/);
+      f.unreadable = null;
+      f.failWith = { status: 404, error: { status: 'NOT_FOUND', message: 'Document not found.' } };
+      await expect(reader().list('sets')).rejects.toThrow(/refused the read of sets \(404 NOT_FOUND/);
+      await expect(reader().query('sets', { where: { userId: UID } })).rejects.toThrow(/refused the read of sets \(404 NOT_FOUND/);
+      expect(await reader().get(`users/${UID}`)).toBeNull();
+    });
+
+    it('a 200 that is JSON of the wrong shape is an error too', async () => {
+      const answering = (text: string) => firestoreReader({ projectId: PROJECT, token, fetch: () => Promise.resolve(new Response(text, { status: 200 })) });
+      await expect(answering('[]').list('sets')).rejects.toThrow(/read of sets is not in the shape/);
+      await expect(answering('{}').query('sets', { where: { userId: UID } })).rejects.toThrow(/read of sets is not in the shape/);
+      await expect(answering('[]').get(`userSettings/${UID}`)).rejects.toThrow(/is not in the shape/);
+      await expect(answering('null').list('sets')).rejects.toThrow(/is not in the shape/);
+    });
   });
 });
 
@@ -306,6 +359,52 @@ describe('the daily backup on this PC', () => {
     expect(b.status().lastRun!.outcome).toBe('done');
   });
 
+  it('fails a run whose answer cannot be read, and leaves the earlier copy and the daily files as they were', async () => {
+    const b = start();
+    at(16);
+    await tick();
+    at(17);
+    await tick();
+    const backupFolder = path.join(folder(), 'backup');
+    const stateText = () => fs.readFileSync(path.join(folder(), 'state.json'), 'utf8');
+    const before = { state: stateText(), files: fs.readdirSync(backupFolder).sort(), daily: daily() };
+    expect(before.daily).toEqual(['state-2026-11-17.bak']);
+    f.put('sets/s9', { userId: UID, setNumber: '10499', status: 'planned' });
+
+    // a history read, a collection read and the query for the sets: each answers 200 with a body that cannot be read
+    const breaks: Array<NonNullable<FakeFirestoreRest['unreadable']>> = [
+      { url: /sets\/s\d:runQuery$/, kind: 'reset' },
+      { url: /reservations\?/, kind: 'not-json' },
+      { url: /documents:runQuery$/, kind: 'not-json' },
+    ];
+    let day = 18;
+    for (const broken of breaks) {
+      f.unreadable = broken;
+      at(day++);
+      await tick();
+      await b.idle();
+      expect(b.status().lastRun).toMatchObject({ outcome: 'failed' });
+      expect(b.status().lastRun!.note).toMatch(/Firestore's answer to the read of .+ could not be read \(200, (not JSON|the read broke off ECONNRESET)\)/);
+      expect(stateText()).toBe(before.state);
+      expect(fs.readdirSync(backupFolder).sort()).toEqual(before.files);
+      expect(daily()).toEqual(before.daily);
+      expect(b.status().lastDone).toMatchObject({ outcome: 'done' });
+      expect(b.status().lastBackupDay).toBe('2026-11-17');
+    }
+    expect(JSON.stringify(b.status())).not.toContain(TOKEN);
+    expect(log.lines.join('\n')).not.toContain(TOKEN);
+    expect(log.lines.filter((l) => l.includes('the backup failed'))).toHaveLength(3);
+
+    // once the answers can be read, the next run is whole and rolls the files on as usual
+    f.unreadable = null;
+    at(day);
+    await tick();
+    await b.idle();
+    expect(b.status().lastRun).toMatchObject({ outcome: 'done' });
+    expect(state().collections.sets).toHaveProperty('s9');
+    expect(daily()).toContain(`state-2026-11-${day}.bak`);
+  });
+
   it('keeps the copy before a mass drop for good, and goes on with the new one', async () => {
     for (let s = 3; s <= 8; s++) f.put(`sets/s${s}`, { userId: UID, setNumber: `1049${s}`, status: 'planned' });
     const b = start();
@@ -371,5 +470,111 @@ describe('the daily backup on this PC', () => {
     write({ firestore: { preferred: false, apps: { 'lego-tracker': { projectId: PROJECT, keyFile: path.join(home, 'key.json'), databaseId: 'bricks-db' } } } });
     expect(leaseFirestoreOf({ app: 'lego-tracker', dataDir })).toMatchObject({ projectId: PROJECT, databaseId: 'bricks-db' });
     expect(leaseFirestoreOf({ app: 'smakmal', dataDir })).toBeNull();
+  });
+
+  describe('the key from an environment variable the user sets', () => {
+    const VAR = 'LT_TEST_FIRESTORE_KEY_FILE';
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+    const home = () => path.dirname(path.dirname(dataDir));
+    const emailOf = (who: string) => `${who}@made-up.iam.gserviceaccount.com`;
+    /** A service account key made up for the test (a key pair made at run time, for no account). */
+    const writeKey = (name: string, who: string, over: Record<string, unknown> = {}) => {
+      const file = path.join(home(), name);
+      fs.writeFileSync(file, JSON.stringify({ type: 'service_account', project_id: 'key-project', private_key: privateKey, client_email: emailOf(who), ...over }));
+      return file;
+    };
+    const lease = (keyFile: string) =>
+      fs.writeFileSync(path.join(home(), 'service.json'), JSON.stringify({ machine: { id: 'm1', name: 'laptop' }, lease: { firestore: { preferred: false, apps: { 'lego-tracker': { projectId: PROJECT, keyFile, databaseId: 'bricks-db' } } } } }));
+    /** A token endpoint that names the account whose key signed the request. */
+    const signIn = (status = 200) => {
+      const calls: string[] = [];
+      const fetch = ((_input: string | URL | Request, init?: RequestInit) => {
+        const assertion = new URLSearchParams(typeof init?.body === 'string' ? init.body : '').get('assertion') ?? '';
+        const claims = JSON.parse(Buffer.from(assertion.split('.')[1] ?? '', 'base64url').toString()) as { iss: string };
+        calls.push(claims.iss);
+        const body = status === 200 ? { access_token: `tok-${claims.iss}`, expires_in: 3600 } : { error: 'invalid_grant', error_description: 'Invalid JWT Signature.' };
+        return Promise.resolve(new Response(JSON.stringify(body), { status }));
+      }) as typeof globalThis.fetch;
+      return { fetch, calls };
+    };
+    const ctx = () => ({ app: 'lego-tracker', dataDir });
+
+    it('signs in with the key file the variable names, whatever key the lease has', async () => {
+      lease(writeKey('lease-key.json', 'lease'));
+      const mine = writeKey('mine.json', 'mine');
+      const { fetch, calls } = signIn();
+      const got = leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env: { [VAR]: mine }, fetch });
+      // the lease still names the project and database; the key is the user's
+      expect(got).toMatchObject({ projectId: PROJECT, databaseId: 'bricks-db' });
+      expect(await got!.token()).toBe(`tok-${emailOf('mine')}`);
+      expect(calls).toEqual([emailOf('mine')]);
+    });
+
+    it('works with no lease at all: the project is the key\'s own, the database the default one', async () => {
+      const mine = writeKey('mine.json', 'mine');
+      const { fetch } = signIn();
+      const got = leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env: { [VAR]: `  ${mine}  ` }, fetch });
+      expect(got).toMatchObject({ projectId: 'key-project', databaseId: '(default)' });
+      expect(await got!.token()).toBe(`tok-${emailOf('mine')}`);
+      // a solo lease has no apps either
+      fs.writeFileSync(path.join(home(), 'service.json'), JSON.stringify({ lease: 'solo' }));
+      expect(leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env: { [VAR]: mine }, fetch })).toMatchObject({ projectId: 'key-project' });
+    });
+
+    it('is null with no lease entry and a key file that cannot be read or names no project', () => {
+      const env = (file: string) => ({ [VAR]: file });
+      expect(leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env: env(path.join(home(), 'gone.json')) })).toBeNull();
+      fs.writeFileSync(path.join(home(), 'notjson.json'), 'not json');
+      expect(leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env: env(path.join(home(), 'notjson.json')) })).toBeNull();
+      expect(leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env: env(writeKey('noproject.json', 'x', { project_id: undefined })) })).toBeNull();
+      expect(leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env: env('relative/key.json') })).toBeNull();
+    });
+
+    it('uses the lease\'s key file only while the variable is not set (or is empty)', async () => {
+      lease(writeKey('lease-key.json', 'lease'));
+      const { fetch } = signIn();
+      for (const env of [{}, { [VAR]: undefined }, { [VAR]: '' }, { [VAR]: '   ' }, { OTHER_VARIABLE: writeKey('mine.json', 'mine') }]) {
+        const got = leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env, fetch });
+        expect(await got!.token()).toBe(`tok-${emailOf('lease')}`);
+      }
+      // and with no variable named at all, as before
+      expect(await leaseFirestoreOf(ctx(), { fetch })!.token()).toBe(`tok-${emailOf('lease')}`);
+    });
+
+    it('names the variable in a sign-in failure, never the key or its path', async () => {
+      lease(writeKey('lease-key.json', 'lease'));
+      const mine = writeKey('mine.json', 'mine');
+      const refused = await leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env: { [VAR]: mine }, fetch: signIn(400).fetch })!.token().catch((e: Error) => e);
+      expect(String(refused)).toBe(`Error: ${VAR}: Google refused the service account's sign-in (400 invalid_grant: Invalid JWT Signature.)`);
+      const gone = path.join(home(), 'gone.json');
+      const unreadable = await leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env: { [VAR]: gone }, fetch: signIn().fetch })!.token().catch((e: Error) => e);
+      expect(String(unreadable)).toBe(`Error: ${VAR}: the key file could not be read (ENOENT)`);
+      for (const text of [String(refused), String(unreadable)]) {
+        expect(text).not.toContain('PRIVATE KEY');
+        expect(text).not.toContain(home());
+      }
+    });
+
+    it('a backup run with the variable\'s key reads Firestore as that account, and a refusal names the variable', async () => {
+      const mine = writeKey('mine.json', 'mine', { project_id: PROJECT });
+      const { fetch: tokenFetch, calls } = signIn();
+      const env = { [VAR]: mine };
+      const firestore = leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env, fetch: tokenFetch })!;
+      const b = start({ firestore });
+      at(16);
+      await tick();
+      await b.idle();
+      expect(b.status().lastRun).toMatchObject({ outcome: 'done' });
+      expect(calls).toEqual([emailOf('mine')]);
+      expect(f.requests.every((q) => q.auth === `Bearer tok-${emailOf('mine')}`)).toBe(true);
+
+      const refused = leaseFirestoreOf(ctx(), { keyFileVariable: VAR, env, fetch: signIn(400).fetch })!;
+      const c = start({ firestore: refused });
+      at(17);
+      await tick();
+      await c.idle();
+      expect(c.status().lastRun).toMatchObject({ outcome: 'failed' });
+      expect(c.status().lastRun!.note).toContain(`${VAR}: Google refused`);
+    });
   });
 });

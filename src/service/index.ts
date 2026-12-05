@@ -27,7 +27,7 @@ export {
 export {
   docPathOf, fieldsToPlain, firestoreReader, latestTime, leaseFirestoreOf, readCopyRest, restToPlain, timestampParts, timestampText,
   type CopyQuery, type CopyQueryOptions, type CopyRead, type FilterValue, type FirestoreReader, type FirestoreReaderOptions,
-  type ReadCopyOptions, type ReadDoc, type RestCopySpec, type SubcollectionSpec,
+  type LeaseFirestoreOptions, type ReadCopyOptions, type ReadDoc, type RestCopySpec, type SubcollectionSpec,
 } from './firestore-copy';
 export {
   BACKUP_AT, BACKUP_CHECK_MS, BACKUP_KEPT, BACKUP_NOT_SET_UP, BACKUP_NO_ACCOUNT, BACKUP_READ_BUDGET, BACKUP_RETRY_MS,
