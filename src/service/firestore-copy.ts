@@ -216,7 +216,7 @@ export function firestoreReader(o: FirestoreReaderOptions): FirestoreReader {
     const error = isObject(json) && isObject(json.error) ? json.error : undefined;
     // a missing document is "not found" (only a document's own read may say so, with Firestore's error body); a
     // missing database ("The database ... does not exist") is an error
-    const missingDoc = missingOk && res.status === 404 && error?.status === 'NOT_FOUND' && !/does not exist/i.test(String(error.message ?? ''));
+    const missingDoc = missingOk && res.status === 404 && error?.status === 'NOT_FOUND' && !/does not exist/i.test(typeof error.message === 'string' ? error.message : '');
     if (res.status !== 200 && !missingDoc) {
       const status = typeof error?.status === 'string' ? ` ${error.status}` : '';
       const message = typeof error?.message === 'string' ? `: ${error.message}` : '';

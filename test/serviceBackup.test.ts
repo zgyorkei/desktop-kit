@@ -152,10 +152,12 @@ describe('the REST reader', () => {
 
       it(`list: a page that is ${kind} throws, naming what was read, and nothing of the answer`, async () => {
         f.unreadable = { url: /priceHistory/, kind };
-        const err = await reader().list('sets/s1/priceHistory').catch((e: Error) => e);
-        expect(String(err)).toBe(`Error: Firestore's answer to the read of sets/s1/priceHistory could not be read (200, ${why})`);
-        expect(String(err)).not.toMatch(/Bad gateway|documents/);
-        expect(String(err)).not.toContain(TOKEN);
+        const message = await reader()
+          .list('sets/s1/priceHistory')
+          .then(() => 'did not throw', (e: unknown) => (e instanceof Error ? e.message : 'not an Error'));
+        expect(message).toBe(`Firestore's answer to the read of sets/s1/priceHistory could not be read (200, ${why})`);
+        expect(message).not.toMatch(/Bad gateway|documents/);
+        expect(message).not.toContain(TOKEN);
       });
 
       it(`list: a later page that is ${kind} fails the whole read, with no partial list`, async () => {
