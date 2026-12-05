@@ -25,6 +25,16 @@ export {
   readServiceAccountKey, serviceAccountToken, signedAssertion,
   type DocData, type FieldValue, type FirestoreStoreOptions, type LeaseStore, type ServiceAccountKey, type StoredDoc, type TokenOptions,
 } from './firestore-rest';
+export {
+  docPathOf, fieldsToPlain, firestoreReader, latestTime, leaseFirestoreOf, readCopyRest, restToPlain, timestampParts, timestampText,
+  type CopyQuery, type CopyQueryOptions, type CopyRead, type FilterValue, type FirestoreReader, type FirestoreReaderOptions,
+  type LeaseFirestoreOptions, type ReadCopyOptions, type ReadDoc, type RestCopySpec, type SubcollectionSpec,
+} from './firestore-copy';
+export {
+  BACKUP_AT, BACKUP_CHECK_MS, BACKUP_KEPT, BACKUP_NOT_SET_UP, BACKUP_NO_ACCOUNT, BACKUP_READ_BUDGET, BACKUP_RETRY_MS,
+  assertBackupRoot, startServiceBackup,
+  type BackupFirestore, type BackupRun, type ServiceBackup, type ServiceBackupOptions, type ServiceBackupStatus,
+} from './backup';
 export { fileLogger, memoryLogger, publicMessage, redact, type FileLoggerOptions, type Logger } from './log';
 export {
   CORS_HEADERS, CORS_METHODS, checkRequest, corsHeaders, hostAllowed, isLoopbackOrigin, normalizeOrigin, originAllowed, preflightHeaders,

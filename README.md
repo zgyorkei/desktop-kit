@@ -972,6 +972,63 @@ and keeps neither: `SMAKMAL_URL` (the site's https address) and `SMAKMAL_CRON_SE
 call and says so once, with `ctx.status` and one warning, naming the variable and never a value. A failed call is one
 line in `reminders.log` in the service's `dataDir`, never the secret. The SmakMal README has the steps to register it.
 
+### A daily backup of the app's Firestore data
+
+The Chrome app's counterpart of the desktop's local backup: a service reads the account's documents over Firestore's
+REST API as the shared lease's service account, and keeps them in the desktop's format and layout (`SyncCopy`,
+`BackupWriter`): `state.json`, the newest copy, and `backup/state-<day>.bak`, one a day, the newest 7.
+
+```js
+// lego-tracker/service/backup.mjs
+import { leaseFirestoreOf, startServiceBackup } from 'desktop-kit/service';
+
+export default {
+  name: 'lt-backup', app: 'lego-tracker', kind: 'local',
+  start(ctx) {
+    const backup = startServiceBackup(ctx, {
+      // the key file the user's variable names, else the shared lease's; null: no key on this PC
+      firestore: leaseFirestoreOf(ctx, { keyFileVariable: 'BRICK_TRACKER_FIRESTORE_KEY_FILE' }),
+      account: () => process.env.BRICK_TRACKER_UID ?? null,
+      spec: (uid) => ({
+        docs: [`userSettings/${uid}`],
+        queries: [{ collection: 'sets', where: { userId: uid }, subcollections: [{ id: 'priceHistory', appendOnly: 'createdAt' }] }],
+      }),
+      at: '05:00',
+    });
+    return { http: backup.http, stop: backup.stop };  // GET /status, POST /run, GET /files
+  },
+};
+```
+
+- **The key:** a service account key is read only by the service's own sign-in, never through a key store. With
+  `keyFileVariable: 'NAME'`, the service reads the environment variable `NAME` that the user sets on this PC to the
+  absolute path of the key file (outside every repository; the path rather than the JSON, since a Windows `setx` keeps
+  1,024 characters and a key is about 2.4 KB). While it is set, that key signs in, whatever key the lease names, and
+  the app need not be in the lease at all: the project is then the key's own `project_id` and the database
+  `(default)` (a lease entry for the app still names a database, and its project). Only while the variable is not
+  set does the lease's key file (in the kit's profile) sign in. The result is `null` (not set up on this PC) with no
+  variable and no lease entry, or with the variable naming a file that cannot be read or holds no `project_id` and
+  no lease entry; a sign-in that fails is reported with the variable's name in front, never the key or its path.
+  Without `keyFileVariable`, only the lease is used, as before.
+- **Where:** `<dataDir>/backup/<project>~<database>/<uid>/` by default, or `root` (absolute, outside every repository).
+- **When:** once a day at or after `at` on each PC where the service is on (a `local` service, as every desktop kept
+  its own), checked every 5 minutes; a failed run is tried again after 30 minutes.
+- **What it reads:** single documents (`docs`), whole collections (`collections`) and the account's documents of a
+  shared collection (`queries`, equality filters), with each found document's subcollections. The service account is
+  not held to the rules, so the spec names exactly what is the account's.
+- **A copy is whole or not made:** an answer whose body cannot be read (a timeout or a reset while a page streams, a
+  proxy's page that is not JSON) or is JSON of the wrong shape is an error naming what was read, for a document, a
+  collection page and a query alike, and the run fails: no empty page, no copy written, `state.json` and the daily
+  files stay as they were. Only a document's own `404 NOT_FOUND` from Firestore means "no such document".
+- **What it costs:** one read per document. An `appendOnly` subcollection (documents created and deleted, never
+  changed, each with the server's time in that field) is read whole once and then only its newer documents. First
+  reads of subcollections stop starting after 10,000 reads a run (`budget`), so a big account is copied over a few
+  days; the status says how many wait.
+- **A mass drop:** nobody is there to confirm one, so when more than max(3, 10%) of the account's top-level documents
+  go at once, the copy before is kept for good as `backup/before-drop-<stamp>.json` and the new one written.
+- **Its status:** `GET /status` (the store, the account, the last run and the last good one, the newest daily file's
+  day) and `GET /files` (the copies, newest first, with their counts); no folder of this PC is in either.
+
 ### A service's own entries on the tray menu (CHROME.BT.TRAY-MENU)
 
 `ctx.tray` lets a service of an app the tray names add to that app's menu. Every call does nothing when the tray is off
