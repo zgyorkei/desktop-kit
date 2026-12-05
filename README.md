@@ -1310,18 +1310,25 @@ That is the path from `lego-tracker/desktop` (and from a `smakmal/desktop`
 package); from budget-tracker, whose root package is the desktop app, it is
 `file:../desktop-kit`. npm links the folder, so a rebuild here is seen at once.
 
-**After DK.RELEASE**, the app pins the GitHub release tag's tarball, as
+**From a release**, the app pins the GitHub release tag's tarball, as
 lego-tracker pins shop-teacher:
 
 ```json
-"desktop-kit": "https://github.com/zgyorkei/desktop-kit/archive/refs/tags/v0.1.0.tar.gz"
+"desktop-kit": "https://github.com/zgyorkei/desktop-kit/archive/refs/tags/v0.2.0.tar.gz"
 ```
 
 The tarball needs no git and no SSH key, and the lockfile pins its checksum.
-`dist/` is not committed here (`.gitignore`), and a tag's source archive holds
-only what is committed, so DK.RELEASE decides how the release carries the
-build: `dist/` committed at the release tag, as shop-teacher does, or the
-`npm pack` tarball attached to the GitHub release and pinned by its URL.
+`dist/` is not committed on `main` (`.gitignore`), and a tag's source archive
+holds only what is committed, so a release carries the build the way
+shop-teacher does: the release commit (on a `release/vX.Y.Z` branch cut from
+`main`) adds `dist/` with `git add -f dist`, and the tag points at that commit.
+`main` never gets the `dist/` commit. v0.1.0 was cut before this and has no
+`dist/`, so an app pins v0.2.0 or later.
+
+To cut a release: bump `version` in `package.json` and `package-lock.json` on
+`main`; on `release/vX.Y.Z` run `npm run build`, `npm run typecheck` and
+`npm test`, then `git add -f dist`, commit, and `git tag -a vX.Y.Z`. Pushing
+the branch and the tag is the owner's step.
 
 ## Secrets
 

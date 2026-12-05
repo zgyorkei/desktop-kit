@@ -1,6 +1,6 @@
 {
   "name": "desktop-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The desktop pieces SmakMal, Brick Tracker and BrickBudget share, one subpath per part, so an app imports only what it uses.",
   "author": "zgyorkei",
   "license": "MIT",
