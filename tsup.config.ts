@@ -23,6 +23,8 @@ export default defineConfig({
     'service/index': 'src/service/index.ts',
     // the CLI bin/desktop-kit-service.mjs runs (not an export of its own)
     'service/cli': 'src/service/cli.ts',
+    // the CLI bin/desktop-kit.mjs runs: desktop-kit create (not an export of its own)
+    'create/cli': 'src/create/cli.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,

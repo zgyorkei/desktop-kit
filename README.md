@@ -30,6 +30,9 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 `package.json` when it lands, never as an empty stub.
 
+Beside the parts, `template/` and the `desktop-kit create` command make a new app
+(below, "A new app"); they are no import of their own.
+
 Electron is a peer dependency, optional: the parts that use it import the
 app's own Electron, and the parts that do not need none installed.
 
@@ -1175,6 +1178,61 @@ in the console at once: that stops it everywhere.
 **What it costs.** Per app, each machine reads the lease once a minute and the holder writes it once a minute: about
 3,000 reads and 1,500 writes a day. A claimed run costs two reads and two writes, so an hourly job adds about 50 of
 each. This is well inside Firestore's free quota (50,000 reads and 20,000 writes a day).
+
+## A new app (`desktop-kit create`)
+
+From APPS.TEMPLATE. The user: "any future application made as a proper application". Every new app of the user's
+own starts from `template/`, the layout SmakMal already has:
+
+- the web app at the root, Vite and React with react-router, on its Vercel site, with its server routes in `api/`
+  (`lib/api.ts`, shared with the dev server `server.ts`);
+- the PWA from pwa-kit (`pwa.config.ts`, `src/sw.ts`): installed from Chrome as an app window on the PC and on the
+  phone's home screen, updating itself, with pwa-kit's navigation (a bar under 600 px, a rail from 600, the expanded
+  rail from 1200) and quick actions;
+- Firestore and Google sign-in through `desktop-kit/sync`, with the rules template (`firestore.rules`) and a small
+  example collection (notes);
+- the local service's modules in `service/`: a leased daily job and a local service whose key comes from an
+  environment variable the user sets;
+- a fixed loopback port of its own (below, "Ports"), and secrets read at run time, never built into the page.
+
+On a PC the app follows "The standard: the Chrome app matches the desktop app" (below): `npm run app` opens it in a
+1400 x 900 window in the desktop layout. The stack is the user's pick for the starter after APPS.CHROME.PLAN (a PWA
+on pwa-kit plus the local service), so it has no Electron of its own.
+
+From this folder, once the kit is built:
+
+```powershell
+node bin/desktop-kit.mjs create brick-notes C:\git_personal\brick-notes
+```
+
+Where the kit is a dependency, `npx --no desktop-kit create <name> [folder]` runs the same bin (`--no` keeps npx
+from installing anything). The options: `--title "<title>"` (by default from the name), `--port <port>` (by default
+the next free one below), `--pwa-kit <dir>` (pwa-kit's checkout; by default `PWA_KIT_DIR`, else `pwa-kit` beside
+this folder) and `--no-kits`. The name is lower case letters, digits and hyphens, at most 42, and the folder is made
+if missing and refused unless empty.
+
+It copies `template/` with `__APP_NAME__`, `__APP_TITLE__`, `__APP_PORT__` and `__APP_ENV__` filled in, in the files
+and their names (`gitignore` becomes `.gitignore` and `env.example` becomes `.env.example`: npm pack drops the one
+and this repository's `.gitignore` keeps out the other). Then the kits step packs this kit and pwa-kit into the
+app's `vendor/` (the app's `scripts/kits-refresh.mjs`) and points its `package.json` at the tarballs. **Temporary:**
+until DK.RELEASE tags the kits, the app pins them as `file:vendor/...` tarballs; after it, the tags. It prints the
+next steps; the new app's README holds the person's setup (the Firebase project, the Vercel project and its
+variables, the sign-in domains, the first install, the local service on each PC).
+
+The kit's tests make an app from the template (`test/create.test.ts`); `template/` itself is kept out of the kit's
+type check and `npm test`, since its code needs the app's own packages.
+
+## Ports
+
+Each app has a fixed port on 127.0.0.1 for its dev server and preview, so its origin (the browser's storage, the
+installed app, the local service's origins) never moves. `desktop-kit create` gives a new app the next free port from
+47341 in steps of 10, reading this table, and prints the row to add here.
+
+| App | Port |
+| --- | --- |
+| Brick Tracker | 47321 |
+| SmakMal | 47331 |
+| desktop-kit service | 47380 |
 
 ## Building and testing
 
