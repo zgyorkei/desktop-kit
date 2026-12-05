@@ -25,9 +25,13 @@ Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
 | `desktop-kit/update` | the app's updates without code signing (main process): electron-updater on the app's own feed, a check at start and once a day, the user asked before any download, installed when the app quits and never sooner; on macOS, "a newer version is available" | here |
 | `desktop-kit/update/server` | the feed on the app's own site (a Vercel function or an Express route): only the signed-in owner, each file handed over by a short-lived link into private storage | here |
 | `desktop-kit/scraper` | the one Playwright scraping module (main process): each shop in the browser its rule names (the installed Chrome or Edge, or the Chromium the installer ships), one page at a time at a person's pace, bot checks and cookie banners waited out, one result shape, errors that name the shop and the reason | here |
+| `desktop-kit/service` | the local service the Chrome apps call on 127.0.0.1 (plain node from this repository, started at sign-in): services registered by name and switched on per machine, leased (timed jobs, scrapers) or local, the health route, the origin list | here |
 
 A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 `package.json` when it lands, never as an empty stub.
+
+Beside the parts, `template/` and the `desktop-kit create` command make a new app
+(below, "A new app"); they are no import of their own.
 
 Electron is a peer dependency, optional: the parts that use it import the
 app's own Electron, and the parts that do not need none installed.
@@ -714,6 +718,539 @@ only (`assertElectronBuilder26`, in every `buildInstaller`), and the apps pin `"
 manifest is taken up: **once an app has shipped a signed manifest it must never drop it**, since installs holding
 the key refuse an unsigned one.
 
+## The local service (`desktop-kit/service`)
+
+From CHROME.SERVICE (the user's answer: the service runs on the mini PC and on his own PC, and one of them holds
+each app's lease at a time, CHROME.LEASE). A Chrome app (the web app on its Vercel site, open in Chrome) cannot scrape
+a shop or run a job at four in the morning by itself; a small Node program on the PC does that for it, and the page
+talks to it on `http://127.0.0.1:47380`. It is plain `node` running `bin/desktop-kit-service.mjs` from this
+repository: no packaged exe and no installer (the unsigned-installer rule), so nothing to sign.
+
+- **127.0.0.1 only.** It listens on 127.0.0.1 and nothing else (`0.0.0.0`, `::`, `localhost` and a `host` in the
+  settings are refused before a socket opens), checks the address it got, and answers only a `Host` of
+  `127.0.0.1:<port>` or `localhost:<port>`, so a DNS rebinding page is refused. It refuses to run with a Node
+  inspector flag.
+- **Services by name, each off until it is switched on.** Each app adds its own service (a module). The switch is
+  per machine, in the user's profile, never in a repository. A service that is off is never imported, let alone
+  started.
+- **Two kinds.** `leased`: a timed job or a scraper, which runs only on the machine that holds the app's lease.
+  `local`: answers on this PC only (such as the Claude route), never leased, and starts as soon as it is on.
+- **CORS from a list.** Only the apps' own origins, from a list in the profile, and pages on `http://127.0.0.1` get
+  CORS headers: the one origin is named, never `*`, and no credentials are allowed. Any other origin gets a 403
+  without them.
+- **No browser of its own.** A scraper goes through `desktop-kit/scraper` (Playwright over its pipe). Nothing here
+  starts a browser with a debugging port or attaches to one over CDP.
+
+### Setting it up on both machines
+
+On the user's own PC, in the repository he works in:
+
+```powershell
+cd C:\git_personal\desktop-kit
+npm ci
+npm run build
+node bin/desktop-kit-service.mjs autostart on
+node bin/desktop-kit-service.mjs start
+```
+
+On the mini PC, from a git tag. There is no installer: a new version is a newer tag checked out and built.
+
+```powershell
+git clone https://github.com/zgyorkei/desktop-kit.git C:\desktop-kit
+cd C:\desktop-kit
+git checkout <tag>
+npm ci
+npm run build
+node bin/desktop-kit-service.mjs autostart on
+node bin/desktop-kit-service.mjs start
+```
+
+To move the mini PC to a newer tag:
+
+```powershell
+cd C:\desktop-kit
+node bin/desktop-kit-service.mjs stop
+git fetch --tags
+git checkout <newer tag>
+npm ci
+npm run build
+node bin/desktop-kit-service.mjs start
+```
+
+**At sign-in, the way Skuggbyrån's broker starts.** `autostart on` writes a shortcut in the user's Startup folder
+(`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\desktop-kit service.lnk`). It points to the installed
+`node.exe` with `"<repository>\bin\desktop-kit-service.mjs" start`, runs minimised and works in the repository.
+`start` runs the service in the background, with no window, and returns once it answers. `autostart off` removes
+the shortcut and `autostart status` shows it. It needs no admin rights.
+
+**Or a Task Scheduler entry** in place of the shortcut (one or the other, never both). A sign-in trigger usually
+needs an elevated PowerShell to register:
+
+```powershell
+$node = (Get-Command node).Source
+$action = New-ScheduledTaskAction -Execute $node -Argument '"C:\desktop-kit\bin\desktop-kit-service.mjs" start' -WorkingDirectory 'C:\desktop-kit'
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+Register-ScheduledTask -TaskName 'desktop-kit service' -Action $action -Trigger $trigger
+```
+
+On the user's own PC the folder is `C:\git_personal\desktop-kit` instead.
+`Unregister-ScheduledTask -TaskName 'desktop-kit service'` removes the entry.
+
+### The switch and the services
+
+The settings are one file in the profile, `%LOCALAPPDATA%\desktop-kit\service\service.json`. It is under Local, not
+Roaming, because it belongs to this machine. `DESKTOP_KIT_SERVICE_HOME` moves the folder, and a folder inside a git
+repository is refused. The first start writes the file with a new machine id, the computer's name, nothing
+registered and nothing on. The log is `logs\service.log` in the same folder: it is rotated at about a megabyte, three
+old files are kept, and anything that looks like a credential is redacted. Each service keeps its own files in
+`data\<name>\`.
+
+```json
+{
+  "machine": { "id": "5f0c1a2e-...", "name": "MINI-PC" },
+  "port": 47380,
+  "origins": ["https://lego-tracker.vercel.app"],
+  "services": {
+    "lt-prices": { "module": "C:\\git_personal\\lego-tracker\\service\\prices.mjs", "app": "lego-tracker", "kind": "leased", "on": true },
+    "lt-claude": { "module": "C:\\git_personal\\lego-tracker\\service\\claude.mjs", "app": "lego-tracker", "kind": "local", "on": false }
+  },
+  "lease": "none"
+}
+```
+
+A service is on only with `"on": true`. Any other value, a missing entry, or a module path that is not absolute
+leaves it off (fail closed). An app's service is added once on each machine, and each machine switches it on or off
+for itself:
+
+```powershell
+node bin/desktop-kit-service.mjs services add C:\git_personal\lego-tracker\service\prices.mjs
+node bin/desktop-kit-service.mjs services on lt-prices
+node bin/desktop-kit-service.mjs services list
+node bin/desktop-kit-service.mjs services off lt-prices
+```
+
+`services add` imports the module to read its name, app and kind, without calling its `start`. It registers the
+service off; `--on` switches it on at once. Each change tells a running service to read its settings again, and
+`reload` also loads a module that changed on disk. The other commands are `run` (the service in the foreground),
+`stop`, `status`, `reload`, `services remove <name>`, `log [lines]`, `where` and `help`.
+
+### Origins, and Chrome's prompt
+
+```powershell
+node bin/desktop-kit-service.mjs origins add https://lego-tracker.vercel.app
+```
+
+An origin is https (plain http only on 127.0.0.1 or localhost, for a dev server), with no path and no wildcard, and
+never `*` or `null`. Origins are compared parsed and exact, so `https://lego-tracker.vercel.app.evil.example` does
+not match. A preview deployment has an origin of its own: add it while it is in use and remove it afterwards
+(`origins remove`). Pages on `http://127.0.0.1` (any port) are always answered, since only a program on this PC can
+serve one. A page may use GET, HEAD and POST with `Content-Type` and `Authorization` headers.
+
+Chrome treats an https page calling `127.0.0.1` as a local network request. The service answers the preflight's
+`Access-Control-Request-Private-Network` with `Access-Control-Allow-Private-Network: true`, and newer Chrome versions
+also ask the user once per site for local network access. Allow it for the app's site. A refused prompt shows in the
+page as a failed fetch, and is undone in the site's settings in Chrome.
+
+```ts
+const r = await fetch('http://127.0.0.1:47380/health?app=lego-tracker');
+const health = await r.json();
+if (health.app.holdsLease) {
+  // this PC runs lego-tracker's timed jobs and scrapers
+}
+```
+
+### The health route
+
+`GET /health`, or `HEAD`; any other method gets a 405. It holds no secrets: no token, no settings, no module
+paths, no origins and no folders of the PC. A failed service's error, and a running service's note (below), are
+redacted, with paths replaced by `<path>`.
+
+```json
+{
+  "ok": true,
+  "service": "desktop-kit-service",
+  "version": "0.1.0",
+  "machine": { "id": "5f0c1a2e-...", "name": "MINI-PC" },
+  "startedAt": "2026-11-20T06:00:00.000Z",
+  "lease": { "mode": "solo", "apps": { "lego-tracker": { "holds": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" } } } },
+  "services": [{ "name": "lt-prices", "app": "lego-tracker", "kind": "leased", "state": "running", "since": "2026-11-20T06:00:01.000Z", "note": "the price list is not set" }],
+  "app": { "name": "lego-tracker", "holdsLease": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" } }
+}
+```
+
+`app` is there with `?app=<name>`; with the shared lease it also carries `expiresAt`. A service's `state` is one of:
+
+- `off`;
+- `waiting`: on and leased, with the lease held elsewhere or not known;
+- `starting`, `running` or `stopping`;
+- `failed`: tried again on the next `reload`.
+
+A service may carry a `note` (the one line it set with `ctx.status`, shown after the state by `status`): a running
+service that cannot do its job says why there. It is gone when the service stops or fails.
+
+`/services/<name>/...` reaches a running service's own routes; while the service is not running it answers 503 with
+the state. `/control/stop` and `/control/reload` are for the CLI only. They take POST only, need the token from
+`control.json` (in the profile folder, written at each start), and refuse any request from a page (one with an
+`Origin` or `Sec-Fetch-Site` header).
+
+A service's `http` handler may be `async`. A throw, or a rejected promise, is logged and answers 500
+`{"error":"Server error"}` when nothing was sent yet (the answer is ended when it had begun), and the host and its
+other services go on.
+
+### Writing a service
+
+The app's module default-exports its definition (`defineService` only checks it; a plain object works too). Its top
+level only defines, because it is imported only while the service is on; the work starts in `start`:
+
+```js
+// lego-tracker/service/prices.mjs
+import path from 'node:path';
+import { defineService } from 'desktop-kit/service';
+import { Scraper } from 'desktop-kit/scraper';
+
+export default defineService({
+  name: 'lt-prices',
+  app: 'lego-tracker',
+  kind: 'leased',
+  description: 'the daily price check',
+  start(ctx) {
+    const scraper = new Scraper({ profileRoot: path.join(ctx.dataDir, 'browser') });
+    let last = null;
+    ctx.daily('04:00', async () => {
+      last = await scraper.scrape('https://shop.example/set/10497', ({ page }) => page.evaluate(() => document.title));
+    }, { name: 'prices' });
+    return {
+      stop: () => scraper.close(),
+      // GET http://127.0.0.1:47380/services/lt-prices/last
+      http: (req, res, next) => {
+        if (req.method !== 'GET' || req.url !== '/last') return next();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(last));
+      },
+    };
+  },
+});
+```
+
+The context gives:
+
+- `name`, `app`, `kind` and `machine`;
+- `log`: the service's lines in the service's log;
+- `signal`: aborted when the service stops;
+- `dataDir`: a folder of its own in the profile;
+- `every(ms, job, { name })`: at least a second apart, never two runs at once. A leased service's `every` runs at
+  least a minute apart, once per interval of the clock (the same intervals on both machines), and claims each
+  interval's run through the lease first;
+- `daily('HH:MM', job, { name })`: once a day at or after that local time, also on the first check after the PC
+  wakes past it. A leased service claims each day's run through the lease first, so a hand-over between the machines
+  runs it once. The day is marked before the run, so a failed run waits for the next day instead of looping;
+- `status(note)`: sets the service's one-line note (shown by `status` and the health route), or clears it with no
+  argument. The note is redacted like an error and cut to 200 characters; it is cleared when the service stops or
+  fails. Name what is missing (a setting's name), never a value. A kit older than this one has no `status`, so a
+  module that must run on both calls `ctx.status?.(...)`.
+
+A job's name (lower case letters, digits and hyphens) defaults to `every-<ms>` or `daily-HHMM`; a leased service
+names its jobs when it has two of one kind, since the name is part of the run's record.
+
+- `setCount(n)` and `addCount(n)`: this service's share of its app's number on the tray icon (below), for example
+  the new films a timed job found while no window is open. 0 clears it; nothing happens while the tray is off;
+- `appDataDir`: a folder shared by every service of the app (`apps/<app>` in the profile), for a setting several of
+  them read; `hostUrl`: the host's own address (`http://127.0.0.1:<port>`), for a service that calls another
+  service's routes;
+- `tray`: the service's part of its app's tray menu (below): its own entries, a balloon, a status, the window events,
+  quit and start at sign-in.
+
+A service stops when it is switched off, when its lease goes, or when the service stops: `signal` aborts, its timers
+end and its `stop` is called.
+
+#### Example: SmakMal's reminders
+
+SmakMal's reminder sender is a leased service of the app `smakmal` (`service/sm-reminders.mjs` in the SmakMal
+repository). Every 15 minutes, once per clock interval on whichever machine holds the lease, it POSTs to the
+website's `/api/reminders/run` with `Authorization: Bearer <secret>`. It reads two environment variables at each call
+and keeps neither: `SMAKMAL_URL` (the site's https address) and `SMAKMAL_CRON_SECRET`. With one missing it makes no
+call and says so once, with `ctx.status` and one warning, naming the variable and never a value. A failed call is one
+line in `reminders.log` in the service's `dataDir`, never the secret. The SmakMal README has the steps to register it.
+
+### A service's own entries on the tray menu (CHROME.BT.TRAY-MENU)
+
+`ctx.tray` lets a service of an app the tray names add to that app's menu. Every call does nothing when the tray is off
+or does not name the app (a bad argument still throws), and everything a service set goes when it stops:
+
+- `setEntries(entries)`: replaces the service's entries, 12 at most. An entry is `{ id, text }`, a check box
+  `{ id, text, checked }`, `disabled: true` greys it, `{ sep: true }` is a separator. An id is letters, digits, `_`,
+  `.` and `-` (40 at most) and unique among the service's entries. They sit between the page's quick actions and
+  Changes waiting; on the menu the id is `svc:<service>:<id>`. They are not kept across a restart: `start()` sets them
+  again;
+- `onClick(cb)`: the one handler of a click on one of the service's entries, given the entry's own id. The menu does
+  not toggle a check box itself: the handler changes its setting and calls `setEntries` again with the new state. A
+  handler that throws is logged;
+- `notify(title, text)`: a balloon from the app's icon (Windows' own notification area, 6 seconds); only while the host
+  draws the icon; an empty or blank `text` sends no balloon (Windows refuses one, and it would end the tray host), a
+  warning is logged;
+- `setStatus(text)`: a short state appended to the tooltip (`BrickBudget: 0 new (none) - checking wishlist prices`, 63
+  characters at most); `undefined` clears it;
+- `windowOpen()` and `onWindow(cb)`: whether a window of the app has its page stream open (pwa-kit's
+  `connectService`), and a callback when the first one opens (`true`) and the last one closes (`false`);
+- `quit()`: the app is quit on this PC. Its timed jobs (`every`, `daily`) are held like Pause timed jobs, but the
+  service's entries hide, the tooltip says `(quit)`, and the state is kept in `tray.json`. The tray's Open (the left
+  click, Open, Changes waiting, a quick action) or a window of the app opening ends it. The service itself keeps
+  running, so the routes still answer;
+- `autostart`: `get()` and `set(on)` for start at sign-in, the Startup shortcut `autostart on` writes. The host takes it
+  from the CLI's `run`; a host started from code has none (`get()` is false, `set` throws) unless it is given
+  `autostart: { get, set }`, so a case never touches the Startup folder.
+
+### The tray icon (CHROME.TRAY)
+
+While the service runs, each Chrome app the tray setting names has an icon of its own in the Windows notification
+area (the user's pick A, one icon per app, shown always while the service runs):
+
+- **the number**: the app's notifications as a red number on the icon (1 to 99, then `99+`), and a tooltip such as
+  `BrickBudget: 3 new, 2 changes waiting`. The number is the page's own count plus each service's share
+  (`setCount`); a page that reports its count takes the shares as seen. The counts are kept in `tray.json` in the
+  profile folder, so they survive a restart;
+- **a left click** opens the installed app through pwa-kit/browser's `openApp` with `--app-id`, which brings the
+  window forward when it is open;
+- **the right-click menu**: Open, the page's quick actions, the entries the app's services add (above), the changes
+  waiting for the desktop (a click opens the app), Pause timed jobs (a check box: the app's `every` and `daily` runs
+  are skipped while it is checked, and a skipped day stays unmarked), and Hide this icon until next close (not kept:
+  the icon comes back when the app's last window closes or its number rises). The menu has no Quit of its own: an app
+  that wants one adds it as a service entry that calls `ctx.tray.quit()`.
+
+A quick action picked while a window of the app is open goes to that page as an `action` event and the window is
+brought forward; otherwise the app opens at the action's page (`--app-launch-url-for-shortcuts-menu-item`). Only
+actions of the reporting page's own origin are kept, 8 at most.
+
+The icons are drawn by Windows' own signed PowerShell (System32, hidden) with a NotifyIcon per app, its fixed script
+fed on its stdin: no script file, no `-EncodedCommand`, no compiled code, the way SKB draws its tray. When Explorer
+restarts the icons are added again; a host that ends on its own is started again, 3 times. Off Windows nothing is
+drawn.
+
+The switch is per machine, on by default, but no icon shows until an app is named. On the mini PC, which has no
+desktop to show it on:
+
+```powershell
+node bin/desktop-kit-service.mjs tray off
+```
+
+On the user's PC, one line per app, with the app id from `chrome://apps` (or pwa-kit's install):
+
+```powershell
+node bin/desktop-kit-service.mjs tray app brickbudget <chrome app id> --name BrickBudget
+```
+
+`--icon` takes an `.ico` or `.png` file for the icon (without one, a tile with the name's first letter) and `--color`
+the tile's colour (`#rrggbb`). `tray status` shows the switch, the apps and their counts; `tray app-remove <app>`
+takes an app off. When desktop-kit cannot import `pwa-kit/browser` itself, `tray pwa-kit <folder>` names a built
+pwa-kit's folder (`none` clears it). The setting, in `settings.json`:
+
+```json
+"tray": {
+  "on": true,
+  "apps": { "brickbudget": { "appId": "<32 letters a to p>", "name": "BrickBudget" } }
+}
+```
+
+The page's side is `connectService` from `pwa-kit/service` (pwa-kit 0.6.0). It uses two routes, both under the
+origin list, and both 404 for an app the tray does not name:
+
+- `GET /tray/<app>/events`: an event stream the page holds open while its window is (a `: ping` comment every 25 s;
+  a quick action comes down it as `event: action` with `data: {"id":"...","url":"..."}`);
+- `POST /tray/<app>` with `{ "count": 3, "pending": 2, "actions": [{ "id": "deals", "title": "Open the deals",
+  "url": "https://.../deals" }] }`, each field optional, answered `{ "ok": true }` (a 400 for a body that is not
+  one).
+
+### The lease
+
+The `lease` setting decides where the leased services run:
+
+- `"none"` (the default): no lease, so no leased service runs here (fail closed). Local services still run.
+- `"solo"`: this machine always holds every app's lease. Use it on one machine only: two machines on solo would both
+  run the jobs.
+- `{ "firestore": { "preferred": true, "apps": { ... } } }`: the shared lease (CHROME.LEASE, below). One machine
+  at a time holds each app's lease, the mini PC preferred. This is the setting for the mini PC and the user's PC.
+- `{ "module": "<absolute path>" }`: a lease module of its own. The module exports
+  `createLease({ machine, log, dataDir })`, which returns a `Lease` with `state(app)` (never throws, never waits),
+  `want(app)`, `release(app)`, `claimRun(app, job, slot)`, `onChange(listener)` and `close()`. If the module fails
+  to load there is no lease, and a lease whose state cannot be read counts as not held.
+
+```powershell
+node bin/desktop-kit-service.mjs lease
+node bin/desktop-kit-service.mjs lease solo
+node bin/desktop-kit-service.mjs lease firestore
+node bin/desktop-kit-service.mjs lease module <the lease module's absolute path>
+node bin/desktop-kit-service.mjs lease none
+```
+
+`lease` alone shows the setting. When an app's lease moves to the other machine, this one stops the app's leased
+services and they wait. Local services are not touched.
+
+### The shared lease (Firestore)
+
+From CHROME.LEASE. The leased services (timed jobs, scrapers) run on the mini PC and on the user's PC, on one of
+them at a time. Each app's lease is one Firestore document, `leases/<app>`, in the app's own Firebase project:
+
+```json
+{ "holder": "5f0c1a2e-...", "name": "MINI-PC", "preferred": true, "expiresAt": "2026-11-20T06:03:00Z",
+  "writtenAt": "2026-11-20T06:00:00Z", "wantedBy": null, "wantedName": null, "wantedAt": null }
+```
+
+- **One winner.** A machine that finds the lease free or run out takes it with a compare-and-set: a Firestore
+  commit that holds only if the document is still the version it read (or still missing). Of two machines starting
+  together exactly one wins; the other reads the winner and waits.
+- **Three minutes, renewed each minute.** A hold lasts 3 minutes and the holder renews it every 60 seconds. The
+  holder stops its leased services 15 seconds before its hold runs out if it could not renew, and another machine
+  takes a lease only 15 seconds after it ran out, so the two never overlap even with clocks a few seconds apart.
+- **No stealing.** A live lease is never taken, by either machine.
+- **The mini PC is preferred** (`lease preferred on`, on the mini PC only). When the user's PC holds the lease, the
+  mini PC writes an ask into the document (`wantedBy`) and renews it each minute. The user's PC sees the ask at its
+  next renewal, stops the app's leased services (each `stop` is waited for, up to a minute), and then frees the
+  lease, keeping the ask; the mini PC, which looks every 20 seconds while it asks, takes it. While a fresh ask is
+  there, the user's PC does not take a free lease either. So the user's PC runs the jobs only while the mini PC is
+  off, asleep or cut off.
+- **Switched off, let go.** When the user switches an app's last leased service off on a machine (or removes the
+  app from the shared lease, or stops the service), that machine frees the lease at once instead of letting it run
+  out.
+- **Local services are never leased**; they start as soon as they are on, with or without Firestore.
+
+**Each run once.** A leased timed job claims its run first: one document per run,
+`jobs/<app>/<service>.<job>/<slot>`, where the slot is the day (`2026-11-20`) for `daily` and the interval's start
+(`2026-11-20T060000.000Z`) for `every`. The document is created once, so a run is never made twice: not after a
+hand-over, not when both machines wake past 04:00. It is written `running`, then `done` or `failed`. A failed run may
+be claimed once more (by the next machine that holds the lease, or the next interval's check), two attempts in all;
+a run that is still `running` (its machine crashed or went to sleep in it) is never made again, since it may have
+done its work.
+
+**Fail closed.** With Firestore unreachable (no network, a refused sign-in, a missing database), a leased service
+does not start, and a running one keeps running only until its hold runs out (less the 15 seconds), then stops.
+Nothing runs on a guess. The log says so once, and once more when Firestore can be reached again; the lease is
+tried again every 20 seconds.
+
+**The health route** shows it (no project, no key, no path):
+
+```json
+"lease": { "mode": "firestore", "preferred": true, "apps": { "lego-tracker": {
+  "holds": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" }, "expiresAt": "2026-11-20T06:03:00.000Z", "role": "holder" } } },
+"app": { "name": "lego-tracker", "holdsLease": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" },
+  "expiresAt": "2026-11-20T06:03:00.000Z", "role": "holder" }
+```
+
+This machine's `role` is one of:
+
+- `holder`: it holds the lease and runs the app's leased services;
+- `standby`: another machine holds it (`holder` and `expiresAt` say which and until when), or it is free and about
+  to be taken;
+- `asking`: the preferred machine has asked the holder for it back;
+- `handing-back`: this machine is stopping its services to hand the lease to the preferred one;
+- `unreachable`: Firestore cannot be reached, so nothing leased runs here (fail closed);
+- `unconfigured`: the app has a leased service on but no Firebase project set here (`lease app add`);
+- `off`: no leased service of the app is on here.
+
+#### How Node signs in: a service account key in the profile
+
+The service signs in to the app's own Firebase project as a **service account** made for this alone, with the
+role Cloud Datastore User (`roles/datastore.user`): it reads and writes Firestore documents and can do nothing else in
+the project. Its JSON key lives in the user's profile, `%LOCALAPPDATA%\desktop-kit\service\lease\keys\<app>.json`,
+never in a repository, a package or a log: `lease app add` copies the key there, a key file inside a repository is
+refused, and nothing prints or logs the key or a token (an error says only what Google or Firestore answered). The
+key signs a short-lived token (an hour, Firestore's scope only), which is kept in memory only. No SDK and no new dependency: the
+token is signed with `node:crypto` and Firestore is reached over its REST API.
+
+Why not the user's own Google sign-in: its refresh token would reach everything the user can reach, would have to be
+stored the same way, and is cut off by the user's password changes and Google's session policy, so the jobs would
+stop without warning. A service account can do only Firestore in the app's project, and it can be revoked alone.
+
+**The security rules need no change.** A service account signs in through Google Cloud's IAM, which Firestore's
+security rules do not apply to; the rules apply to the app's web clients only. The web app's rules may keep denying
+`leases/` and `jobs/` to every client (a rule that matches nothing already does).
+
+**Setting it up** (once per app; lego-tracker as the example):
+
+1. In the Google Cloud console for the app's Firebase project (the same project id), IAM and admin, Service
+   accounts: create `desktop-kit-lease`, grant it Cloud Datastore User, then Keys, Add key, JSON. The key is
+   downloaded once. If the organisation forbids key creation (`iam.disableServiceAccountKeyCreation`), the project's
+   owner lifts it for this project.
+2. On the mini PC, with the key file copied over (a USB stick, not a mail or a chat):
+
+```powershell
+node bin/desktop-kit-service.mjs lease app add lego-tracker <the downloaded key.json>
+node bin/desktop-kit-service.mjs lease preferred on
+```
+
+3. On the user's PC, the same, without `preferred`:
+
+```powershell
+node bin/desktop-kit-service.mjs lease app add lego-tracker <the downloaded key.json>
+```
+
+4. Delete the downloaded key file on both machines (`lease app add` says so): the copy in the profile is the one in
+   use. A running service follows each change at once.
+
+`lease app add` takes the project from the key; `--project <id>` overrides it, and `--database <id>` names a database
+other than `(default)`. Run again without the key file, it keeps the copy and changes only those. `lease app remove
+<app>` takes the app out and deletes its key copy; `lease preferred off` makes a machine not preferred. A new key is
+put in with `lease app add` again, after which the old one is deleted in the console. A lost or leaked key is deleted
+in the console at once: that stops it everywhere.
+
+**What it costs.** Per app, each machine reads the lease once a minute and the holder writes it once a minute: about
+3,000 reads and 1,500 writes a day. A claimed run costs two reads and two writes, so an hourly job adds about 50 of
+each. This is well inside Firestore's free quota (50,000 reads and 20,000 writes a day).
+
+## A new app (`desktop-kit create`)
+
+From APPS.TEMPLATE. The user: "any future application made as a proper application". Every new app of the user's
+own starts from `template/`, the layout SmakMal already has:
+
+- the web app at the root, Vite and React with react-router, on its Vercel site, with its server routes in `api/`
+  (`lib/api.ts`, shared with the dev server `server.ts`);
+- the PWA from pwa-kit (`pwa.config.ts`, `src/sw.ts`): installed from Chrome as an app window on the PC and on the
+  phone's home screen, updating itself, with pwa-kit's navigation (a bar under 600 px, a rail from 600, the expanded
+  rail from 1200) and quick actions;
+- Firestore and Google sign-in through `desktop-kit/sync`, with the rules template (`firestore.rules`) and a small
+  example collection (notes);
+- the local service's modules in `service/`: a leased daily job and a local service whose key comes from an
+  environment variable the user sets;
+- a fixed loopback port of its own (below, "Ports"), and secrets read at run time, never built into the page.
+
+On a PC the app follows "The standard: the Chrome app matches the desktop app" (below): `npm run app` opens it in a
+1400 x 900 window in the desktop layout. The stack is the user's pick for the starter after APPS.CHROME.PLAN (a PWA
+on pwa-kit plus the local service), so it has no Electron of its own.
+
+From this folder, once the kit is built:
+
+```powershell
+node bin/desktop-kit.mjs create brick-notes C:\git_personal\brick-notes
+```
+
+Where the kit is a dependency, `npx --no desktop-kit create <name> [folder]` runs the same bin (`--no` keeps npx
+from installing anything). The options: `--title "<title>"` (by default from the name), `--port <port>` (by default
+the next free one below), `--pwa-kit <dir>` (pwa-kit's checkout; by default `PWA_KIT_DIR`, else `pwa-kit` beside
+this folder) and `--no-kits`. The name is lower case letters, digits and hyphens, at most 42, and the folder is made
+if missing and refused unless empty.
+
+It copies `template/` with `__APP_NAME__`, `__APP_TITLE__`, `__APP_PORT__` and `__APP_ENV__` filled in, in the files
+and their names (`gitignore` becomes `.gitignore` and `env.example` becomes `.env.example`: npm pack drops the one
+and this repository's `.gitignore` keeps out the other). Then the kits step packs this kit and pwa-kit into the
+app's `vendor/` (the app's `scripts/kits-refresh.mjs`) and points its `package.json` at the tarballs. **Temporary:**
+until DK.RELEASE tags the kits, the app pins them as `file:vendor/...` tarballs; after it, the tags. It prints the
+next steps; the new app's README holds the person's setup (the Firebase project, the Vercel project and its
+variables, the sign-in domains, the first install, the local service on each PC).
+
+The kit's tests make an app from the template (`test/create.test.ts`); `template/` itself is kept out of the kit's
+type check and `npm test`, since its code needs the app's own packages.
+
+## Ports
+
+Each app has a fixed port on 127.0.0.1 for its dev server and preview, so its origin (the browser's storage, the
+installed app, the local service's origins) never moves. `desktop-kit create` gives a new app the next free port from
+47341 in steps of 10, reading this table, and prints the row to add here.
+
+| App | Port |
+| --- | --- |
+| Brick Tracker | 47321 |
+| SmakMal | 47331 |
+| desktop-kit service | 47380 |
+
 ## Building and testing
 
 ESM and CommonJS builds with their types, by tsup, for Node 22.
@@ -762,3 +1299,11 @@ build: `dist/` committed at the release tag, as shop-teacher does, or the
 
 Never committed: `.env` files, `oauth-client.json`, `app-config.json` and
 `google-session.bin` are in `.gitignore`. An app keeps its own.
+
+## The standard: the Chrome app matches the desktop app
+
+The user, 2026-11-23: "do the same for lego tracker and smakmal, and this should be standard for all future developments for my own applications". On a PC, each of the user's own Chrome apps acts exactly like its desktop app, in looks and in function. The desktop layout shows in a PC-sized window; the phone keeps its own layout.
+
+What a browser cannot do runs in the local service and its tray. Any key the service needs comes from an environment variable the user sets, never from an OS key store. Links to other sites open in a Chrome tab.
+
+Every new app, and every change to an app, for the user's own applications is checked against this standard. Where a desktop feature has no Chrome counterpart yet, the work writes a parity page like the BrickBudget one (CHROME-BT-PARITY-2026-11-23.html, in the orchestrator's reports folder), and every gap becomes a work item after the item it extends.

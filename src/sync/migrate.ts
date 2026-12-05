@@ -182,7 +182,7 @@ export function firestorePorts(
       for (let i = 0; i < paths.length; i += 20) {
         const part = paths.slice(i, i + 20);
         const snaps = await Promise.all(part.map((p) => api.getDocFromServer(api.doc(db, p))));
-        snaps.forEach((snap, j) => out.set(part[j]!, snap.exists() ? snap.data() : null));
+        snaps.forEach((snap, j) => out.set(part[j], snap.exists() ? snap.data() : null));
       }
       return out;
     },

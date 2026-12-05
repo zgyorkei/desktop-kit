@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -25,7 +26,7 @@ describe('inElectron', () => {
 // each test starts plain Node children; on a busy machine that takes longer than vitest's 5 s default
 describe('the built package', { timeout: 60_000 }, () => {
   it('ships ESM and CommonJS builds with their types, for each part', () => {
-    for (const part of ['', 'google-signin/', 'shell/', 'packaging/', 'store/', 'drive/', 'drive/desktop/', 'sync/', 'sync/jobs/', 'sync/migrate/', 'sync/desktop/', 'scraper/', 'update/', 'update/server/']) {
+    for (const part of ['', 'google-signin/', 'shell/', 'packaging/', 'store/', 'drive/', 'drive/desktop/', 'sync/', 'sync/jobs/', 'sync/migrate/', 'sync/desktop/', 'scraper/', 'update/', 'update/server/', 'service/']) {
       for (const f of ['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts']) expect(existsSync(path.join(root, 'dist', `${part}${f}`)), `${part}${f}`).toBe(true);
     }
   });
@@ -83,6 +84,28 @@ describe('the built package', { timeout: 60_000 }, () => {
     expect(node(['--input-type=module', '-e', `const u = await import('desktop-kit/update'); const s = await import('desktop-kit/update/server'); ${probe}`])).toBe(want);
     for (const part of ['update/', 'update/server/']) {
       for (const f of ['index.js', 'index.cjs']) expect(readFileSync(path.join(root, 'dist', `${part}${f}`), 'utf8'), `${part}${f}`).not.toMatch(/(from\s*|require\(\s*|import\(\s*)['"]electron(-updater)?['"]/);
+    }
+  });
+
+  it('resolves desktop-kit/service by its name from CommonJS and ESM, and its CLI runs from the bin script with plain node', () => {
+    const probe = 'console.log(typeof s.startServiceHost, typeof s.defineService, s.LOOPBACK, s.DEFAULT_PORT)';
+    const want = 'function function 127.0.0.1 47380';
+    expect(node(['-e', `const s = require('desktop-kit/service'); ${probe}`])).toBe(want);
+    expect(node(['--input-type=module', '-e', `const s = await import('desktop-kit/service'); ${probe}`])).toBe(want);
+    const home = mkdtempSync(path.join(os.tmpdir(), 'dk-service-bin-'));
+    try {
+      const where = execFileSync(process.execPath, [path.join(root, 'bin', 'desktop-kit-service.mjs'), 'where'], {
+        cwd: root, encoding: 'utf8', env: { ...process.env, DESKTOP_KIT_SERVICE_HOME: home },
+      }).trim();
+      expect(where).toBe(home);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+    // the service's scrapers go through desktop-kit/scraper: its built files load no Playwright and attach to no browser
+    for (const f of ['index.js', 'index.cjs', 'cli.js', 'cli.cjs']) {
+      const text = readFileSync(path.join(root, 'dist', 'service', f), 'utf8');
+      expect(text, f).not.toMatch(/(from\s*|require\(\s*|import\(\s*)['"]playwright(-core)?['"]/);
+      expect(text, f).not.toMatch(/connectOverCDP|remote-debugging|_electron/);
     }
   });
 

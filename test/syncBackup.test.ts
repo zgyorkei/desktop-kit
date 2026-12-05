@@ -35,7 +35,7 @@ describe('the backup on this PC', () => {
     await w.open(UID);
     expect(w.put(copyOf(5)).error).toBeNull();
     await w.flush();
-    expect(JSON.parse(fs.readFileSync(stateFile(), 'utf8')).collections['kitchens/k1/items'].i4).toEqual({ name: 'item 4' });
+    expect((JSON.parse(fs.readFileSync(stateFile(), 'utf8')) as SyncCopy).collections['kitchens/k1/items'].i4).toEqual({ name: 'item 4' });
     expect(w.status()).toMatchObject({ store: 'gen-lang-client-0703223976~ai-studio-3518b938', account: UID, count: 5, held: null });
   });
 
@@ -67,7 +67,7 @@ describe('the backup on this PC', () => {
     expect(w.put(copyOf(0)).held).toMatchObject({ removed: 10, incoming: 0 });
     w.confirmHeld();
     await w.flush();
-    expect(JSON.parse(fs.readFileSync(stateFile(), 'utf8')).collections['kitchens/k1/items']).toEqual({});
+    expect((JSON.parse(fs.readFileSync(stateFile(), 'utf8')) as SyncCopy).collections['kitchens/k1/items']).toEqual({});
   });
 
   it('holds an empty copy over a small backup instead of refusing it with no way to confirm', () => {
@@ -100,7 +100,7 @@ describe('the backup on this PC', () => {
     const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
     handleBackupIpc({ handle: (c, fn) => void handlers.set(c, fn) }, w);
     expect([...handlers.keys()].sort()).toEqual(Object.values(BACKUP_CHANNELS).sort());
-    const bridge = backupBridge(async (c, ...a) => handlers.get(c)!({}, ...a));
+    const bridge = backupBridge((c, ...a) => Promise.resolve(handlers.get(c)!({}, ...a)));
     expect((await bridge.put(copyOf(2))).count).toBe(2);
     expect((await bridge.status()).account).toBe(UID);
   });
@@ -111,7 +111,7 @@ describe('the backup on this PC', () => {
     const w = writer();
     const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
     handleBackupIpc({ handle: (c, fn) => void handlers.set(c, fn) }, w);
-    const bridge = backupBridge(async (c, ...a) => handlers.get(c)!({}, ...a));
+    const bridge = backupBridge((c, ...a) => Promise.resolve(handlers.get(c)!({}, ...a)));
     // page: open this account's backup, then feed it from the listeners
     expect((await bridge.open(FIREBASE_UID)).account).toBe(FIREBASE_UID);
     const statuses: Array<{ error: string | null }> = [];
@@ -127,7 +127,8 @@ describe('the backup on this PC', () => {
     await w.flush();
     expect(statuses).toEqual([expect.objectContaining({ error: null, count: 1 })]);
     const file = path.join(root, `${STORE.projectId}~${STORE.databaseId}`, FIREBASE_UID, 'state.json');
-    expect(JSON.parse(fs.readFileSync(file, 'utf8')).collections[`users/${FIREBASE_UID}/entries`].rent).toEqual({ amount: 500 });
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as { collections: Record<string, Record<string, unknown>> };
+    expect(saved.collections[`users/${FIREBASE_UID}/entries`].rent).toEqual({ amount: 500 });
   });
 
   it('opens only an account id that is safe as a folder name', async () => {

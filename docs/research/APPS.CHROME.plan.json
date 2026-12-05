@@ -1,0 +1,128 @@
+{
+  "source": "APPS.CHROME.PLAN (docs/research/APPS.CHROME.md), brought in line with the user's eight answers of 2026-11-20 by APPS.CHROME.ITEMS. Added to the store by APPS.CHROME.ITEMS with aao items add --file.",
+  "items": [
+    {
+      "key": "CHROME.KIT",
+      "title": "A shared Chrome launcher: Chrome first, Edge when Chrome is absent, one window per installed app",
+      "repos": ["C:/git_personal/pwa-kit"],
+      "complexity": 2,
+      "minutes": 60,
+      "after": [],
+      "prompt": "Repository: C:/git_personal/pwa-kit (commit locally, never push). Move the Chrome launcher that Skuggbyran uses into a shared module: appBrowser(deps: {chrome?, edge?, find?}) returns the installed Chrome first and Microsoft Edge when Chrome is absent (the code is in commit a32a92d on branch item/SKB.V1.CHROME-APP of C:/git_accenture/ai-agent-orchestrator, src/windowLaunch.ts; read it there with git show, do not check that branch out in its main checkout). Add openApp({url, appId, width, height}) that starts the browser with --app=<url> (or --app-id for an installed app), --window-size and --profile-directory, never a debugging flag (refuse any argument that starts with --remote-debugging or --inspect). Tests: the Chrome-first and Edge-fallback choice with fake finders, and a refusal of debugging flags. Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.SM.INSTALL",
+      "title": "SmakMal opens as a Chrome app: installed from its Vercel site, one window, the same behaviour",
+      "repos": ["C:/git_personal/smakmal"],
+      "complexity": 3,
+      "minutes": 90,
+      "after": ["CHROME.KIT", "SM.PWA.ON-KIT"],
+      "prompt": "Repository: C:/git_personal/smakmal (commit locally, never push). The user's answer: each app is served from its own Vercel site, installed from there as a Chrome app (Chrome first, Edge when Chrome is absent). SmakMal's website is already its PWA (after SM.PWA.ON-KIT, pwa-kit's manifest and service worker). Add a small install step: a script-free launch helper that opens https://<the site> with the shared launcher (CHROME.KIT's openApp from pwa-kit) as an installed app with its own app-id. The install steps on the page say: open the site in Chrome, install from the address bar, then the launcher. Firestore's persistent cache works in the browser (IndexedDB): turn it on for the web build if the desktop build alone had it, and say so in the notes. Nothing is packaged, no Electron code is removed in this item (CHROME.RETIRE does that, after the user's live check). Keep the sign-in and the Gemini /api unchanged; the local Claude route is CHROME.SM.CLAUDE, not this item. Tests and typecheck green; npm run lint and npm run build last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.LT.INSTALL",
+      "title": "Brick Tracker opens as a Chrome app: installed from its Vercel site, one window, sign-in and offline unchanged",
+      "repos": ["C:/git_personal/lego-tracker"],
+      "complexity": 3,
+      "minutes": 90,
+      "after": ["CHROME.KIT", "LT.PWA.ON-KIT"],
+      "prompt": "Repository: C:/git_personal/lego-tracker (commit locally, never push). Brick Tracker's site on Vercel is its PWA (after LT.PWA.ON-KIT). Add the same install step as SmakMal's: the shared launcher (openApp from pwa-kit, CHROME.KIT) opens the site as an installed Chrome app with its own app-id, Chrome first and Edge when Chrome is absent. Sign-in (Firebase, the browser flow), offline reading from the Firestore cache and the install steps stay unchanged. The desktop/ folder is not removed in this item (CHROME.RETIRE does that, after the user's live check). Tests and typecheck green; npm run lint and npm run build last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.BT.INSTALL",
+      "title": "BrickBudget opens as a Chrome app: installed from its Vercel site, one window, Move and undo intact",
+      "repos": ["C:/git_personal/budget-tracker"],
+      "complexity": 3,
+      "minutes": 90,
+      "after": ["CHROME.KIT", "BT.PWA.ACTIONS"],
+      "prompt": "Repository: C:/git_personal/budget-tracker (commit locally, never push). BrickBudget's site on Vercel is its PWA (after BT.PWA.ACTIONS, pwa-kit's manifest and service worker). Add the same install step: the shared launcher (openApp from pwa-kit, CHROME.KIT) opens the site as an installed Chrome app with its own app-id, Chrome first and Edge when Chrome is absent. Sign-in (the lasting sign-in of BT.SIGNIN-LASTS) and the install steps stay unchanged. MOVE AND UNDO MUST SURVIVE (the user's rule; the feature exists only in BrickBudget): BT.MOVE.WEB is on the web path (src/web/webMove.ts, src/components/MoveUndo.tsx, src/services/moveUndo.ts, expenseMove, test/webMove.test.ts, test/moveUndo.test.ts, test/expenseMove.test.ts). Add a test that the web entry (src/web/WebApp.tsx) reaches the move and the undo with no electron/ import and no window.electron or IPC call in that path, and run the three existing move tests green. If any part of Move and undo is reachable only through the Electron desktop or Drive path (look in src/services/webSync.ts), name it in your report and fix it on the web path in this item. The electron/ folder is not removed in this item. Tests and typecheck green; npm run lint and npm run build last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.SERVICE",
+      "title": "A small local Node service started at sign-in, on 127.0.0.1 only, with the per-machine switch (mini PC and the user's PC)",
+      "repos": ["C:/git_personal/desktop-kit"],
+      "complexity": 4,
+      "minutes": 150,
+      "after": [],
+      "prompt": "Repository: C:/git_personal/desktop-kit (commit locally, never push). The user's answer: the local service runs on the mini PC and on his own PC (one holds the lease at a time, CHROME.LEASE). Build the local service that the Chrome apps use for scraping and timed jobs: a plain Node program (not a packaged exe; the unsigned-installer rule applies), listening on 127.0.0.1 only, started at sign-in the way Skuggbyran's broker starts (a Task Scheduler entry or a Startup entry that runs node on a script in the repository; the README gives the steps for both machines, and that the mini PC takes the service from a git tag, no installer). Its services are registered by name (each app adds its own), and each service is on or off through a per-machine switch (a file in the user's profile, never in the repository; this item carries what DK.SERVICES-SWITCH and APPS.SERVICES would have given, so it does not wait for them). A service declares one of two kinds: 'leased' (a timed job or a scraper, runs only on the machine that holds the lease, see CHROME.LEASE) or 'local' (answers only on this PC, such as the Claude route, never leased). Provide: start, stop, status, a log file, a health route for the Chrome app (GET only, no secrets in responses, says which machine and whether it holds the lease). It never starts a browser with a debugging port and never uses connectOverCDP; scrapers run through desktop-kit/scraper (Playwright over its pipe). CORS: only the apps' own Vercel origins and 127.0.0.1, set from a list in the profile. Tests: the switch, the health route, the refusal to bind anything but 127.0.0.1, the origin check, and that a disabled service never starts. Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.LEASE",
+      "title": "One machine at a time runs the timed jobs and the scraper: a lease in Firestore, the other takes over when the first is off",
+      "repos": ["C:/git_personal/desktop-kit"],
+      "complexity": 4,
+      "minutes": 120,
+      "after": ["CHROME.SERVICE"],
+      "prompt": "Repository: C:/git_personal/desktop-kit (commit locally, never push). The decision (APPS.CHROME.md section 3): the service runs on the mini PC and on the user's PC, and the leased services (timed jobs and scrapers) run on ONE machine at a time. Build the lease: a Firestore document per app (leases/<app>), written by a transaction (compare and set): { holder: <machine id, a random id kept in the profile>, name: <machine name>, expiresAt }. The holder renews every 60 s and the lease lasts 3 min; a machine that finds the lease free or expired takes it in a transaction, so two machines starting together get exactly one winner. Preference: the mini PC is the preferred holder (a profile setting 'preferred: true'); the user's PC takes the lease only when it is free, and gives it up (stops its leased services, releases the lease) when the preferred machine asks for it or when the user switches the service off; it never steals a live lease. A timed job also claims its own run slot in the same way before it runs (jobs/<app>/<job>/<date or slot>, created once, a transaction that fails if it exists), so a job never runs twice even if two machines briefly both think they hold the lease; the slot is released as failed when the job fails so the next machine may retry once. Fail closed: when Firestore cannot be reached the leased services do not start and a running one stops at the lease's expiry; 'local' services (the Claude route) are never leased. The health route reports holder, expiry and this machine's role. Credentials: the lease uses the app's own Firebase project; how the Node process signs in (a service account file in the user's profile, never in the repository, a package or a log, or the owner's refresh token kept there) is decided in this item and written in the README; no credential is written anywhere else. Firestore rules are not changed (a rules change is published by the user): if the rules block it, report the exact rule needed. Tests with the Firestore calls faked: one winner of two starts, takeover after expiry, no steal of a live lease, preferred hand-back, the slot never taken twice, fail closed. Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.LT.REFRESH",
+      "title": "Brick Tracker's 04:00 refresh and shop scraper run in the local service, not in an Electron window",
+      "repos": ["C:/git_personal/lego-tracker"],
+      "complexity": 4,
+      "minutes": 150,
+      "after": ["CHROME.SERVICE", "CHROME.LEASE", "CHROME.LT.INSTALL", "APPS.SCRAPER"],
+      "prompt": "Repository: C:/git_personal/lego-tracker (commit locally, never push). Move the 04:00 refresh (desktop/src/App.tsx around line 776, and the scraper in desktop/src/scraper/engine.ts) into a leased service registered with the local service (CHROME.SERVICE and CHROME.LEASE in desktop-kit): it runs on the machine that holds the lease, claims its 04:00 run slot first, and uses desktop-kit/scraper (installed Edge or Chrome, or the staged Chromium; Playwright over its pipe, never a debugging port, never _electron.launch). The Chrome app shows the last refresh, which machine ran it, and a Refresh now button that calls the health-checked route on 127.0.0.1 (or says the service is not running on this PC and that the lease holder runs it). Results go to Firestore as today. The desktop/ Electron window is not removed in this item. Tests with fixture pages on 127.0.0.1 (run as one heavy job: node C:/git_accenture/ai-agent-orchestrator/out/cli/aao.cjs run --heavy -- <test command>). Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.BT.JOBS",
+      "title": "BrickBudget's price checks and lookups run in the local service; the movie check and deal alerts on Vercel",
+      "repos": ["C:/git_personal/budget-tracker"],
+      "complexity": 4,
+      "minutes": 180,
+      "after": ["CHROME.SERVICE", "CHROME.LEASE", "CHROME.BT.INSTALL", "BT.NOTIFY.PUSH-BASE", "BT.NOTIFY.MOVIES", "BT.NOTIFY.DEALS"],
+      "prompt": "Repository: C:/git_personal/budget-tracker (commit locally, never push). Split BrickBudget's background work out of electron/background.cjs: (1) the shop lookups and price checks (electron/productLookup.cjs, shopSearch.cjs, arukereso.cjs) run as a leased service in the local service (CHROME.SERVICE, CHROME.LEASE), using desktop-kit/scraper; (2) the movie check (src/services/movies.ts, TMDB) and the deal alerts (src/services/dealNotifications.ts) run as Vercel functions on a schedule, with Web Push through pwa-kit push/server (404/410 treated as gone). No credential is written in code or in a file in the repository; keys stay in Vercel's environment and the local profile. Move and undo is not touched. The electron/ folder is not removed in this item. Tests with fixture pages on 127.0.0.1 and mocked TMDB; heavy browser tests as one job (node C:/git_accenture/ai-agent-orchestrator/out/cli/aao.cjs run --heavy -- <test command>). Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.SM.CLAUDE",
+      "title": "SmakMal's Claude route kept on the user's PC: the local service answers /api with it where a local Claude login exists",
+      "repos": ["C:/git_personal/smakmal"],
+      "complexity": 3,
+      "minutes": 90,
+      "after": ["CHROME.SERVICE", "CHROME.SM.INSTALL"],
+      "prompt": "Repository: C:/git_personal/smakmal (commit locally, never push). The user's answer: keep the Claude route on the PC via the local service. The local service (CHROME.SERVICE, a 'local' service, never leased) answers SmakMal's /api with the Claude route (the same route SM.CLAUDE-LOCAL builds in lib/server-api.ts) when a local Claude login exists on that PC, and otherwise says it is not available. The Chrome app calls the local service on 127.0.0.1 when it is up and answers there, and the website's /api (Gemini, SM.SEC-KEY) when it is not. On the mini PC the service has no Claude login and the route stays off (decision 3 of 2026-11-17). Never a key or a credential in code, a package or a log; no credential file is copied to any other machine. Tests with the credential route stubbed. Typecheck, lint and build green. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.DATA",
+      "title": "The one-time data moves: Brick Tracker's local files into Firestore, BrickBudget's Drive data (Move and undo history too) into its Firestore project",
+      "repos": ["C:/git_personal/lego-tracker", "C:/git_personal/budget-tracker"],
+      "complexity": 4,
+      "minutes": 150,
+      "after": ["CHROME.LT.INSTALL", "CHROME.BT.INSTALL"],
+      "prompt": "Repository: C:/git_personal/lego-tracker (commit locally, never push); then the same for C:/git_personal/budget-tracker in its own commit. It does not wait for the SYNC.ON-KIT items: the Chrome app reads Firestore from the browser. Brick Tracker: an import in the Chrome app's first run ('import from this PC') reads the local file store (desktop-kit store, files.ts export) into Firestore once, with a marker in Firestore so it never imports twice; the Drive mailbox is not read (dropped by the user's pick). BrickBudget: a one-time import of the Drive data (the data webSync.ts reads) into its own Firestore project, INCLUDING the Move and undo history (the move records in src/types/finance.ts and src/services/moveUndo.ts), so an undo made after the import still works on a move made before it; Drive is left untouched, kept as a backup until the user says drop. Firestore rules are not changed (a rules change is published by the user). The user runs each import once at his PC (CHROME.LIVE-CHECK). No credential in code or logs. Tests with the Firestore calls mocked, one that imports a move and undoes it. Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.BADGE",
+      "title": "The icon counts: new films, deals and magazines on the installed Chrome app's icon (Badging API)",
+      "repos": ["C:/git_personal/pwa-kit", "C:/git_personal/budget-tracker"],
+      "complexity": 2,
+      "minutes": 45,
+      "after": ["CHROME.BT.INSTALL", "BT.NOTIFY.DESIGN"],
+      "prompt": "Repository: C:/git_personal/pwa-kit (commit locally, never push). Add a small badge module: setBadge(count) and clearBadge() around navigator.setAppBadge and navigator.clearAppBadge, with feature detection (no badge where the API is absent, such as iPhone home screens, and no error). Tests with a fake navigator. Then BrickBudget uses it for the count of new films and current deals (BT.NOTIFY.MOVIES, BT.NOTIFY.DEALS) in a separate commit in C:/git_personal/budget-tracker, in the look BT.NOTIFY.DESIGN settled (read what the user picked there). Typecheck and tests last. Commit only this item's files with the key in the message. No em or en dash."
+    },
+    {
+      "key": "CHROME.LIVE-CHECK",
+      "title": "The user's own live check of all three Chrome apps: install, sign in, the data shows, a refresh runs, the lease hands over",
+      "repos": [],
+      "complexity": 1,
+      "minutes": 30,
+      "after": ["CHROME.SM.INSTALL", "CHROME.LT.INSTALL", "CHROME.BT.INSTALL", "CHROME.SERVICE", "CHROME.LEASE", "CHROME.LT.REFRESH", "CHROME.BT.JOBS", "CHROME.SM.CLAUDE", "CHROME.DATA", "CHROME.BADGE"],
+      "blockedBy": "the user's own live check of all three Chrome apps, at his PC and the mini PC (he says in M's chat what he saw)",
+      "blockedKind": "user",
+      "needs": ["attention"],
+      "prompt": "The user does this check himself; no agent launches a browser with a debugging port or a freshly packaged exe. For each Chrome app (SmakMal, Brick Tracker, BrickBudget): install it from its Vercel site in Chrome (Edge when Chrome is absent), sign in, check the data is there; for BrickBudget make a Move and then Undo it, and run the one-time import once; run one refresh or price check through the local service on the mini PC; start the service on his own PC and see that it does NOT run the timed jobs while the mini PC holds the lease; switch the mini PC's service off and see his PC take the lease within about 3 minutes; and check SmakMal's Claude route answers on his PC. Report the result through M's chat; the agent records the user's words and closes the item only on them. No em or en dash."
+    },
+    {
+      "key": "CHROME.RETIRE",
+      "title": "The Electron builds and their updater retired from the three apps, after the user's live check of all three",
+      "repos": ["C:/git_personal/desktop-kit", "C:/git_personal/smakmal", "C:/git_personal/lego-tracker", "C:/git_personal/budget-tracker"],
+      "complexity": 3,
+      "minutes": 90,
+      "after": ["CHROME.LIVE-CHECK"],
+      "blockedBy": "the user's live check of all three Chrome apps (CHROME.LIVE-CHECK) and his go on the retirement",
+      "blockedKind": "user",
+      "needs": ["attention"],
+      "prompt": "Repository: C:/git_personal/desktop-kit (commit locally, never push), then each app's own repository in its own commit (smakmal, lego-tracker, budget-tracker). The user's answer: retire the Electron builds. Remove the Electron builds and their packaging scripts, the electron-updater wiring (desktop-kit/update) and the desktop-only sign-in (desktop-kit google-signin) from the three apps, and the Electron shell and installer packaging in desktop-kit that no app uses any more. Keep the local service, the lease, the scraper and the store's export. BEFORE deleting budget-tracker's electron/ folder, list every file under src/ that imports from it or uses window.electron, and prove with the existing tests (test/webMove.test.ts, test/moveUndo.test.ts, test/expenseMove.test.ts) that Move and undo still passes after the removal. Nothing is packaged, no installer is built, no freshly packaged exe is launched. Typecheck, tests, lint and build last in each repository. Commit only this item's files with the key in the message. No em or en dash."
+    }
+  ]
+}

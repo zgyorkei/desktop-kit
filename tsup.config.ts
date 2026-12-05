@@ -20,6 +20,11 @@ export default defineConfig({
     'scraper/index': 'src/scraper/index.ts',
     'update/index': 'src/update/index.ts',
     'update/server/index': 'src/update/server-index.ts',
+    'service/index': 'src/service/index.ts',
+    // the CLI bin/desktop-kit-service.mjs runs (not an export of its own)
+    'service/cli': 'src/service/cli.ts',
+    // the CLI bin/desktop-kit.mjs runs: desktop-kit create (not an export of its own)
+    'create/cli': 'src/create/cli.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,

@@ -1,0 +1,162 @@
+import type { ApiHandler } from '../shell/server';
+import type { LeaseHolder } from './lease';
+import type { Logger } from './log';
+import { assertName, type ServiceKind } from './profile';
+
+// What an app hands the service: a module whose default export (or `service` export) is a ServiceDefinition. The
+// module is imported only while the switch has the service on, so its top level only defines; the work starts in
+// start(). A scraper reads its pages through desktop-kit/scraper (Playwright over its pipe), never a browser of its own
+// with a debugging port.
+
+/** One entry a service puts on its app's tray menu: a plain item, a check box (`checked` set), or a separator. */
+export type TrayEntry = { id: string; text: string; checked?: boolean; disabled?: boolean } | { sep: true };
+
+/**
+ * A service's part of its app's tray menu (CHROME.BT.TRAY-MENU). Every call does nothing when the tray is off or does not
+ * name the app. The entries sit on the menu between the page's quick actions and "Changes waiting", and go when the
+ * service stops; they are not kept across a restart, so start() sets them again.
+ */
+export interface ServiceTray {
+  /** Replaces this service's entries (at most 12, ids of letters, digits, "_", "." and "-" up to 40 long, each id once). */
+  setEntries(entries: TrayEntry[]): void;
+  /** The one handler of a click on one of this service's entries (given the entry's id); a check box is not toggled by the menu, so set the entries again. */
+  onClick(cb: (id: string) => unknown): void;
+  /** A balloon from the app's icon (Windows' own notification area). */
+  notify(title: string, text: string): void;
+  /** A short state in the icon's tooltip ("checking wishlist prices"); undefined clears it. */
+  setStatus(text: string | undefined): void;
+  /** Whether a window of the app has its stream open (pwa-kit's connectService). */
+  windowOpen(): boolean;
+  /** Called when the first window of the app opens (true) and when the last one closes (false). */
+  onWindow(cb: (open: boolean) => void): void;
+  /**
+   * Quit the app's part of the service on this PC: its timed jobs are held (paused is a separate check box), its service
+   * entries hide and the tooltip says so, until the tray's Open, or a window of the app opening, ends it. Kept across restarts.
+   */
+  quit(): void;
+  /** Start at sign-in (the service's Startup shortcut); set throws where the host has no autostart. */
+  autostart: AutostartControl;
+}
+
+/** Whether the service starts at sign-in on this PC, and the switch for it (the host's: the Startup shortcut `autostart on` writes). */
+export interface AutostartControl {
+  get(): boolean;
+  set(on: boolean): void | Promise<void>;
+}
+
+export interface ServiceContext {
+  name: string;
+  app: string;
+  kind: ServiceKind;
+  machine: LeaseHolder;
+  /** The service's lines in the service's log. */
+  log: Logger;
+  /** Aborted when the service is stopped (switched off, the lease lost, the service stopping). */
+  signal: AbortSignal;
+  /** A folder of the service's own in the profile (its state, a scraper's browser profiles). */
+  dataDir: string;
+  /** A folder shared by every service of the app (a setting several of them read), in the profile. */
+  appDataDir: string;
+  /** The host's own address (http://127.0.0.1:<port>), for a service that calls another service's routes. */
+  hostUrl: string;
+  /** The app's tray menu, its notifications, its window and quit (see ServiceTray). */
+  tray: ServiceTray;
+  /**
+   * Runs `job` every `ms` (at least a second), never two at once, until the service stops. For a leased service `ms` is
+   * at least a minute: the job runs once per interval of the clock (the same intervals on every machine), and each run
+   * is claimed through the lease first, so a hand-over between machines neither repeats nor doubles a run. The job's
+   * name (lower case letters, digits, hyphens; default "every-<ms>") names its runs in the lease.
+   */
+  every(ms: number, job: (signal: AbortSignal) => unknown, options?: { name?: string }): void;
+  /**
+   * Runs `job` once a day at or after `at` (local "HH:MM"), also on the first check after the PC wakes past it. For a
+   * leased service each day's run is claimed through the lease first, so a hand-over between machines runs it once; a
+   * run that fails may be made once more by the next machine. The job's name defaults to "daily-HHMM".
+   */
+  daily(at: string, job: (signal: AbortSignal) => unknown, options?: { name?: string }): void;
+  /**
+   * Sets the service's one-line note, shown next to its state by `status` and by the health route (a job that cannot
+   * run says why here, for example a missing setting). The note is redacted like an error (no credential, no folder of
+   * this PC) and cut to 200 characters; no argument (or an empty one) clears it. It is cleared when the service stops
+   * or fails, and ignored once the service has been told to stop. Name what is missing, never a value.
+   */
+  status(note?: string): void;
+  /**
+   * Sets this service's share of its app's count on the tray icon (a whole number, 0 clears it), e.g. the new films a
+   * timed job found while no window is open. The app's count is the page's own count plus every service's share; a
+   * page that reports its count takes the shares as seen (they go back to 0). Nothing happens when the tray is off.
+   */
+  setCount(n: number): void;
+  /** Adds to this service's share of its app's tray count (see setCount). */
+  addCount(n: number): void;
+}
+
+/**
+ * A service's route handler: an ApiHandler that may also be async. A throw, or a rejected promise, is logged and answers
+ * 500 (the answer is ended when it had begun); it never ends the host.
+ */
+export type ServiceHttpHandler = (...args: Parameters<ApiHandler>) => void | Promise<void>;
+
+/** A started service: what to call to stop it, and its routes (mounted at /services/<name>/). */
+export interface RunningService {
+  stop?(): void | Promise<void>;
+  http?: ServiceHttpHandler;
+}
+
+export interface ServiceDefinition {
+  /** The name it is registered and switched by (lower case, digits, hyphens). */
+  name: string;
+  /** The app it belongs to: its lease is the app's. */
+  app: string;
+  /** 'leased': a timed job or a scraper, runs only where the app's lease is held. 'local': answers on this PC, never leased. */
+  kind: ServiceKind;
+  description?: string;
+  start(context: ServiceContext): RunningService | void | Promise<RunningService | void>;
+}
+
+/** Checks a definition and returns it (a service module's default export). */
+export function defineService<T extends ServiceDefinition>(definition: T): T {
+  assertDefinition(definition);
+  return definition;
+}
+
+export function assertDefinition(d: unknown): asserts d is ServiceDefinition {
+  if (typeof d !== 'object' || d === null) throw new Error('desktop-kit/service: a service definition is an object');
+  const def = d as Partial<ServiceDefinition>;
+  assertName(def.name);
+  assertName(def.app, 'app');
+  if (def.kind !== 'leased' && def.kind !== 'local') {
+    throw new Error(`desktop-kit/service: the service ${def.name} declares the kind ${JSON.stringify(def.kind)}, not "leased" or "local"`);
+  }
+  if (typeof def.start !== 'function') throw new Error(`desktop-kit/service: the service ${def.name} has no start()`);
+}
+
+/** The definition a service module exports (its default export, or `service`). */
+export function definitionOf(mod: unknown): ServiceDefinition {
+  const m = mod as { default?: unknown; service?: unknown };
+  const d = m?.default ?? m?.service;
+  assertDefinition(d);
+  return d;
+}
+
+const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** Throws unless `at` is a local time as "HH:MM". */
+export function assertTimeOfDay(at: string): void {
+  if (!HHMM.test(at)) throw new Error(`desktop-kit/service: ${JSON.stringify(at)} is not a time of day as HH:MM`);
+}
+
+/** The local day ("YYYY-MM-DD") of a moment. */
+export function localDay(at: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`;
+}
+
+/** The day whose run of a daily job at `at` is due at `now`, or null (before the time, or the day's run done). */
+export function dueDay(now: Date, at: string, lastDay: string | undefined): string | null {
+  assertTimeOfDay(at);
+  const [h, m] = at.split(':').map(Number) as [number, number];
+  const today = localDay(now);
+  if (lastDay === today) return null;
+  return now.getHours() * 60 + now.getMinutes() >= h * 60 + m ? today : null;
+}
