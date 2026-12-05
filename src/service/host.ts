@@ -77,6 +77,8 @@ export interface HealthService {
   since: string;
   /** Why it failed: redacted, without this PC's folders. */
   error?: string;
+  /** The note the running service set with ctx.status(): redacted, without this PC's folders. */
+  note?: string;
 }
 
 /** The health route's answer. Holds no settings, no module paths, no origins and no token. */
@@ -124,6 +126,8 @@ interface Slot {
   state: ServiceState;
   since: number;
   error?: string;
+  /** The note the service set with ctx.status(); gone once the slot is not starting or running. */
+  note?: string;
   running?: RunningService;
   abort?: AbortController;
   timers: Set<NodeJS.Timeout>;
@@ -218,6 +222,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     if (slot.state !== state) slot.since = now().getTime();
     slot.state = state;
     slot.error = error;
+    if (state !== 'starting' && state !== 'running') slot.note = undefined;
   };
 
   const loadDefinition = async (name: string): Promise<ServiceDefinition> => {
@@ -278,6 +283,11 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       log: slog,
       signal,
       dataDir,
+      status(note) {
+        // a job that outlives its service (or a stopped one's late call) never writes a note on the next run's slot
+        if (signal.aborted) return;
+        slot.note = typeof note === 'string' && note.trim() ? publicMessage(note) : undefined;
+      },
       appDataDir,
       get hostUrl() { return `http://${LOOPBACK}:${port}`; },
       tray: tray.forService(def.app, def.name, autostart),
@@ -515,6 +525,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       if (appName) out.app = appName;
       if (kind) out.kind = kind;
       if (s.error) out.error = s.error;
+      if (s.note) out.note = s.note;
       return out;
     });
     const h: Health = {

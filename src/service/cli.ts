@@ -121,7 +121,7 @@ function describeHealth(h: Health, port: number): string[] {
   }
   lines.push(h.services.length ? 'services:' : 'services: none registered');
   for (const s of h.services) {
-    lines.push(`  ${s.name.padEnd(24)} ${(s.kind ?? '?').padEnd(7)} ${(s.app ?? '?').padEnd(18)} ${s.state.padEnd(8)} since ${s.since}${s.error ? `  (${s.error})` : ''}`);
+    lines.push(`  ${s.name.padEnd(24)} ${(s.kind ?? '?').padEnd(7)} ${(s.app ?? '?').padEnd(18)} ${s.state.padEnd(8)} since ${s.since}${s.error ? `  (${s.error})` : ''}${s.note ? `  note: ${s.note}` : ''}`);
   }
   return lines;
 }

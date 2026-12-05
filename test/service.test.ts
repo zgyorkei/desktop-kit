@@ -31,7 +31,7 @@ afterEach(async () => {
 interface Reply { status: number; headers: http.IncomingHttpHeaders; text: string; json: unknown }
 
 /** The parts of the health answer these tests read. */
-interface Health { app: unknown; lease: { apps: Record<string, unknown> }; services: Array<{ name: string }> }
+interface Health { app: unknown; lease: { apps: Record<string, unknown> }; services: Array<{ name: string; note?: string }> }
 const healthOf = (r: Reply): Health => r.json as Health;
 
 /** A request to 127.0.0.1 with full control of the headers (Host included). */
@@ -596,6 +596,76 @@ describe('the services', () => {
     fail = false;
     await host.reload();
     expect(host.stateOf('lt-flaky')).toBe('running');
+  });
+
+  it('shows the note a running service sets with ctx.status, redacted, and clears it when the service stops or fails', async () => {
+    const home = tempDir();
+    let say: ((note?: string) => void) | undefined;
+    const noted = defineService({ name: 'lt-noted', app: 'lego-tracker', kind: 'local', start: (ctx) => { say = ctx.status; ctx.status('SETTING_A is not set'); } });
+    registerService(home, 'lt-noted', { on: true });
+    const { host } = await startHost(home, { definitions: [noted] });
+    const note = () => host.health().services.find((s) => s.name === 'lt-noted')?.note;
+    // set inside start(), shown by the health route (and so by the CLI, which reads it)
+    expect(host.stateOf('lt-noted')).toBe('running');
+    expect(note()).toBe('SETTING_A is not set');
+    expect(healthOf(await request(host.port, { path: '/health' })).services.find((s) => s.name === 'lt-noted')?.note).toBe('SETTING_A is not set');
+
+    // replaced, redacted like an error, cut to 200 characters; an empty one clears it
+    say?.('Bearer abcdefgh12345678 at C:\\Users\\someone\\x.mjs');
+    expect(note()).toBe('Bearer [redacted] at <path>');
+    say?.('x'.repeat(500));
+    expect(note()).toHaveLength(200);
+    say?.('  ');
+    expect(note()).toBeUndefined();
+    say?.('again');
+    expect(note()).toBe('again');
+    say?.();
+    expect(note()).toBeUndefined();
+
+    // cleared when the service stops, and a late call after the stop writes nothing
+    say?.('before the stop');
+    setServiceOn(home, 'lt-noted', false);
+    await host.reload();
+    expect(host.stateOf('lt-noted')).toBe('off');
+    expect(note()).toBeUndefined();
+    say?.('after the stop');
+    expect(note()).toBeUndefined();
+
+    // switched on again: no stale note, the new run sets its own
+    setServiceOn(home, 'lt-noted', true);
+    await host.reload();
+    expect(note()).toBe('SETTING_A is not set');
+  });
+
+  it('clears a note when the service fails to start, and when its lease goes', async () => {
+    const home = tempDir();
+    const failing = defineService({ name: 'lt-failing', app: 'lego-tracker', kind: 'local', start: (ctx) => { ctx.status('about to fail'); throw new Error('boom'); } });
+    const leased = defineService({ name: 'lt-held', app: 'lego-tracker', kind: 'leased', start: (ctx) => { ctx.status('holding'); } });
+    registerService(home, 'lt-failing', { on: true });
+    registerService(home, 'lt-held', { on: true });
+    const hand = handLease();
+    hand.set('lego-tracker', true);
+    const { host } = await startHost(home, { lease: hand.lease, definitions: [failing, leased] });
+    const noteOf = (name: string) => host.health().services.find((s) => s.name === name)?.note;
+    expect(host.stateOf('lt-failing')).toBe('failed');
+    expect(noteOf('lt-failing')).toBeUndefined();
+    expect(host.health().services.find((s) => s.name === 'lt-failing')?.error).toBe('boom');
+    await until(() => host.stateOf('lt-held') === 'running', 'the leased service to start');
+    expect(noteOf('lt-held')).toBe('holding');
+    hand.set('lego-tracker', false);
+    await until(() => host.stateOf('lt-held') === 'waiting', 'the leased service to stop');
+    expect(noteOf('lt-held')).toBeUndefined();
+  });
+
+  it('shows a service\'s note next to its state in the CLI status', async () => {
+    const home = tempDir();
+    const noted = defineService({ name: 'lt-noted', app: 'lego-tracker', kind: 'local', start: (ctx) => { ctx.status('SETTING_A is not set'); } });
+    registerService(home, 'lt-noted', { on: true });
+    await startHost(home, { definitions: [noted] });
+    const lines: string[] = [];
+    // the CLI reads the running host's health through its control.json
+    await main(['status'], { out: (l) => lines.push(l), env: { ...process.env, DESKTOP_KIT_SERVICE_HOME: home } });
+    expect(lines.some((l) => /lt-noted/.test(l) && /running/.test(l) && /note: SETTING_A is not set/.test(l))).toBe(true);
   });
 });
 
