@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { Warn } from '../../store/index.cjs';
-import { B as BackupStatus, a as BackupEntry } from '../../channels-m9NoKnox.cjs';
+import { B as BackupStatus, a as BackupEntry } from '../../channels-BGKow3Mg.cjs';
 import { StoreId, SyncCopy } from '../index.cjs';
-export { c as BACKUP_CHANNELS, H as HeldCopy } from '../../channels-m9NoKnox.cjs';
+export { H as HeldCopy } from '../../channels-BGKow3Mg.cjs';
 import '../../api-Zt0UbT19.cjs';
 import 'firebase/firestore';
 
@@ -57,12 +57,5 @@ declare class BackupWriter extends EventEmitter {
     private refuse;
 }
 
-/** The part of the shell's `appIpc` this uses: channels that answer only the app's own page. */
-interface BackupIpc {
-    handle(channel: string, fn: (event: unknown, ...args: unknown[]) => unknown): void;
-}
-/** Answers the page's backup bridge (desktop-kit/sync's `backupBridge`) from the writer. Every argument is checked by the writer. */
-declare function handleBackupIpc(ipc: BackupIpc, writer: BackupWriter): void;
-
-export { BackupEntry, BackupStatus, BackupWriter, handleBackupIpc, massDrop };
-export type { BackupIpc, BackupWriterOptions };
+export { BackupEntry, BackupStatus, BackupWriter, massDrop };
+export type { BackupWriterOptions };

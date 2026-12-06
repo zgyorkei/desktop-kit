@@ -130,16 +130,6 @@ declare function restoreBatch(api: Pick<FirestoreApi, 'Timestamp' | 'GeoPoint' |
 /** "Download a copy" on the phone and the website: the copy saved as a JSON file by the browser. */
 declare function downloadCopy(copy: SyncCopy, fileName: string, doc?: Document): void;
 
-declare const BACKUP_CHANNELS: {
-    readonly open: "desktop-kit:backup:open";
-    readonly put: "desktop-kit:backup:put";
-    readonly status: "desktop-kit:backup:status";
-    readonly confirmHeld: "desktop-kit:backup:confirm-held";
-    readonly dropHeld: "desktop-kit:backup:drop-held";
-    readonly list: "desktop-kit:backup:list";
-    readonly read: "desktop-kit:backup:read";
-    readonly saveNamed: "desktop-kit:backup:save-named";
-};
 /** A copy that would drop many documents at once, held until the user confirms it (LEGO Tracker's mass-delete hold). */
 interface HeldCopy {
     /** Documents the backup has that the new copy lacks. */
@@ -168,23 +158,6 @@ interface BackupEntry {
     takenAt: string | null;
     count: number;
 }
-interface BackupBridge {
-    /** Opens the signed-in account's backup by its Firebase Auth uid, the uid the feed's copies carry. */
-    open(uid: string): Promise<BackupStatus>;
-    put(copy: SyncCopy): Promise<BackupStatus>;
-    status(): Promise<BackupStatus>;
-    confirmHeld(): Promise<BackupStatus>;
-    dropHeld(): Promise<BackupStatus>;
-    list(): Promise<BackupEntry[]>;
-    read(name: string): Promise<SyncCopy | null>;
-    /** A copy kept for good beside the daily ones ("before-restore", "before-firestore"); resolves with its name. */
-    saveNamed(label: string, copy: SyncCopy): Promise<string>;
-}
-/**
- * The page's side, for the app's preload: `contextBridge.exposeInMainWorld('backup', backupBridge((c, ...a) =>
- * ipcRenderer.invoke(c, ...a)))`.
- */
-declare function backupBridge(invoke: (channel: string, ...args: unknown[]) => Promise<unknown>): BackupBridge;
 
-export { storeKey as A, COPY_FORMAT as C, DEFAULT_DATABASE as D, storeOf as E, toPlain as G, MAX_BATCH as M, BACKUP_CHANNELS as c, backupBridge as h, chunk as i, commitWrites as j, countCopy as k, downloadCopy as l, emptyCopy as m, fromPlain as n, isCollectionPath as o, isDocPath as p, isFirebaseUid as q, isSyncCopy as r, parseFirebaseConfig as s, pathsOf as t, readCopy as u, restoreBatch as v, restoreSteps as w, sameStore as x, stamped as y, storeFolder as z };
-export type { BackupStatus as B, FirebaseWebConfig as F, HeldCopy as H, PlainData as P, RestoreStep as R, StoreId as S, BackupEntry as a, SyncCopy as b, BackupBridge as d, CommitResult as e, CopySpec as f, SyncWrite as g };
+export { COPY_FORMAT as C, DEFAULT_DATABASE as D, MAX_BATCH as M, chunk as f, commitWrites as g, countCopy as h, downloadCopy as i, emptyCopy as j, fromPlain as k, isCollectionPath as l, isDocPath as m, isFirebaseUid as n, isSyncCopy as o, parseFirebaseConfig as p, pathsOf as q, readCopy as r, restoreBatch as s, restoreSteps as t, sameStore as u, stamped as v, storeFolder as w, storeKey as x, storeOf as y, toPlain as z };
+export type { BackupStatus as B, FirebaseWebConfig as F, HeldCopy as H, PlainData as P, RestoreStep as R, StoreId as S, BackupEntry as a, SyncCopy as b, CommitResult as c, CopySpec as d, SyncWrite as e };

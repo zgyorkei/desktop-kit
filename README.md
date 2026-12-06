@@ -114,8 +114,8 @@ import { DriveWorker } from 'desktop-kit/drive/desktop';
 const worker = new DriveWorker(source, session, {
   settings: () => ({ drive: settings.drive, mode: 'local' }),
   validate: validateOpBatch,
-  selfFile: path.join(app.getPath('userData'), 'drive-publisher.json'),
-  appVersion: app.getVersion(),
+  selfFile: path.join(profileDir, 'drive-publisher.json'),   // a file in the app's per-PC profile folder
+  appVersion: pkg.version,
   detailPrefix: 'history-',
   detailsKey: 'history',
 });
@@ -198,8 +198,8 @@ firestore.onSnapshot(entriesQuery, { includeMetadataChanges: true }, (snap) => {
 ### The local backup on each PC
 
 The app's page feeds the backup from the listeners it already has, so it costs no extra reads. A `BackupWriter`
-keeps it with `desktop-kit/store`'s `AccountStore`. (The Electron preload bridge and IPC that carried the copies are
-retired; the page reaches the writer by whatever channel the app has.)
+keeps it with `desktop-kit/store`'s `AccountStore`. (The preload bridge and IPC that once carried the copies from the page to
+the writer are retired; the page reaches the writer by whatever channel the app has.)
 
 ```ts
 // page, once Firebase Auth has signed the user in
@@ -328,8 +328,8 @@ Each app checks its own fields and payload on top. Rules are published in the Fi
 
 ## The scraper (`desktop-kit/scraper`)
 
-Main process only, from BrickBudget's `electron/productLookup.cjs` and Brick
-Tracker's `desktop/src/scraper/engine.ts` (APPS.SCRAPER). The app keeps what
+Node only (the local service runs it), from what BrickBudget's and Brick
+Tracker's desktop scrapers did before they were retired (APPS.SCRAPER). The app keeps what
 it reads off a page (shop-teacher's recipes, its own extractor); the kit
 starts the browser, opens the page and hands it over. `playwright-core` is the
 app's own (an optional peer dependency), loaded on the first launch, never when
@@ -338,20 +338,20 @@ the part is imported.
 ```ts
 import { Scraper, useBundledChromium, isScraperError } from 'desktop-kit/scraper';
 
-useBundledChromium(path.join(process.resourcesPath, 'ms-playwright')); // packaged app only; false in development
+useBundledChromium(path.join(profileDir, 'ms-playwright')); // only where a Chromium build was staged there; false otherwise
 const scraper = new Scraper({
-  profileRoot: path.join(app.getPath('userData'), 'scraper'),
+  profileRoot: path.join(profileDir, 'scraper'),
   browsers: { default: ['chrome', 'msedge'], shops: [{ match: /(^|\.)amazon\.[a-z.]+$/, use: ['bundled'], name: 'Amazon' }] },
   locale: 'en-US',
 });
 const result = await scraper.scrape(url, ({ page }) => page.evaluate(readProduct), { consent: '#onetrust-accept-btn-handler' });
 // { shop, url, title, price, currency, image, source }; or a ScraperError: isScraperError(e, 'blocked')
-app.on('before-quit', () => void scraper.close());
+process.on('exit', () => void scraper.close());   // and when the service stops
 ```
 
 - **The browser per shop** (`browsers`): a list tried in order, `'chrome'` and
   `'msedge'` (the installed ones, by Playwright's channel) or `'bundled'` (the
-  Chromium the installer ships: Amazon served its 503 page to the installed
+  Chromium build staged for the app: Amazon served its 503 page to the installed
   Chrome). A rule matches a host by a RegExp, or by a domain and its
   subdomains. The default is BrickBudget's: Chrome, Edge, then a bundled one.
   A browser that failed to start is skipped for a minute (`launchRetryMs`), so
@@ -386,9 +386,9 @@ app.on('before-quit', () => void scraper.close());
 
 **The bundled Chromium.** At build time, `stageBundledChromium({ target })`
 stages the build the pinned `playwright-core` expects (`chromiumBuild()`) into
-the folder the installer carries as `resources/ms-playwright`, copied from
+the folder the app keeps its Chromium in (`ms-playwright`), copied from
 Playwright's per-user cache; it downloads nothing itself (pass the app's own
-`download` for a machine whose cache lacks it). At start, the packaged app
+`download` for a machine whose cache lacks it). At start, the app
 calls `useBundledChromium(folder)` before its first scrape. The bundled build
 is for a headed browser (headless needs Playwright's separate headless shell).
 

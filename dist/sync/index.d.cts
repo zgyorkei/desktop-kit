@@ -1,6 +1,6 @@
 import { F as FirestoreApi, D as Db, a as DocumentData } from '../api-Zt0UbT19.cjs';
-import { S as StoreId, b as SyncCopy } from '../channels-m9NoKnox.cjs';
-export { c as BACKUP_CHANNELS, d as BackupBridge, a as BackupEntry, B as BackupStatus, C as COPY_FORMAT, e as CommitResult, f as CopySpec, D as DEFAULT_DATABASE, F as FirebaseWebConfig, H as HeldCopy, M as MAX_BATCH, P as PlainData, R as RestoreStep, g as SyncWrite, h as backupBridge, i as chunk, j as commitWrites, k as countCopy, l as downloadCopy, m as emptyCopy, n as fromPlain, o as isCollectionPath, p as isDocPath, q as isFirebaseUid, r as isSyncCopy, s as parseFirebaseConfig, t as pathsOf, u as readCopy, v as restoreBatch, w as restoreSteps, x as sameStore, y as stamped, z as storeFolder, A as storeKey, E as storeOf, G as toPlain } from '../channels-m9NoKnox.cjs';
+import { S as StoreId, b as SyncCopy } from '../channels-BGKow3Mg.cjs';
+export { a as BackupEntry, B as BackupStatus, C as COPY_FORMAT, c as CommitResult, d as CopySpec, D as DEFAULT_DATABASE, F as FirebaseWebConfig, H as HeldCopy, M as MAX_BATCH, P as PlainData, R as RestoreStep, e as SyncWrite, f as chunk, g as commitWrites, h as countCopy, i as downloadCopy, j as emptyCopy, k as fromPlain, l as isCollectionPath, m as isDocPath, n as isFirebaseUid, o as isSyncCopy, p as parseFirebaseConfig, q as pathsOf, r as readCopy, s as restoreBatch, t as restoreSteps, u as sameStore, v as stamped, w as storeFolder, x as storeKey, y as storeOf, z as toPlain } from '../channels-BGKow3Mg.cjs';
 import { FirebaseApp } from 'firebase/app';
 import 'firebase/firestore';
 

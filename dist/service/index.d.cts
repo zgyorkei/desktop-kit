@@ -1,6 +1,9 @@
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
-import { ApiHandler } from '../shell/index.cjs';
+import { BackupEntry } from '../sync/desktop/index.cjs';
+import { SyncCopy, PlainData, StoreId } from '../sync/index.cjs';
+import '../api-Zt0UbT19.cjs';
+import 'firebase/firestore';
 
 declare const LOOPBACK = "127.0.0.1";
 /** Throws for any host but 127.0.0.1. */
@@ -238,6 +241,8 @@ declare function failClosed(lease: Lease, log: Logger): Lease;
 /** The lease the settings name. A lease that fails to load or start leaves no lease (nothing leased runs). */
 declare function leaseFromSetting(setting: LeaseSetting, context: LeaseContext): Promise<Lease>;
 
+/** A route handler in the Express shape: the request, the response and `next` for a request it does not answer. */
+type ApiHandler = (req: http.IncomingMessage, res: http.ServerResponse, next: (err?: unknown) => void) => void;
 /** One entry a service puts on its app's tray menu: a plain item, a check box (`checked` set), or a separator. */
 type TrayEntry = {
     id: string;
@@ -313,6 +318,13 @@ interface ServiceContext {
         name?: string;
     }): void;
     /**
+     * Sets the service's one-line note, shown next to its state by `status` and by the health route (a job that cannot
+     * run says why here, for example a missing setting). The note is redacted like an error (no credential, no folder of
+     * this PC) and cut to 200 characters; no argument (or an empty one) clears it. It is cleared when the service stops
+     * or fails, and ignored once the service has been told to stop. Name what is missing, never a value.
+     */
+    status(note?: string): void;
+    /**
      * Sets this service's share of its app's count on the tray icon (a whole number, 0 clears it), e.g. the new films a
      * timed job found while no window is open. The app's count is the page's own count plus every service's share; a
      * page that reports its count takes the shares as seen (they go back to 0). Nothing happens when the tray is off.
@@ -352,6 +364,16 @@ declare function localDay(at: Date): string;
 declare function dueDay(now: Date, at: string, lastDay: string | undefined): string | null;
 
 declare const TRAY_STATE_FILE = "tray.json";
+/** The longest status an app may report (the tooltip shows what fits in TIP_MAX). */
+declare const STATUS_MAX = 120;
+declare const MENU_MAX = 16;
+/**
+ * An entry of an app's own menu: '-' is a separator, `actions` all its quick actions, `action:<id>` one of them,
+ * `services` the entries its services set (ServiceTray.setEntries), `autostart` Start with Windows, `quit` Quit.
+ */
+declare const MENU_TOKEN: RegExp;
+/** The menu of an app that names none. */
+declare const DEFAULT_MENU: readonly string[];
 /** A quick action a page offers on its tray menu: opened in the app at `url` (the page's own origin). */
 interface TrayAction {
     id: string;
@@ -371,6 +393,10 @@ interface TrayAppState {
     paused: boolean;
     /** The app is quit on this PC (ServiceTray.quit): its timed jobs are held until the tray's Open or a window of the app ends it. */
     quit: boolean;
+    /** The app's own tooltip line (CHROME.LT.TRAY-MENU), in place of "N new". */
+    status?: string;
+    /** The app's own menu (MENU_TOKEN entries); none: DEFAULT_MENU. */
+    menu?: string[];
 }
 interface TrayMenuItem {
     id?: string;
@@ -396,18 +422,23 @@ interface TrayView {
 /** The app's count: the page's own plus every service's share. */
 declare const trayCount: (s: TrayAppState) => number;
 declare const trayLabel: (count: number) => string;
+/** A reported status as one line: control characters and runs of spaces made one space, STATUS_MAX at most. */
+declare const trayStatusText: (text: string) => string;
 /**
  * "BrickBudget: 3 new, 2 changes waiting (timed jobs paused) - checking wishlist prices", "SmakMal: 0 new (none)",
- * "BrickBudget: 0 new (none) (quit)"; 63 characters at most. `status` is a service's short state (ServiceTray.setStatus).
+ * "BrickBudget: 0 new (none) (quit)", or with the app's own status line (CHROME.LT.TRAY-MENU) "Brick Tracker: 57 sets in
+ * Firebase, prices 1 Dec, 04:02"; 63 characters at most. `status` is a service's short state (ServiceTray.setStatus).
  */
 declare function trayTip(name: string, s: TrayAppState, status?: string): string;
 declare const SERVICE_ENTRY_MAX = 12;
 /**
- * The menu: Open, the page's quick actions, the services' entries (ids svc:<service>:<id>; none while the app is quit),
- * Changes waiting, Pause timed jobs, Hide. `entries` are the services' own, by service name.
+ * The app's menu, in its own order (`s.menu`) or DEFAULT_MENU's; each entry once, a separator only between two entries.
+ * Open, the page's quick actions, the services' entries (`services`: ids svc:<service>:<id>, by service name; none while
+ * the app is quit), Changes waiting, Pause timed jobs, Start with Windows, Hide, Quit. `entries` are the services' own,
+ * by service name; a custom menu without `services` shows none.
  */
-declare function trayMenu(name: string, s: TrayAppState, entries?: Record<string, readonly TrayEntry[]>): TrayMenuItem[];
-declare function trayView(app: string, conf: TrayApp, s: TrayAppState, hidden: boolean, entries?: Record<string, readonly TrayEntry[]>, status?: string): TrayView;
+declare function trayMenu(name: string, s: TrayAppState, entries?: Record<string, readonly TrayEntry[]>, autostart?: boolean): TrayMenuItem[];
+declare function trayView(app: string, conf: TrayApp, s: TrayAppState, hidden: boolean, entries?: Record<string, readonly TrayEntry[]>, status?: string, autostart?: boolean): TrayView;
 /** JSON with every character past ASCII escaped: the host's reader and Windows PowerShell's console agree on ASCII only. */
 declare function asciiJson(v: unknown): string;
 /** The counts the tray keeps (tray.json in the service's folder); an unreadable file reads as none. */
@@ -463,6 +494,11 @@ interface TrayOptions {
     /** The process the host watches (it ends when that one is gone); default process.pid. */
     pid?: number;
     restartDelayMs?: number;
+    /**
+     * The menu's Start with Windows: the service's start at sign-in (the host's own, `ServiceContext.tray.autostart`); the
+     * host passes it. Default (a Tray built alone): the service's Startup shortcut, read only for a menu that has the entry.
+     */
+    autostart?: AutostartControl;
 }
 interface TrayAppStatus {
     count: number;
@@ -472,11 +508,13 @@ interface TrayAppStatus {
     hidden: boolean;
     open: boolean;
 }
-/** A page's report as it came in (POST /tray/<app>), checked by report(). */
+/** A page's report as it came in (POST /tray/<app>), checked by report(). An empty status clears it. */
 interface TrayReport {
     count?: number;
     pending?: number;
     actions?: TrayAction[];
+    status?: string;
+    menu?: string[];
 }
 /** The entries a service sets, checked: a list of 12 at most, each id once, each text there. */
 declare function checkEntries(entries: unknown): TrayEntry[];
@@ -487,6 +525,7 @@ declare class Tray {
     /** app -> service -> what the service has on the menu */
     private readonly svc;
     private readonly hidden;
+    private autostart?;
     private readonly streams;
     private child?;
     private up;
@@ -526,7 +565,10 @@ declare class Tray {
     } | {
         error: string;
     };
-    /** GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next close". */
+    /**
+     * GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next
+     * close"; its start clears Quit.
+     */
     connect(app: string, req: http.IncomingMessage, res: http.ServerResponse, headers: Record<string, string>): void;
     /** Whether a page of the app has its stream open. */
     open(app: string): boolean;
@@ -548,6 +590,11 @@ declare class Tray {
     private unquit;
     private tellWindows;
     private appState;
+    private startup;
+    /** Whether the service starts at sign-in now (the check mark of Start with Windows). */
+    private autostartIsOn;
+    /** An `action` event to every open page of the app. */
+    private send;
     private change;
     private save;
     private render;
@@ -617,6 +664,8 @@ interface HealthService {
     since: string;
     /** Why it failed: redacted, without this PC's folders. */
     error?: string;
+    /** The note the running service set with ctx.status(): redacted, without this PC's folders. */
+    note?: string;
 }
 /** The health route's answer. Holds no settings, no module paths, no origins and no token. */
 interface Health {
@@ -793,6 +842,215 @@ interface FirestoreLeaseContext extends LeaseContext {
  */
 declare function createFirestoreLease(c: FirestoreLeaseContext, overrides?: Partial<Omit<FirestoreLeaseOptions, 'storeFor'>>): FirestoreLease;
 
+/** A scalar an equality filter compares with. */
+type FilterValue = string | number | boolean;
+/** A copied Timestamp, as desktop-kit/sync's copy tags it: [seconds, nanoseconds]. */
+type Ts = [number, number];
+interface ReadDoc {
+    id: string;
+    /** "sets/abc", "sets/abc/priceHistory/r1". */
+    path: string;
+    data: PlainData;
+}
+interface CopyQueryOptions {
+    /** Equality filters a document must all match ({ userId: uid }). */
+    where?: Record<string, FilterValue>;
+    /** Only documents whose timestamp `field` is later than `ts`. */
+    after?: {
+        field: string;
+        ts: Ts;
+    };
+}
+interface FirestoreReader {
+    /** Documents read so far; a query or page that finds none counts one, as Firestore bills it. */
+    readonly reads: number;
+    /** The document at `path` as plain data, or null when there is none. */
+    get(path: string): Promise<PlainData | null>;
+    /** Every document of a collection. */
+    list(collection: string): Promise<ReadDoc[]>;
+    /** The documents of a collection that match. */
+    query(collection: string, options: CopyQueryOptions): Promise<ReadDoc[]>;
+}
+interface FirestoreReaderOptions {
+    projectId: string;
+    /** Default "(default)". */
+    databaseId?: string;
+    /** An access token for Firestore (serviceAccountToken). */
+    token: () => Promise<string>;
+    fetch?: typeof fetch;
+    /** Each request's own limit (30 s). */
+    timeoutMs?: number;
+    /** Documents per page (300). */
+    pageSize?: number;
+    /** Aborts the reads (the service stopping). */
+    signal?: AbortSignal;
+}
+interface LeaseFirestoreOptions extends TokenOptions {
+    /**
+     * The name of an environment variable the user sets on this PC to the absolute path of a service account key file
+     * (outside every repository, nothing of it kept by the service). While it is set, that key signs in, whatever key
+     * the lease names, and the app need not be in the lease at all: its project is then the key's own `project_id` and
+     * its database "(default)" (a lease entry for the app still names a database). The lease's key file is the way only
+     * when the variable is not set.
+     */
+    keyFileVariable?: string;
+    /** Where the variable is read (default process.env). */
+    env?: Record<string, string | undefined>;
+}
+/**
+ * A service's way to its app's Firestore on this machine: the app's project in the shared lease's settings, with
+ * tokens of the service account in the key file the user's environment variable names (`keyFileVariable`), else of
+ * the lease's service account (its key file stays in the profile). Both are read only by serviceAccountToken, with no
+ * key store. Null with no key at all: no variable, and a solo or no lease or an app not in it (or, with the variable
+ * and no lease entry, a key file that cannot be read or has no project_id). Reads the host's settings, never writes
+ * them (a service's dataDir is <home>/data/<name>).
+ */
+declare function leaseFirestoreOf(ctx: Pick<ServiceContext, 'app' | 'dataDir'>, o?: LeaseFirestoreOptions): Pick<FirestoreReaderOptions, 'projectId' | 'databaseId' | 'token'> | null;
+/** An RFC 3339 time as Firestore writes it ("2026-11-16T10:00:00.123456789Z") as [seconds, nanoseconds]. */
+declare function timestampParts(text: string): Ts;
+/** [seconds, nanoseconds] as Firestore's RFC 3339 form, to compare with in a query. */
+declare function timestampText([seconds, nanos]: Ts): string;
+/** A document's path from its REST name ("projects/p/databases/d/documents/sets/abc" -> "sets/abc"). */
+declare function docPathOf(name: string): string;
+/**
+ * A Firestore REST value as the copy's plain JSON, with desktop-kit/sync's tags (fromPlain turns them back): a
+ * Timestamp {"$ts":[s,ns]}, a reference {"$ref":path}, a GeoPoint {"$geo":[lat,lng]}, Bytes {"$bytes":base64}. Throws
+ * on a kind it does not know, so nothing is left out of a copy without a word.
+ */
+declare function restToPlain(value: unknown): unknown;
+/** A document's REST fields as plain data. */
+declare function fieldsToPlain(fields: unknown): PlainData;
+/** Firestore's REST API, read only, as the service account. */
+declare function firestoreReader(o: FirestoreReaderOptions): FirestoreReader;
+/** A subcollection each found document's copy includes. */
+interface SubcollectionSpec {
+    /** Its id under the document ("priceHistory"). */
+    id: string;
+    /**
+     * Its documents are created and deleted, never changed, and each has this field set to the server's time
+     * ("createdAt"): after its first full read only newer documents are read, the earlier ones taken from the last copy.
+     */
+    appendOnly?: string;
+}
+interface CopyQuery {
+    /** A collection path ("sets"). */
+    collection: string;
+    /** Equality filters a document must all match ({ userId: uid }). */
+    where: Record<string, FilterValue>;
+    /** Subcollections each found document's copy includes, by id or spec. */
+    subcollections?: Array<string | SubcollectionSpec>;
+}
+interface RestCopySpec {
+    source: StoreId & {
+        uid: string;
+    };
+    /** Single documents ("userSettings/<uid>"); one that does not exist is left out. */
+    docs?: string[];
+    /** Collections read whole ("users/<uid>/entries"). */
+    collections?: string[];
+    /** Collections read where the documents match ("sets" where userId is the uid), with their subcollections. */
+    queries?: CopyQuery[];
+}
+interface ReadCopyOptions {
+    /** The last copy: its append-only subcollections are carried over, and its other subcollections stand in for any the budget does not reach. Ignored when it is from another store or account. */
+    previous?: SyncCopy | null;
+    /** The subcollections' reads stop starting once this many reads were spent on them (unlimited by default). */
+    budget?: number;
+    now?: Date;
+}
+interface CopyRead {
+    copy: SyncCopy;
+    /** Firestore reads spent. */
+    reads: number;
+    /** Subcollections not in the copy yet: the budget ran out before their first read. */
+    pending: string[];
+}
+/** The latest time in `field` among the documents, or null. */
+declare function latestTime(docs: Record<string, PlainData>, field: string): Ts | null;
+/**
+ * The account's data as a copy, read from the server. A subcollection is in the copy only once it has been read whole
+ * (a copy's key for it means "complete"): when the budget runs out, the last copy's stands in, and one never read yet
+ * is named in `pending` for a later run.
+ */
+declare function readCopyRest(reader: FirestoreReader, spec: RestCopySpec, o?: ReadCopyOptions): Promise<CopyRead>;
+
+declare const BACKUP_KEPT = 7;
+declare const BACKUP_AT = "05:00";
+declare const BACKUP_RETRY_MS: number;
+declare const BACKUP_CHECK_MS: number;
+/** The reads a run may spend on subcollections it has not copied yet, as the desktop's history copy (Spark: 50,000 a day for everything). */
+declare const BACKUP_READ_BUDGET = 10000;
+declare const BACKUP_NOT_SET_UP = "Firestore is not set up for this app in this PC's service (desktop-kit-service lease app add ...)";
+declare const BACKUP_NO_ACCOUNT = "No account is named for the backup yet";
+/** How the service reaches the app's Firestore: its project and an access token (leaseFirestoreOf). */
+type BackupFirestore = Pick<FirestoreReaderOptions, 'projectId' | 'databaseId' | 'token'>;
+interface BackupRun {
+    startedAt: string;
+    finishedAt: string;
+    /** done: written. skipped: not set up or no account. failed: tried again after retryMs. */
+    outcome: 'done' | 'failed' | 'skipped';
+    /** Documents in the copy now. */
+    documents: number;
+    /** Firestore reads the run spent. */
+    reads: number;
+    /** Subcollections that wait for a later run's budget. */
+    pending: number;
+    note?: string;
+    /** The copy kept for good before a mass drop (its name in the account's folder). */
+    keptBeforeDrop?: string;
+}
+interface ServiceBackupStatus {
+    /** False: the app's Firestore is not set up in this PC's service. */
+    configured: boolean;
+    /** "<project>~<database>". */
+    store: string | null;
+    account: string | null;
+    at: string;
+    kept: number;
+    running: boolean;
+    /** The newest daily file's day. */
+    lastBackupDay: string | null;
+    /** The last run that wrote a copy, and the last run. */
+    lastDone: BackupRun | null;
+    lastRun: BackupRun | null;
+}
+interface ServiceBackupOptions {
+    /** The app's Firestore (leaseFirestoreOf), or null: not set up on this PC. */
+    firestore: BackupFirestore | null;
+    /** The account's Firebase Auth uid, or null when none is named; the reader can look one up. */
+    account: (reader: FirestoreReader) => string | null | Promise<string | null>;
+    /** What belongs to the account. */
+    spec: (uid: string) => Omit<RestCopySpec, 'source'>;
+    /** The folder for the backups (absolute, outside every repository); default <dataDir>/backup. */
+    root?: string;
+    /** Local "HH:MM" (05:00). */
+    at?: string;
+    keep?: number;
+    budget?: number;
+    retryMs?: number;
+    checkMs?: number;
+    /** Words for "no account yet", saying where this app names it. */
+    noAccount?: string;
+    fetch?: typeof fetch;
+    now?: () => Date;
+}
+interface ServiceBackup {
+    status(): ServiceBackupStatus;
+    /** Starts a run now: false while one runs. */
+    runNow(): boolean;
+    /** Resolves when the run in progress (if any) ends. */
+    idle(): Promise<void>;
+    /** The copies on this PC, newest first. */
+    files(): Promise<BackupEntry[]>;
+    /** GET /status, POST /run (202, or 409 while one runs), GET /files. */
+    http: ApiHandler;
+    stop(): void;
+}
+/** Throws unless the backup folder is absolute and outside every repository (the account's data is never committed). */
+declare function assertBackupRoot(root: string): void;
+/** Keeps the account's daily backup (see the top of this file); started from a service's start(). */
+declare function startServiceBackup(ctx: Pick<ServiceContext, 'dataDir' | 'every' | 'log' | 'signal'>, o: ServiceBackupOptions): ServiceBackup;
+
 /** The methods and request headers a page may use on the service's routes (the health route is GET only). */
 declare const CORS_METHODS: string[];
 declare const CORS_HEADERS: string[];
@@ -845,5 +1103,5 @@ declare const SHORTCUT_PS: string;
 /** What the host's `autostart` option is for a running service: the Startup shortcut, written and removed as `autostart on` and `off` do. */
 declare function hostAutostart(bin: string, env?: NodeJS.ProcessEnv): AutostartControl;
 
-export { APP_ID, CONTROL_HEADER, CORS_HEADERS, CORS_METHODS, DATABASE_ID, DATASTORE_SCOPE, DEFAULT_PORT, FIRESTORE_URL, HAND_BACK_TIMEOUT_MS, LEASE_MARGIN_MS, LEASE_RENEW_MS, LEASE_RETRY_MS, LEASE_TTL_MS, LOOPBACK, MAX_RUN_ATTEMPTS, PROJECT_ID, SERVICE_ENTRY_MAX, SETTINGS_FILE, SHORTCUT_FILE, SHORTCUT_PS, TOKEN_URL, TRAY_SCRIPT, TRAY_STATE_FILE, Tray, addOrigin, asciiJson, assertDefinition, assertKeyFileOutsideRepository, assertLoopbackHost, assertNoInspector, assertOutsideRepository, autostartShortcut, checkEntries, checkRequest, corsHeaders, createFirestoreLease, decodeFields, decodeValue, defaultSettings, defineService, definitionOf, dueDay, encodeFields, encodeValue, failClosed, fileLogger, firestoreLease, firestoreStore, hostAllowed, hostAutostart, isFirestoreLease, isLoopbackOrigin, isOn, leaseFromSetting, leasePath, listenLoopback, loadOpenApp, loadSettings, localDay, memoryLogger, noLease, normalizeOrigin, originAllowed, parseServiceAccountKey, parseSettings, powershellPath, preflightHeaders, publicMessage, readControl, readServiceAccountKey, readTrayState, redact, registerService, removeLeaseApp, removeOrigin, removeTrayApp, runPath, saveSettings, serviceAccountToken, serviceHome, setFirestoreLease, setLeaseApp, setLeasePreferred, setServiceOn, setTrayApp, setTrayOn, setTrayPwaKit, settingsFile, signedAssertion, soloLease, spawnTrayHost, startServiceHost, startupFolder, trayAppProblem, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayTip, trayView, unregisterService, updateSettings };
-export type { AutostartControl, ControlInfo, CreateLease, DocData, FieldValue, FileLoggerOptions, FirestoreLease, FirestoreLeaseApp, FirestoreLeaseContext, FirestoreLeaseOptions, FirestoreLeaseSetting, FirestoreStoreOptions, Health, HealthLease, HealthService, Lease, LeaseContext, LeaseHolder, LeaseRole, LeaseSetting, LeaseState, LeaseStore, Logger, RequestCheck, RunningService, ServiceAccountKey, ServiceContext, ServiceDefinition, ServiceEntry, ServiceHost, ServiceHostOptions, ServiceHttpHandler, ServiceKind, ServiceSettings, ServiceState, ServiceTray, Shortcut, StoredDoc, TokenOptions, TrayAction, TrayApp, TrayAppState, TrayAppStatus, TrayChild, TrayEntry, TrayLauncher, TrayMenuItem, TrayOptions, TrayReport, TraySetting, TraySpawn, TrayView };
+export { APP_ID, BACKUP_AT, BACKUP_CHECK_MS, BACKUP_KEPT, BACKUP_NOT_SET_UP, BACKUP_NO_ACCOUNT, BACKUP_READ_BUDGET, BACKUP_RETRY_MS, CONTROL_HEADER, CORS_HEADERS, CORS_METHODS, DATABASE_ID, DATASTORE_SCOPE, DEFAULT_MENU, DEFAULT_PORT, FIRESTORE_URL, HAND_BACK_TIMEOUT_MS, LEASE_MARGIN_MS, LEASE_RENEW_MS, LEASE_RETRY_MS, LEASE_TTL_MS, LOOPBACK, MAX_RUN_ATTEMPTS, MENU_MAX, MENU_TOKEN, PROJECT_ID, SERVICE_ENTRY_MAX, SETTINGS_FILE, SHORTCUT_FILE, SHORTCUT_PS, STATUS_MAX, TOKEN_URL, TRAY_SCRIPT, TRAY_STATE_FILE, Tray, addOrigin, asciiJson, assertBackupRoot, assertDefinition, assertKeyFileOutsideRepository, assertLoopbackHost, assertNoInspector, assertOutsideRepository, autostartShortcut, checkEntries, checkRequest, corsHeaders, createFirestoreLease, decodeFields, decodeValue, defaultSettings, defineService, definitionOf, docPathOf, dueDay, encodeFields, encodeValue, failClosed, fieldsToPlain, fileLogger, firestoreLease, firestoreReader, firestoreStore, hostAllowed, hostAutostart, isFirestoreLease, isLoopbackOrigin, isOn, latestTime, leaseFirestoreOf, leaseFromSetting, leasePath, listenLoopback, loadOpenApp, loadSettings, localDay, memoryLogger, noLease, normalizeOrigin, originAllowed, parseServiceAccountKey, parseSettings, powershellPath, preflightHeaders, publicMessage, readControl, readCopyRest, readServiceAccountKey, readTrayState, redact, registerService, removeLeaseApp, removeOrigin, removeTrayApp, restToPlain, runPath, saveSettings, serviceAccountToken, serviceHome, setFirestoreLease, setLeaseApp, setLeasePreferred, setServiceOn, setTrayApp, setTrayOn, setTrayPwaKit, settingsFile, signedAssertion, soloLease, spawnTrayHost, startServiceBackup, startServiceHost, startupFolder, timestampParts, timestampText, trayAppProblem, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView, unregisterService, updateSettings };
+export type { AutostartControl, BackupFirestore, BackupRun, ControlInfo, CopyQuery, CopyQueryOptions, CopyRead, CreateLease, DocData, FieldValue, FileLoggerOptions, FilterValue, FirestoreLease, FirestoreLeaseApp, FirestoreLeaseContext, FirestoreLeaseOptions, FirestoreLeaseSetting, FirestoreReader, FirestoreReaderOptions, FirestoreStoreOptions, Health, HealthLease, HealthService, Lease, LeaseContext, LeaseFirestoreOptions, LeaseHolder, LeaseRole, LeaseSetting, LeaseState, LeaseStore, Logger, ReadCopyOptions, ReadDoc, RequestCheck, RestCopySpec, RunningService, ServiceAccountKey, ServiceBackup, ServiceBackupOptions, ServiceBackupStatus, ServiceContext, ServiceDefinition, ServiceEntry, ServiceHost, ServiceHostOptions, ServiceHttpHandler, ServiceKind, ServiceSettings, ServiceState, ServiceTray, Shortcut, StoredDoc, SubcollectionSpec, TokenOptions, TrayAction, TrayApp, TrayAppState, TrayAppStatus, TrayChild, TrayEntry, TrayLauncher, TrayMenuItem, TrayOptions, TrayReport, TraySetting, TraySpawn, TrayView };
