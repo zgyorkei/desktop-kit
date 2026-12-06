@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DK.INSTALL.DESIGN: four designs for the desktop-kit installer, and the pick</title>
+<style>
+  :root { --bg:#1d2321; --card:#252d2a; --line:#3a4540; --fg:#e4e8e3; --dim:#aab5ae; --head:#b9d3a8; --acc:#7fa86a; --warn:#c9b98a; --code:#121614; --codefg:#dfe8d8; --bad:#d08a7a; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f3f5f1; --card:#fff; --line:#cfd8cc; --fg:#1f2a24; --dim:#56655c; --head:#3d6b2c; --acc:#4c8a36; --warn:#8a6d1a; --code:#eef2ea; --codefg:#1f2a24; --bad:#a3392a; } }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--fg); margin: 0; padding: 22px 40px 60px; line-height: 1.5; max-width: 1080px; }
+  nav { font-size: 12.5px; color: var(--dim); margin-bottom: 8px; }
+  nav a { color: var(--head); text-decoration: none; margin-right: 12px; }
+  nav a:hover { text-decoration: underline; }
+  nav a.here { color: var(--fg); font-weight: 600; }
+  h1 { font-size: 22px; margin: 4px 0 6px; }
+  h2 { font-size: 16.5px; margin: 28px 0 8px; color: var(--head); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  h3 { font-size: 14px; margin: 16px 0 4px; color: var(--head); }
+  p { margin: 6px 0; }
+  p.lead { color: var(--dim); font-size: 14.5px; }
+  code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.8px; }
+  pre { background: var(--code); color: var(--codefg); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; margin: 6px 0; overflow-x: auto; font: 12.8px/1.45 Consolas, "Cascadia Mono", monospace; }
+  pre.screen { background: #0c0f0e; color: #cfe6c8; border-color: #2c3733; }
+  pre.screen b { color: #f0e2a0; font-weight: 600; }
+  pre.screen i { color: #8fa89a; font-style: normal; }
+  table { border-collapse: collapse; margin: 8px 0; font-size: 13px; width: 100%; }
+  td, th { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { color: var(--head); font-weight: 600; background: var(--card); }
+  .glance td:first-child { width: 190px; color: var(--head); font-weight: 600; }
+  .where { font-size: 12.5px; color: var(--dim); margin: 2px 0 0; }
+  .note { font-size: 13px; color: var(--warn); }
+  .weak { border-left: 3px solid var(--bad); padding: 2px 12px; background: var(--card); margin: 8px 0; font-size: 13.5px; }
+  .good { border-left: 3px solid var(--acc); padding: 2px 12px; background: var(--card); margin: 8px 0; font-size: 13.5px; }
+  ul, ol { margin: 6px 0; padding-left: 22px; }
+  li { margin: 3px 0; }
+  .tag { display: inline-block; font-size: 11.5px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; color: var(--dim); margin-left: 6px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 10px 0 4px; }
+  .card { display: block; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; color: inherit; text-decoration: none; }
+  .card:hover { border-color: var(--acc); }
+  .card b { display: block; font-size: 14px; color: var(--head); margin-bottom: 3px; }
+  .card span { display: block; font-size: 12.5px; color: var(--dim); }
+  .card .where { margin-top: 5px; font-size: 11.5px; }
+  .cmp td:first-child { width: 130px; color: var(--head); font-weight: 600; }
+  .cmp td { font-size: 12.5px; }
+  .q { border: 1px solid var(--line); border-radius: 8px; background: var(--card); padding: 10px 14px; margin: 10px 0; }
+  .qlabel { font-weight: 600; color: var(--head); font-size: 14px; }
+  .qopts { display: grid; gap: 4px; margin: 6px 0 8px; }
+  .qopts label { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 2px 8px; align-items: start; font-size: 13px; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+  .qopts label:hover { background: rgba(127, 168, 106, 0.16); }
+  .qopts input { margin-top: 3px; }
+  .qopts .sub { display: block; font-size: 12px; color: var(--dim); }
+  .cm-label { display: block; font-size: 12px; color: var(--dim); margin: 4px 0 2px; }
+  textarea { width: 100%; font-family: inherit; font-size: 13px; background: var(--code); color: var(--codefg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  #out { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; margin-top: 8px; }
+  .answerbar { display: flex; gap: 12px; align-items: center; margin-top: 10px; }
+  button.primary { background: var(--acc); color: #10170f; border: 0; border-radius: 6px; padding: 6px 16px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  #status { font-size: 12.5px; color: var(--dim); }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+</style>
+</head>
+<body>
+<nav><a class="here" href="index.html">Index and the pick</a><a href="a.html">A. Guided node setup</a><a href="b.html">B. setup.cmd</a><a href="c.html">C. Unsigned exe</a><a href="d.html">D. The service's own page</a></nav>
+
+<h1>DK.INSTALL.DESIGN: four ways to set up the desktop services <span class="tag">pages only, nothing built</span></h1>
+<p class="lead">Today the desktop-kit service is set up by hand: M's checklist (clone at a tag, <code>npm ci</code>, build, autostart, then per app <code>services add</code>, <code>origins add</code>, the user variables, and on the mini PC the lease, one key per app, preferred on). You asked for an installer for it, for the mini PC or a new PC. Four designs follow, each different in kind: a guided node program, a batch file, a small exe, and the service's own page. Every page shows what you run on a fresh mini PC, which apps and services it sets up, how it updates to a newer tag, how it handles the lease and the preferred machine, and how it asks for keys.</p>
+<div class="weak">Nothing here was built or run. Every size, every line count and the exe's about 80 MB are my estimates; every claim about how Windows behaves (winget on a fresh PC, SmartScreen, a browser opened from a background service) is untested and marked as such on its page.</div>
+
+<h2>The four designs</h2>
+<div class="cards">
+<a class="card" href="a.html"><b>A. Guided node setup</b><span>Two winget lines, a clone, then <code>node bin/desktop-kit-setup.mjs</code>: a few questions, a plan screen, then it does the checklist. The same program updates later.</span><span class="where">Smallest change to what exists; plain node, no exe</span></a>
+<a class="card" href="b.html"><b>B. setup.cmd</b><span>One readable text file fetched with <code>curl.exe</code> from the tag. It gets winget, Git and Node.js (the stage order you picked for the SKB installer), then types the checklist.</span><span class="where">Nothing to install first; no new node code; a batch file to maintain</span></a>
+<a class="card" href="c.html"><b>C. Unsigned exe</b><span>Double-click <code>desktop-kit-setup.exe</code> on an empty PC: it installs Git and Node.js, fetches and builds the tag, and hands over to A's program.</span><span class="where">Shortest fresh-PC story; breaks the README's no-exe line; about 80 MB (estimate)</span></a>
+<a class="card" href="d.html"><b>D. The service's own page</b><span>Once the service runs, <code>setup</code> opens <code>http://127.0.0.1:47380/setup</code>: an app table, buttons, key path boxes, the lease role, updates by a helper after a daily check.</span><span class="where">Best after day one; largest new attack surface; needs stage 1 first</span></a>
+</div>
+
+<h2>The four side by side</h2>
+<table class="cmp">
+<tr><th></th><th>A. Guided node setup</th><th>B. setup.cmd</th><th>C. Unsigned exe</th><th>D. The service's own page</th></tr>
+<tr><td>Entry point</td><td><code>node bin/desktop-kit-setup.mjs</code> in a clone</td><td><code>setup.cmd mini</code>, fetched with <code>curl.exe</code></td><td>double-click <code>desktop-kit-setup.exe</code></td><td><code>node bin/desktop-kit-service.mjs setup</code>, then a browser page</td></tr>
+<tr><td>On a fresh mini PC</td><td>2 winget lines, new window, clone, 1 node command</td><td>1 download, 1 command</td><td>1 file, double-click</td><td>stage 1 (README lines or B's first steps), then 1 command and the page</td></tr>
+<tr><td>Needs first</td><td>Git and Node 22, by hand</td><td>Windows with winget only</td><td>Windows with winget only</td><td>Git, Node 22, a built clone</td></tr>
+<tr><td>New code</td><td>one node program with a fake-runner test; a manifest per app</td><td>one batch file, about 250 to 300 lines; no manifest (its own table)</td><td>A's program plus about 150 lines and a build step for the exe</td><td>service routes, a page, A's engine behind an API, an update helper, a daily check</td></tr>
+<tr><td>The unsigned rule</td><td>stands</td><td>stands</td><td><b>breaks</b> "no packaged exe"; follows your 2026-10-22 decision; SmartScreen warns</td><td>stands for packaging; <b>an exception to the README's <code>/control</code> rule</b></td></tr>
+<tr><td>Updates</td><td><code>update --check</code>, <code>update</code>, <code>update --to tag</code></td><td><code>setup.cmd update</code> (batch replaced mid-run quirk handled)</td><td>the exe's <code>update</code> runs A's; no self-update of the exe</td><td>daily tag check, badge or balloon, an Update button, a detached helper with a rollback</td></tr>
+<tr><td>Keys</td><td>key file path at a prompt, <code>--key</code>, or an answers file</td><td>key file path at a prompt, or <code>--key app=path</code></td><td>as A</td><td>a path box per key file</td></tr>
+<tr><td>Secrets</td><td>name checked, line printed for you to run</td><td>name checked by exit code, lines in <code>setup-todo.txt</code></td><td>as A</td><td>no field; a Copy button for the line</td></tr>
+<tr><td>Size (my guess)</td><td>medium</td><td>small to medium</td><td>large; the exe about 80 MB, a Go variant 6 to 9 MB</td><td>large; 1200 to 1800 lines</td></tr>
+<tr><td>Weakest point</td><td>Git and Node by hand first</td><td>a batch file is fragile to edit and quote</td><td>SmartScreen, an 80 MB file for a 150-line job, nobody reads a binary</td><td>a port that can run setup steps; no help on an empty PC</td></tr>
+</table>
+<p class="where">C and D both build on A's program, so A's engine is built first in either case (the last question asks about that).</p>
+
+<h2>What is fixed either way</h2>
+<div class="cols">
+<ul>
+<li>A secret value comes only from a user environment variable you set yourself, or a key file path you give. No design reads, stores or passes a secret.</li>
+<li>No Windows DPAPI, no Credential Manager, no keytar, nothing of another program's stored secrets.</li>
+<li>No <code>powershell</code> or <code>pwsh</code> started with <code>-ExecutionPolicy Bypass</code>.</li>
+<li>No script written to <code>%TEMP%</code> and run.</li>
+</ul>
+<ul>
+<li>Packaging, where a design has any, only with <code>C:\Program Files\7-Zip\7z.exe</code> 26.03 or newer.</li>
+<li>No browser started with <code>--remote-debugging-port</code>.</li>
+<li>The service stays on 127.0.0.1, with the README's Host and origin checks; nothing here opens it to another PC.</li>
+<li>Every design is re-runnable: a service already added is left as it is, and nothing says "done" for an app without its key.</li>
+</ul>
+</div>
+
+<h2>What no design can do</h2>
+<ul>
+<li><b>Set a secret for you.</b> <code>RAWE_CEEK_LOCAL_KEY</code>, the two cron secrets and <code>GEMINI_API_KEY</code> are set by you, in your own window. The matching values in Vercel (<code>CRON_SECRET</code>, the VAPID keys, <code>FIREBASE_SERVICE_ACCOUNT</code>, <code>TMDB_READ_TOKEN</code>; M's checklist, section 2b) are made in Vercel's and Firebase's own consoles, not by an installer here.</li>
+<li><b>Sign in to a private repository.</b> If <code>budget-tracker</code> or <code>smakmal</code> is private, the first clone needs Git's own sign-in on that PC. Open: <code>gh</code> could not resolve those two names (private, or another name), so confirm them.</li>
+<li><b>Know SmakMal's site address.</b> It is not in its repository (only a placeholder). Every design asks for it once.</li>
+<li><b>Put <code>sm-claude</code> on the mini PC.</b> It needs a Claude login, and the mini PC has none (decided 2026-11-17). The mini PC role leaves it out; only your own PC adds it.</li>
+<li><b>Skip Windows' own prompts.</b> The administrator prompt of a winget package, and Chrome's once-per-site local network question, stay.</li>
+<li><b>Make a variable visible to a running program.</b> A variable set now is seen only by processes started after it, so every design ends with a start from a new window (or the next sign-in).</li>
+</ul>
+
+<h2>A manifest, for the apps (used by A, C and D; B keeps its own table)</h2>
+<p>A file <code>desktop-kit.app.json</code> at the root of an app, so that a fifth app is one file in its repository and not a change to the setup. SmakMal's, as an example, because it shows a role, a question and a secret:</p>
+<pre>{
+  "schema": 1,
+  "app": "smakmal",
+  "name": "SmakMal",
+  "repo": "https://github.com/zgyorkei/smakmal.git",
+  "ask": [{ "id": "site", "label": "SmakMal's site address (https)" }],
+  "services": [
+    { "module": "service/sm-reminders.mjs" },
+    { "module": "service/dist/sm-claude.mjs", "roles": ["pc"],
+      "build": [["npm", "install"], ["npm", "run", "build:service"]] }
+  ],
+  "origins": ["{site}"],
+  "variables": [
+    { "name": "SMAKMAL_URL", "kind": "plain", "value": "{site}" },
+    { "name": "SMAKMAL_CRON_SECRET", "kind": "secret", "note": "the same value as CRON_SECRET in Vercel" }
+  ],
+  "lease": { "app": "smakmal" }
+}</pre>
+<p class="where"><code>kind</code> of a variable is <code>plain</code> (set for you), <code>keyfile</code> (a path you give) or <code>secret</code> (only checked). A service's own kind, leased or local, is not in the manifest: <code>services add</code> reads it from the module. Brick Tracker's adds <code>"lease": { "app": "lego-tracker", "project": true }</code> for the <code>--project</code> it needs. The apps' own readme lines stay the source of truth for what a manifest says.</p>
+
+<h2>Questions (all optional; a comment box under each)</h2>
+<div class="q">
+  <div class="qlabel">1. Which design do you pick?</div>
+  <div class="qopts" role="radiogroup" aria-label="Which design">
+    <label><input type="radio" name="pick" value="A. Guided node setup"><span>A. Guided node setup <span class="sub">node bin/desktop-kit-setup.mjs; the smallest change</span></span></label>
+    <label><input type="radio" name="pick" value="B. setup.cmd"><span>B. setup.cmd <span class="sub">one readable file, nothing to install first</span></span></label>
+    <label><input type="radio" name="pick" value="C. Unsigned exe"><span>C. Unsigned exe <span class="sub">double-click on an empty PC; breaks the README's no-exe line</span></span></label>
+    <label><input type="radio" name="pick" value="D. The service's own page"><span>D. The service's own page <span class="sub">a browser page on the PC; needs stage 1 first</span></span></label>
+    <label><input type="radio" name="pick" value="A mix (say which in the comment)"><span>A mix <span class="sub">for example B's base steps and A's program; say which in the comment</span></span></label>
+  </div>
+  <label class="cm-label" for="c1">Your comment</label><textarea id="c1" class="cm" rows="2" placeholder="Optional"></textarea>
+</div>
+
+<div class="q">
+  <div class="qlabel">2. Is an unsigned exe acceptable for desktop-kit?</div>
+  <div class="qopts" role="radiogroup" aria-label="Unsigned exe">
+    <label><input type="radio" name="exe" value="Yes, as decided 2026-10-22 for the apps' installers"><span>Yes <span class="sub">your decision of 2026-10-22 applies; the README's sentence is rewritten; SmartScreen warns once</span></span></label>
+    <label><input type="radio" name="exe" value="No, the README stands: no exe"><span>No <span class="sub">the README's "no packaged exe and no installer" stays as written</span></span></label>
+    <label><input type="radio" name="exe" value="Only as an optional extra beside a text-based way"><span>Only as an extra <span class="sub">a text-based way is the real one; an exe may come later, Go variant included</span></span></label>
+  </div>
+  <label class="cm-label" for="c2">Your comment</label><textarea id="c2" class="cm" rows="2" placeholder="Optional"></textarea>
+</div>
+
+<div class="q">
+  <div class="qlabel">3. Where does an app's manifest live?</div>
+  <div class="qopts" role="radiogroup" aria-label="Manifest">
+    <label><input type="radio" name="manifest" value="In each app's repository"><span>In each app's repository <span class="sub">a fifth app is one new file; read only after the clone, so a private repo needs Git's sign-in first</span></span></label>
+    <label><input type="radio" name="manifest" value="In desktop-kit"><span>In desktop-kit <span class="sub">one place, readable before any clone; a new app is a new desktop-kit tag</span></span></label>
+    <label><input type="radio" name="manifest" value="A catalog in desktop-kit, details in each app"><span>A catalog in desktop-kit, details in each app <span class="sub">names and repository addresses in the kit; services, variables and install lines in the app</span></span></label>
+  </div>
+  <label class="cm-label" for="c3">Your comment</label><textarea id="c3" class="cm" rows="2" placeholder="Optional"></textarea>
+</div>
+
+<div class="q">
+  <div class="qlabel">4. How should the mini PC update to a newer tag?</div>
+  <div class="qopts" role="radiogroup" aria-label="Update style">
+    <label><input type="radio" name="update" value="A command you run (check, then update)"><span>A command you run <span class="sub">a check line and an update line, as in A and B; nothing runs by itself</span></span></label>
+    <label><input type="radio" name="update" value="A daily check, then a click or a command"><span>A daily check, then a click <span class="sub">the service looks once a day and tells you; you start the update (D's way, or the same check in A)</span></span></label>
+    <label><input type="radio" name="update" value="Automatic at a quiet hour with a rollback, mini PC only"><span>Automatic, with a rollback <span class="sub">the mini PC updates itself at a quiet hour and goes back if the build fails; the most convenient, the least visible</span></span></label>
+    <label><input type="radio" name="update" value="No update support yet: the README lines stay"><span>No update support yet <span class="sub">install only; the README's six update lines stay</span></span></label>
+  </div>
+  <label class="cm-label" for="c4">Your comment</label><textarea id="c4" class="cm" rows="2" placeholder="Optional"></textarea>
+</div>
+
+<div class="q">
+  <div class="qlabel">5. What role does the mini PC have?</div>
+  <div class="qopts" role="radiogroup" aria-label="Mini PC role">
+    <label><input type="radio" name="role" value="Mini PC preferred, own PC takes over while it is off"><span>Mini PC preferred <span class="sub">it holds the leases; your PC takes over only while the mini PC is off (M's checklist)</span></span></label>
+    <label><input type="radio" name="role" value="Own PC preferred, mini PC takes over"><span>Your PC preferred <span class="sub">the mini PC is the standby</span></span></label>
+    <label><input type="radio" name="role" value="Mini PC runs the leased services, own PC runs none"><span>Mini PC only <span class="sub">the leased jobs run on the mini PC and your PC keeps only its local services</span></span></label>
+    <label><input type="radio" name="role" value="Not decided: the installer asks the role each time"><span>Not decided <span class="sub">the setup asks the role and sets nothing as a default</span></span></label>
+  </div>
+  <label class="cm-label" for="c5">Your comment</label><textarea id="c5" class="cm" rows="2" placeholder="Optional"></textarea>
+</div>
+
+<div class="q">
+  <div class="qlabel">6. In what order should it be built?</div>
+  <div class="qopts" role="radiogroup" aria-label="Build order">
+    <label><input type="radio" name="order" value="The pick as drawn, in one item"><span>The pick as drawn, in one item <span class="sub">one build item for what you chose above</span></span></label>
+    <label><input type="radio" name="order" value="A's program first, then the pick on top"><span>A's program first, then the pick on top <span class="sub">A's engine is under C and D anyway; two items, A usable sooner</span></span></label>
+    <label><input type="radio" name="order" value="A now; decide C or D after it has run on the real mini PC"><span>A now, the rest later <span class="sub">run A on the real mini PC first, then decide whether C or D is worth it</span></span></label>
+  </div>
+  <label class="cm-label" for="c6">Your comment</label><textarea id="c6" class="cm" rows="2" placeholder="Optional"></textarea>
+</div>
+
+<div class="q">
+  <div class="qlabel">Additional comments</div>
+  <label class="cm-label" for="cx">Anything else about the installer (optional)</label><textarea id="cx" rows="3" placeholder="Optional"></textarea>
+</div>
+
+<div class="answerbar">
+  <button class="primary" type="button" id="copy">Copy my answers</button>
+  <span id="status"></span>
+</div>
+<textarea id="out" rows="22" readonly aria-label="Your answers, labelled by question"></textarea>
+<p class="where">The copy button puts every answer and every comment, labelled by question, on the clipboard. If it cannot, the text is selected for you to copy by hand. Paste it in M's chat.</p>
+
+<script>
+(function () {
+  var out = document.getElementById('out');
+  var st = document.getElementById('status');
+  var QUESTIONS = [
+    { label: '1. Which design do you pick?', radio: 'pick', comment: 'c1' },
+    { label: '2. Is an unsigned exe acceptable for desktop-kit?', radio: 'exe', comment: 'c2' },
+    { label: '3. Where does an app\'s manifest live?', radio: 'manifest', comment: 'c3' },
+    { label: '4. How should the mini PC update to a newer tag?', radio: 'update', comment: 'c4' },
+    { label: '5. What role does the mini PC have?', radio: 'role', comment: 'c5' },
+    { label: '6. In what order should it be built?', radio: 'order', comment: 'c6' }
+  ];
+  function checked(name) {
+    var r = document.querySelector('input[name="' + name + '"]:checked');
+    return r ? r.value : '(no choice)';
+  }
+  function answers() {
+    var lines = ['DK.INSTALL.DESIGN: the desktop-kit installer, the pick', ''];
+    QUESTIONS.forEach(function (q) {
+      var c = document.getElementById(q.comment).value.trim();
+      lines.push(q.label);
+      lines.push('Answer: ' + checked(q.radio));
+      lines.push('Comment: ' + (c || '(none)'));
+      lines.push('');
+    });
+    var x = document.getElementById('cx').value.trim();
+    lines.push('Additional comments: ' + (x || '(none)'));
+    return lines.join('\n');
+  }
+  function refresh() { out.value = answers(); }
+  document.querySelectorAll('textarea, input[type="radio"]').forEach(function (el) {
+    el.addEventListener('input', refresh);
+    el.addEventListener('change', refresh);
+  });
+  refresh();
+  document.getElementById('copy').addEventListener('click', function () {
+    refresh();
+    out.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    st.textContent = ok ? 'Copied: every answer and comment, labelled by question.' : 'Could not copy here: the answers are selected below, copy them by hand.';
+  });
+})();
+</script>
+</body>
+</html>
