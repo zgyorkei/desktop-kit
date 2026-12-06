@@ -1,7 +1,10 @@
-import type { ApiHandler } from '../shell/server';
+import type http from 'node:http';
 import type { LeaseHolder } from './lease';
 import type { Logger } from './log';
 import { assertName, type ServiceKind } from './profile';
+
+/** A route handler in the Express shape: the request, the response and `next` for a request it does not answer. */
+export type ApiHandler = (req: http.IncomingMessage, res: http.ServerResponse, next: (err?: unknown) => void) => void;
 
 // What an app hands the service: a module whose default export (or `service` export) is a ServiceDefinition. The
 // module is imported only while the switch has the service on, so its top level only defines; the work starts in

@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
-import { DRIVE_APPDATA_SCOPE } from '../../google-signin/oauth';
 import { readJsonFile, writeFileAtomic } from '../../store/files';
 import { createDriveClient, type DriveClient, type TokenSource } from '../client';
 import type { DriveReplyStatus, DriveWorkerStatus, MailboxRequest } from '../bridge';
@@ -9,6 +8,9 @@ import { Inbox } from './inbox';
 import { Publisher } from './publisher';
 import type { BatchCheck, MailboxSource } from './source';
 import { MailboxState } from './state';
+
+/** The Google permission for the account's Drive app-data folder, which the mailbox lives in. */
+const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 
 // Runs the Drive mailbox (publisher.ts, inbox.ts) for the account whose copy is open, when Drive is on in the app's
 // settings and the Google session has the app-data permission for that account (lego-tracker's
