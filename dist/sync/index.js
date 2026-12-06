@@ -381,40 +381,13 @@ var BackupFeed = class {
     this.timer = setTimeout(() => void this.flush(), this.o.debounceMs ?? 1e4);
   }
 };
-
-// src/sync/channels.ts
-var BACKUP_CHANNELS = {
-  open: "desktop-kit:backup:open",
-  put: "desktop-kit:backup:put",
-  status: "desktop-kit:backup:status",
-  confirmHeld: "desktop-kit:backup:confirm-held",
-  dropHeld: "desktop-kit:backup:drop-held",
-  list: "desktop-kit:backup:list",
-  read: "desktop-kit:backup:read",
-  saveNamed: "desktop-kit:backup:save-named"
-};
-function backupBridge(invoke) {
-  const call = (channel, ...args) => invoke(channel, ...args);
-  return {
-    open: (uid) => call(BACKUP_CHANNELS.open, uid),
-    put: (copy) => call(BACKUP_CHANNELS.put, copy),
-    status: () => call(BACKUP_CHANNELS.status),
-    confirmHeld: () => call(BACKUP_CHANNELS.confirmHeld),
-    dropHeld: () => call(BACKUP_CHANNELS.dropHeld),
-    list: () => call(BACKUP_CHANNELS.list),
-    read: (name) => call(BACKUP_CHANNELS.read, name),
-    saveNamed: (label, copy) => call(BACKUP_CHANNELS.saveNamed, label, copy)
-  };
-}
 export {
-  BACKUP_CHANNELS,
   BackupFeed,
   COPY_FORMAT,
   DEFAULT_DATABASE,
   MAX_BATCH,
   OutcomeLog,
   PendingWrites,
-  backupBridge,
   chunk,
   classifyWriteError,
   commitWrites,

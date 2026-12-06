@@ -25,4 +25,4 @@ export {
   type SyncCopy,
 } from './copy';
 export { BackupFeed, type BackupFeedOptions, type FeedDocSnapshot, type FeedQuerySnapshot } from './backupFeed';
-export { BACKUP_CHANNELS, backupBridge, type BackupBridge, type BackupEntry, type BackupStatus, type HeldCopy } from './channels';
+export type { BackupEntry, BackupStatus, HeldCopy } from './channels';

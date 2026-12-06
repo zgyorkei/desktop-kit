@@ -5,8 +5,7 @@ import path from 'node:path';
 // Files for an app's copy on this PC (lego-tracker's desktop/src/store/files.ts, made generic). A write goes to a
 // temporary file first and is flushed to disk before the rename, so a crash or a power cut leaves the old file or the
 // new one, never half of one. On Windows a rename onto a file an antivirus scanner or the search indexer holds open
-// fails with EPERM, EBUSY or EACCES for a moment, so renames are retried. The one implementation in the kit: the
-// Google session's file (google-signin) is written by it too.
+// fails with EPERM, EBUSY or EACCES for a moment, so renames are retried. The one implementation in the kit.
 
 const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const RETRY_DELAYS_MS = [20, 50, 100, 200, 400, 800, 1000];

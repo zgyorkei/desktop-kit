@@ -44,14 +44,16 @@ var import_node_child_process3 = require("child_process");
 var import_node_fs8 = __toESM(require("fs"), 1);
 var import_node_http2 = __toESM(require("http"), 1);
 var import_node_path8 = __toESM(require("path"), 1);
-var import_node_url4 = require("url");
+var import_node_url5 = require("url");
 
 // src/service/autostart.ts
 var import_node_child_process = require("child_process");
 var import_node_fs = __toESM(require("fs"), 1);
 var import_node_os = __toESM(require("os"), 1);
 var import_node_path = __toESM(require("path"), 1);
+var import_node_url = require("url");
 var SHORTCUT_FILE = "desktop-kit service.lnk";
+var serviceBin = () => import_node_path.default.join(import_node_path.default.resolve(import_node_path.default.dirname((0, import_node_url.fileURLToPath)(importMetaUrl)), "..", ".."), "bin", "desktop-kit-service.mjs");
 var startupFolder = (appData) => import_node_path.default.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
 function autostartShortcut(node, bin, appData) {
   return {
@@ -592,10 +594,10 @@ var import_node_crypto4 = require("crypto");
 var import_node_fs7 = __toESM(require("fs"), 1);
 var import_node_http = __toESM(require("http"), 1);
 var import_node_path7 = __toESM(require("path"), 1);
-var import_node_url3 = require("url");
+var import_node_url4 = require("url");
 
 // src/service/lease.ts
-var import_node_url = require("url");
+var import_node_url2 = require("url");
 
 // src/service/firestore-rest.ts
 var import_node_crypto3 = require("crypto");
@@ -1373,7 +1375,7 @@ async function leaseFromSetting(setting, context) {
     }
   }
   try {
-    const mod = await import((0, import_node_url.pathToFileURL)(setting.module).href);
+    const mod = await import((0, import_node_url2.pathToFileURL)(setting.module).href);
     const create = mod.createLease ?? mod.default;
     if (typeof create !== "function") throw new Error("the module exports no createLease");
     return await create(context);
@@ -1388,7 +1390,7 @@ var import_node_child_process2 = require("child_process");
 var import_node_fs6 = __toESM(require("fs"), 1);
 var import_node_path6 = __toESM(require("path"), 1);
 var import_node_readline = __toESM(require("readline"), 1);
-var import_node_url2 = require("url");
+var import_node_url3 = require("url");
 var TRAY_STATE_FILE = "tray.json";
 var TIP_MAX = 63;
 var MAX_ACTIONS = 8;
@@ -1398,52 +1400,69 @@ var TRAY_STABLE_MS = 10 * 6e4;
 var TRAY_RESTART_DELAY_MS = 2e3;
 var ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
 var TITLE_MAX = 60;
+var STATUS_MAX = 120;
+var MENU_MAX = 16;
+var MENU_TOKEN = /^(?:open|actions|services|pending|pause|autostart|hide|quit|-|action:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})$/;
+var DEFAULT_MENU = ["open", "-", "actions", "-", "services", "-", "pending", "pause", "-", "hide"];
 var emptyTrayState = () => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, quit: false });
 var whole = (n) => typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 var trayCount = (s) => whole(s.page) + Object.values(s.services).reduce((a, n) => a + whole(n), 0);
 var trayLabel = (count) => count < 1 ? "" : count > 99 ? "99+" : String(Math.floor(count));
 var cut = (text2, max) => text2.length <= max ? text2 : `${text2.slice(0, max - 3)}...`;
+var trayStatusText = (text2) => text2.replace(new RegExp("\\p{Cc}+", "gu"), " ").replace(/\s+/g, " ").trim().slice(0, STATUS_MAX);
 function trayTip(name, s, status) {
   const n = trayCount(s);
   const pending = whole(s.pending);
+  const line = s.status ? s.status : `${n} new${n ? "" : " (none)"}`;
   return cut(
-    `${name}: ${n} new${n ? "" : " (none)"}${pending ? `, ${pending} changes waiting` : ""}${s.paused ? " (timed jobs paused)" : ""}${s.quit ? " (quit)" : ""}${status && !s.quit ? ` - ${status}` : ""}`,
+    `${name}: ${line}${pending ? `, ${pending} changes waiting` : ""}${s.paused ? " (timed jobs paused)" : ""}${s.quit ? " (quit)" : ""}${status && !s.quit ? ` - ${status}` : ""}`,
     TIP_MAX
   );
 }
 var menuText = (text2) => cut(text2, TITLE_MAX).replace(/&/g, "&&");
 var SERVICE_ENTRY_MAX = 12;
-function trayMenu(name, s, entries = {}) {
+function trayMenu(name, s, entries = {}, autostart = false) {
   const pending = whole(s.pending);
-  const menu = [{ id: "open", text: menuText(`Open ${name}`), bold: true }];
-  if (s.actions.length) {
-    menu.push({ sep: true });
-    for (const a of s.actions) menu.push({ id: `action:${a.id}`, text: menuText(a.title) });
-  }
-  const own = [];
-  if (!s.quit) {
-    for (const service of Object.keys(entries).sort()) {
-      for (const e of entries[service] ?? []) {
-        if ("sep" in e) {
-          own.push({ sep: true });
-          continue;
+  const items = [];
+  const placed = /* @__PURE__ */ new Set();
+  const add = (item) => {
+    if (placed.has(item.id)) return;
+    placed.add(item.id);
+    items.push(item);
+  };
+  const action = (a) => {
+    add({ id: `action:${a.id}`, text: menuText(a.title) });
+  };
+  for (const entry of s.menu?.length ? s.menu : DEFAULT_MENU) {
+    if (entry === "-") items.push({ sep: true });
+    else if (entry === "open") add({ id: "open", text: menuText(`Open ${name}`), bold: true });
+    else if (entry === "actions") s.actions.forEach(action);
+    else if (entry.startsWith("action:")) {
+      const a = s.actions.find((x) => `action:${x.id}` === entry);
+      if (a) action(a);
+    } else if (entry === "services") {
+      if (placed.has("services")) continue;
+      placed.add("services");
+      if (s.quit) continue;
+      for (const service of Object.keys(entries).sort()) {
+        for (const e of entries[service] ?? []) {
+          if ("sep" in e) {
+            items.push({ sep: true });
+            continue;
+          }
+          items.push({ id: `svc:${service}:${e.id}`, text: menuText(e.text), ...e.checked !== void 0 ? { checked: e.checked } : {}, ...e.disabled ? { disabled: true } : {} });
         }
-        own.push({ id: `svc:${service}:${e.id}`, text: menuText(e.text), ...e.checked !== void 0 ? { checked: e.checked } : {}, ...e.disabled ? { disabled: true } : {} });
       }
-    }
+    } else if (entry === "pending") add({ id: "pending", text: `Changes waiting for the desktop: ${pending}`, disabled: !pending });
+    else if (entry === "pause") add({ id: "pause", text: "Pause timed jobs", checked: s.paused });
+    else if (entry === "autostart") add({ id: "autostart", text: "Start with Windows", checked: autostart });
+    else if (entry === "hide") add({ id: "hide", text: "Hide this icon until next close" });
+    else if (entry === "quit") add({ id: "quit", text: "Quit" });
   }
-  if (own.length) menu.push({ sep: true }, ...own);
-  menu.push(
-    { sep: true },
-    { id: "pending", text: `Changes waiting for the desktop: ${pending}`, disabled: !pending },
-    { id: "pause", text: "Pause timed jobs", checked: s.paused },
-    { sep: true },
-    { id: "hide", text: "Hide this icon until next close" }
-  );
-  return menu;
+  return items.filter((item, i) => !item.sep || i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep));
 }
 var trayName = (app, conf) => conf.name?.trim() || app;
-function trayView(app, conf, s, hidden, entries = {}, status) {
+function trayView(app, conf, s, hidden, entries = {}, status, autostart = false) {
   const name = trayName(app, conf);
   return {
     app,
@@ -1453,7 +1472,7 @@ function trayView(app, conf, s, hidden, entries = {}, status) {
     ...conf.icon ? { icon: conf.icon } : {},
     ...conf.color ? { color: conf.color } : {},
     letter: (name.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase(),
-    menu: trayMenu(name, s, entries)
+    menu: trayMenu(name, s, entries, autostart)
   };
 }
 function asciiJson(v) {
@@ -1482,8 +1501,14 @@ function readAppState(raw) {
     for (const [k, v] of Object.entries(r.services)) if (whole(v)) s.services[k] = whole(v);
   }
   if (Array.isArray(r.actions)) s.actions = r.actions.map(readAction).filter((a) => !!a).slice(0, MAX_ACTIONS);
+  if (typeof r.status === "string" && trayStatusText(r.status)) s.status = trayStatusText(r.status);
+  if (Array.isArray(r.menu)) {
+    const menu = r.menu.filter((t) => typeof t === "string" && MENU_TOKEN.test(t)).slice(0, MENU_MAX);
+    if (menu.length) s.menu = menu;
+  }
   return s;
 }
+var isMenu = (m) => Array.isArray(m) && m.length <= MENU_MAX && m.every((t) => typeof t === "string" && MENU_TOKEN.test(t));
 function readTrayState(home) {
   const out = {};
   try {
@@ -1617,7 +1642,7 @@ async function loadOpenApp(pwaKit, importModule) {
   const specs = ["pwa-kit/browser"];
   if (pwaKit) {
     const file = import_node_path6.default.join(pwaKit, "dist", "browser", "index.js");
-    specs.push((0, import_node_url2.pathToFileURL)(file).href, file);
+    specs.push((0, import_node_url3.pathToFileURL)(file).href, file);
   }
   for (const spec of specs) {
     try {
@@ -1658,6 +1683,7 @@ var Tray = class {
   /** app -> service -> what the service has on the menu */
   svc = /* @__PURE__ */ new Map();
   hidden = /* @__PURE__ */ new Set();
+  autostart;
   streams = /* @__PURE__ */ new Map();
   child;
   up = false;
@@ -1789,6 +1815,8 @@ var Tray = class {
       if (b[k] !== void 0 && (typeof b[k] !== "number" || !Number.isFinite(b[k]) || b[k] < 0)) return { error: `${k} is not a number of 0 or more` };
     }
     if (b.actions !== void 0 && !Array.isArray(b.actions)) return { error: "actions is not a list" };
+    if (b.status !== void 0 && typeof b.status !== "string") return { error: "status is not a text" };
+    if (b.menu !== void 0 && !isMenu(b.menu)) return { error: `menu is not a list of up to ${MENU_MAX} menu entries` };
     const actions = Array.isArray(b.actions) ? b.actions.map(readAction).filter((a) => !!a && sameOrigin(a.url, origin)).slice(0, MAX_ACTIONS) : void 0;
     this.change(app, (s) => {
       if (b.count !== void 0) {
@@ -1797,10 +1825,22 @@ var Tray = class {
       }
       if (b.pending !== void 0) s.pending = whole(b.pending);
       if (actions) s.actions = actions;
+      if (typeof b.status === "string") {
+        const status = trayStatusText(b.status);
+        if (status) s.status = status;
+        else delete s.status;
+      }
+      if (isMenu(b.menu)) {
+        if (b.menu.length) s.menu = [...b.menu];
+        else delete s.menu;
+      }
     });
     return { ok: true };
   }
-  /** GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next close". */
+  /**
+   * GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next
+   * close"; its start clears Quit.
+   */
   connect(app, req, res, headers) {
     res.writeHead(200, {
       ...headers,
@@ -1866,15 +1906,29 @@ var Tray = class {
       this.render(app);
       return;
     }
+    if (id === "autostart") {
+      if (!this.appState(app).menu?.includes("autostart")) return;
+      try {
+        const on = !this.autostartIsOn();
+        await this.startup().set(on);
+        this.o.log.info(`start with Windows ${on ? "on" : "off"} (the service's start at sign-in)`);
+      } catch (err) {
+        this.o.log.error("could not change Start with Windows", err);
+      }
+      this.renderAll();
+      return;
+    }
+    if (id === "quit") {
+      if (!this.appState(app).menu?.includes("quit")) return;
+      this.send(app, { id: "quit" });
+      this.quitApp(app, "its tray menu");
+      return;
+    }
     if (id.startsWith("action:")) {
       const action = this.appState(app).actions.find((a) => a.id === id.slice("action:".length));
       if (!action) return;
       if (this.open(app)) {
-        const event = `event: action
-data: ${JSON.stringify({ id: action.id, url: action.url })}
-
-`;
-        for (const res of this.streams.get(app) ?? []) res.write(event);
+        this.send(app, { id: action.id, url: action.url });
         await this.launch(app, conf);
       } else {
         await this.launch(app, conf, [`--app-launch-url-for-shortcuts-menu-item=${action.url}`]);
@@ -1894,13 +1948,14 @@ data: ${JSON.stringify({ id: action.id, url: action.url })}
   view(app) {
     const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
     if (!conf) return void 0;
+    const s = this.appState(app);
     const entries = {};
     const statuses = [];
     for (const [service, b] of [...this.svc.get(app) ?? []].sort(([a], [z]) => a < z ? -1 : a > z ? 1 : 0)) {
       if (b.entries.length) entries[service] = b.entries;
       if (b.status) statuses.push(b.status);
     }
-    return trayView(app, conf, this.appState(app), this.hidden.has(app), entries, statuses.join("; ") || void 0);
+    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join("; ") || void 0, s.menu?.includes("autostart") ? this.autostartIsOn() : false);
   }
   async stop() {
     this.stopped = true;
@@ -1974,6 +2029,25 @@ data: ${JSON.stringify({ id: action.id, url: action.url })}
   }
   appState(app) {
     return this.state[app] ??= emptyTrayState();
+  }
+  startup() {
+    return this.autostart ??= this.o.autostart ?? hostAutostart(serviceBin());
+  }
+  /** Whether the service starts at sign-in now (the check mark of Start with Windows). */
+  autostartIsOn() {
+    try {
+      return this.startup().get();
+    } catch {
+      return false;
+    }
+  }
+  /** An `action` event to every open page of the app. */
+  send(app, data) {
+    const event = `event: action
+data: ${JSON.stringify(data)}
+
+`;
+    for (const res of this.streams.get(app) ?? []) res.write(event);
   }
   change(app, fn) {
     const s = this.appState(app);
@@ -2171,7 +2245,7 @@ async function withTimeout(p, ms) {
 }
 async function importFile(file) {
   const { mtimeMs } = import_node_fs7.default.statSync(file);
-  return import(`${(0, import_node_url3.pathToFileURL)(file).href}?v=${Math.round(mtimeMs)}`);
+  return import(`${(0, import_node_url4.pathToFileURL)(file).href}?v=${Math.round(mtimeMs)}`);
 }
 async function startServiceHost(o = {}) {
   assertNoInspector(o.execArgv, o.nodeOptions);
@@ -2204,14 +2278,14 @@ async function startServiceHost(o = {}) {
   const token = (0, import_node_crypto4.randomBytes)(32).toString("base64url");
   let port = 0;
   let stopping = false;
-  const tray = new Tray({ ...o.tray || {}, home, log: log.child("tray") });
-  const trayOn = o.tray !== false;
   const autostart = o.autostart ?? {
     get: () => false,
     set: () => {
       throw new Error("this host has no autostart");
     }
   };
+  const tray = new Tray({ autostart, ...o.tray || {}, home, log: log.child("tray") });
+  const trayOn = o.tray !== false;
   let queue = Promise.resolve();
   const enqueue = (fn) => {
     const p = queue.then(fn);
@@ -2222,6 +2296,7 @@ async function startServiceHost(o = {}) {
     if (slot.state !== state) slot.since = now().getTime();
     slot.state = state;
     slot.error = error;
+    if (state !== "starting" && state !== "running") slot.note = void 0;
   };
   const loadDefinition = async (name) => {
     const own = inline.get(name);
@@ -2283,6 +2358,10 @@ async function startServiceHost(o = {}) {
       log: slog,
       signal,
       dataDir,
+      status(note) {
+        if (signal.aborted) return;
+        slot.note = typeof note === "string" && note.trim() ? publicMessage(note) : void 0;
+      },
       appDataDir,
       get hostUrl() {
         return `http://${LOOPBACK}:${port}`;
@@ -2543,6 +2622,7 @@ async function startServiceHost(o = {}) {
       if (appName) out.app = appName;
       if (kind) out.kind = kind;
       if (s.error) out.error = s.error;
+      if (s.note) out.note = s.note;
       return out;
     });
     const h = {
@@ -2837,8 +2917,8 @@ var USAGE = `desktop-kit-service <command>
   log [lines]              the end of the log file
   where                    the settings folder
 `;
-var kitRoot = () => import_node_path8.default.resolve(import_node_path8.default.dirname((0, import_node_url4.fileURLToPath)(importMetaUrl)), "..", "..");
-var defaultBin = () => import_node_path8.default.join(kitRoot(), "bin", "desktop-kit-service.mjs");
+var kitRoot = () => import_node_path8.default.resolve(import_node_path8.default.dirname((0, import_node_url5.fileURLToPath)(importMetaUrl)), "..", "..");
+var defaultBin = serviceBin;
 function kitVersion() {
   try {
     return JSON.parse(import_node_fs8.default.readFileSync(import_node_path8.default.join(kitRoot(), "package.json"), "utf8")).version ?? "0.0.0";
@@ -2895,7 +2975,7 @@ function describeHealth(h, port) {
   }
   lines.push(h.services.length ? "services:" : "services: none registered");
   for (const s of h.services) {
-    lines.push(`  ${s.name.padEnd(24)} ${(s.kind ?? "?").padEnd(7)} ${(s.app ?? "?").padEnd(18)} ${s.state.padEnd(8)} since ${s.since}${s.error ? `  (${s.error})` : ""}`);
+    lines.push(`  ${s.name.padEnd(24)} ${(s.kind ?? "?").padEnd(7)} ${(s.app ?? "?").padEnd(18)} ${s.state.padEnd(8)} since ${s.since}${s.error ? `  (${s.error})` : ""}${s.note ? `  note: ${s.note}` : ""}`);
   }
   return lines;
 }
@@ -3095,7 +3175,7 @@ async function servicesCommand(home, sub, rest, out, err) {
         err(`desktop-kit-service: ${abs} is not there`);
         return 1;
       }
-      const def = definitionOf(await import((0, import_node_url4.pathToFileURL)(abs).href));
+      const def = definitionOf(await import((0, import_node_url5.pathToFileURL)(abs).href));
       registerService(home, def.name, { module: abs, app: def.app, kind: def.kind, ...rest.includes("--on") ? { on: true } : {} });
       const on = loadSettings(home).services[def.name]?.on === true;
       await after(`registered ${def.name} (${def.kind}, ${def.app}), ${on ? "on" : "off"} on this machine`);
@@ -3168,7 +3248,7 @@ async function trayCommand(home, sub, rest, out, err) {
       for (const app of apps) {
         const a = t.apps[app];
         const c = counts[app];
-        const state = c ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ", timed jobs paused" : ""}` : "nothing reported yet";
+        const state = c ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ", timed jobs paused" : ""}${c.status ? ` ("${c.status}")` : ""}` : "nothing reported yet";
         out(`  ${app.padEnd(18)} ${a.appId}  ${a.name ?? app}  ${state}`);
       }
       return 0;

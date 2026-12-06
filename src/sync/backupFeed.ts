@@ -6,8 +6,8 @@ import { isCollectionPath, isDocPath } from './writes';
 // The desktop's page feeds its backup from the listeners it already has: no extra reads. Only what the server
 // confirmed counts (a snapshot `fromCache` is the offline copy, which can be partial or empty), and nothing is sent
 // until every collection and document the app named has had one such answer, so the first backup of a session is
-// never a half-loaded one. Then each change sends the whole copy after a quiet moment (`send`: the app's IPC to the
-// desktop's BackupWriter, desktop-kit/sync/desktop).
+// never a half-loaded one. Then each change sends the whole copy after a quiet moment (`send`: the app's own channel to a
+// desktop-kit/sync/desktop BackupWriter).
 
 export interface FeedQuerySnapshot {
   docs: ReadonlyArray<{ id: string; data(): DocumentData }>;

@@ -525,17 +525,9 @@ var Inbox = class {
 
 // src/drive/desktop/worker.ts
 import { EventEmitter } from "events";
-import { randomBytes as randomBytes3 } from "crypto";
+import { randomBytes as randomBytes2 } from "crypto";
 import os from "os";
-
-// src/google-signin/oauth.ts
-import { createHash, randomBytes as randomBytes2 } from "crypto";
-import { readFileSync } from "fs";
-import http from "http";
 var DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
-var SIGN_IN_TIMEOUT_MS = 5 * 60 * 1e3;
-
-// src/drive/desktop/worker.ts
 var RETRY_MS = 6e4;
 var DriveWorker = class extends EventEmitter {
   constructor(source, session, o) {
@@ -648,7 +640,7 @@ var DriveWorker = class extends EventEmitter {
   async identity() {
     if (this.self) return this.self;
     const saved = await readJsonFile(this.o.selfFile);
-    this.self = saved?.id && /^[0-9a-f]{16,64}$/.test(saved.id) ? { id: saved.id, name: saved.name || os.hostname() } : { id: randomBytes3(16).toString("hex"), name: os.hostname() };
+    this.self = saved?.id && /^[0-9a-f]{16,64}$/.test(saved.id) ? { id: saved.id, name: saved.name || os.hostname() } : { id: randomBytes2(16).toString("hex"), name: os.hostname() };
     if (!saved?.id) await writeFileAtomic(this.o.selfFile, JSON.stringify(this.self));
     return this.self;
   }

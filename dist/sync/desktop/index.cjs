@@ -30,9 +30,7 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // src/sync/desktop/index.ts
 var desktop_exports = {};
 __export(desktop_exports, {
-  BACKUP_CHANNELS: () => BACKUP_CHANNELS,
   BackupWriter: () => BackupWriter,
-  handleBackupIpc: () => handleBackupIpc,
   massDrop: () => massDrop
 });
 module.exports = __toCommonJS(desktop_exports);
@@ -505,34 +503,8 @@ var BackupWriter = class extends import_node_events2.EventEmitter {
     return this.status();
   }
 };
-
-// src/sync/channels.ts
-var BACKUP_CHANNELS = {
-  open: "desktop-kit:backup:open",
-  put: "desktop-kit:backup:put",
-  status: "desktop-kit:backup:status",
-  confirmHeld: "desktop-kit:backup:confirm-held",
-  dropHeld: "desktop-kit:backup:drop-held",
-  list: "desktop-kit:backup:list",
-  read: "desktop-kit:backup:read",
-  saveNamed: "desktop-kit:backup:save-named"
-};
-
-// src/sync/desktop/ipc.ts
-function handleBackupIpc(ipc, writer) {
-  ipc.handle(BACKUP_CHANNELS.open, (_e, uid) => writer.open(uid));
-  ipc.handle(BACKUP_CHANNELS.put, (_e, copy) => writer.put(copy));
-  ipc.handle(BACKUP_CHANNELS.status, () => writer.status());
-  ipc.handle(BACKUP_CHANNELS.confirmHeld, () => writer.confirmHeld());
-  ipc.handle(BACKUP_CHANNELS.dropHeld, () => writer.dropHeld());
-  ipc.handle(BACKUP_CHANNELS.list, () => writer.list());
-  ipc.handle(BACKUP_CHANNELS.read, (_e, name) => writer.read(name));
-  ipc.handle(BACKUP_CHANNELS.saveNamed, (_e, label, copy) => writer.saveNamed(label, copy));
-}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
-  BACKUP_CHANNELS,
   BackupWriter,
-  handleBackupIpc,
   massDrop
 });

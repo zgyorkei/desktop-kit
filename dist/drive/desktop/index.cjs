@@ -566,17 +566,9 @@ var Inbox = class {
 
 // src/drive/desktop/worker.ts
 var import_node_events = require("events");
-var import_node_crypto3 = require("crypto");
-var import_node_os = __toESM(require("os"), 1);
-
-// src/google-signin/oauth.ts
 var import_node_crypto2 = require("crypto");
-var import_node_fs2 = require("fs");
-var import_node_http = __toESM(require("http"), 1);
+var import_node_os = __toESM(require("os"), 1);
 var DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
-var SIGN_IN_TIMEOUT_MS = 5 * 60 * 1e3;
-
-// src/drive/desktop/worker.ts
 var RETRY_MS = 6e4;
 var DriveWorker = class extends import_node_events.EventEmitter {
   constructor(source, session, o) {
@@ -689,7 +681,7 @@ var DriveWorker = class extends import_node_events.EventEmitter {
   async identity() {
     if (this.self) return this.self;
     const saved = await readJsonFile(this.o.selfFile);
-    this.self = saved?.id && /^[0-9a-f]{16,64}$/.test(saved.id) ? { id: saved.id, name: saved.name || import_node_os.default.hostname() } : { id: (0, import_node_crypto3.randomBytes)(16).toString("hex"), name: import_node_os.default.hostname() };
+    this.self = saved?.id && /^[0-9a-f]{16,64}$/.test(saved.id) ? { id: saved.id, name: saved.name || import_node_os.default.hostname() } : { id: (0, import_node_crypto2.randomBytes)(16).toString("hex"), name: import_node_os.default.hostname() };
     if (!saved?.id) await writeFileAtomic(this.o.selfFile, JSON.stringify(this.self));
     return this.self;
   }

@@ -176,15 +176,14 @@ function createJobs(api, db, o = {}) {
     }
     const outcome = await new Promise((resolve) => {
       let settled = false;
-      let runTimer;
-      let claimTimer;
+      const timers = {};
       let unsubscribe = () => {
       };
       const settle = (x) => {
         if (settled) return;
         settled = true;
-        clearTimeout(claimTimer);
-        clearTimeout(runTimer);
+        clearTimeout(timers.claim);
+        clearTimeout(timers.run);
         unsubscribe();
         resolve(x);
       };
@@ -194,15 +193,15 @@ function createJobs(api, db, o = {}) {
           const job = snap.data();
           const x = outcomeFor(job?.status);
           if (x) return settle(x);
-          if (job?.status === "running" && !runTimer) {
-            clearTimeout(claimTimer);
-            runTimer = setTimeout(() => settle("failed"), t.runTimeoutMs);
+          if (job?.status === "running" && !timers.run) {
+            clearTimeout(timers.claim);
+            timers.run = setTimeout(() => settle("failed"), t.runTimeoutMs);
           }
         },
         () => settle("unavailable")
       );
       if (settled) return unsubscribe();
-      claimTimer = setTimeout(async () => {
+      const cancelUnclaimed = async () => {
         try {
           const cancelled = await api.runTransaction(db, async (tx) => {
             const snap = await tx.get(ref);
@@ -214,6 +213,9 @@ function createJobs(api, db, o = {}) {
         } catch {
           settle("unavailable");
         }
+      };
+      timers.claim = setTimeout(() => {
+        void cancelUnclaimed();
       }, t.claimTimeoutMs);
     });
     await api.deleteDoc(ref).catch(() => {

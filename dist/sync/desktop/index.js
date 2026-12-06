@@ -466,33 +466,7 @@ var BackupWriter = class extends EventEmitter2 {
     return this.status();
   }
 };
-
-// src/sync/channels.ts
-var BACKUP_CHANNELS = {
-  open: "desktop-kit:backup:open",
-  put: "desktop-kit:backup:put",
-  status: "desktop-kit:backup:status",
-  confirmHeld: "desktop-kit:backup:confirm-held",
-  dropHeld: "desktop-kit:backup:drop-held",
-  list: "desktop-kit:backup:list",
-  read: "desktop-kit:backup:read",
-  saveNamed: "desktop-kit:backup:save-named"
-};
-
-// src/sync/desktop/ipc.ts
-function handleBackupIpc(ipc, writer) {
-  ipc.handle(BACKUP_CHANNELS.open, (_e, uid) => writer.open(uid));
-  ipc.handle(BACKUP_CHANNELS.put, (_e, copy) => writer.put(copy));
-  ipc.handle(BACKUP_CHANNELS.status, () => writer.status());
-  ipc.handle(BACKUP_CHANNELS.confirmHeld, () => writer.confirmHeld());
-  ipc.handle(BACKUP_CHANNELS.dropHeld, () => writer.dropHeld());
-  ipc.handle(BACKUP_CHANNELS.list, () => writer.list());
-  ipc.handle(BACKUP_CHANNELS.read, (_e, name) => writer.read(name));
-  ipc.handle(BACKUP_CHANNELS.saveNamed, (_e, label, copy) => writer.saveNamed(label, copy));
-}
 export {
-  BACKUP_CHANNELS,
   BackupWriter,
-  handleBackupIpc,
   massDrop
 };

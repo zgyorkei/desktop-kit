@@ -110,7 +110,7 @@ declare class DriveError extends Error {
     readonly status: number;
     constructor(status: number, message: string);
 }
-/** An access token for drive.appdata; `refresh` asks for a new one (the old one was refused). desktop-kit/google-signin's GoogleSession.accessToken is one. */
+/** An access token for drive.appdata; `refresh` asks for a new one (the old one was refused). */
 type TokenSource = (opts: {
     refresh: boolean;
 }) => Promise<string>;

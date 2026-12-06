@@ -31,11 +31,19 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var service_exports = {};
 __export(service_exports, {
   APP_ID: () => APP_ID,
+  BACKUP_AT: () => BACKUP_AT,
+  BACKUP_CHECK_MS: () => BACKUP_CHECK_MS,
+  BACKUP_KEPT: () => BACKUP_KEPT,
+  BACKUP_NOT_SET_UP: () => BACKUP_NOT_SET_UP,
+  BACKUP_NO_ACCOUNT: () => BACKUP_NO_ACCOUNT,
+  BACKUP_READ_BUDGET: () => BACKUP_READ_BUDGET,
+  BACKUP_RETRY_MS: () => BACKUP_RETRY_MS,
   CONTROL_HEADER: () => CONTROL_HEADER,
   CORS_HEADERS: () => CORS_HEADERS,
   CORS_METHODS: () => CORS_METHODS,
   DATABASE_ID: () => DATABASE_ID,
   DATASTORE_SCOPE: () => DATASTORE_SCOPE,
+  DEFAULT_MENU: () => DEFAULT_MENU,
   DEFAULT_PORT: () => DEFAULT_PORT,
   FIRESTORE_URL: () => FIRESTORE_URL,
   HAND_BACK_TIMEOUT_MS: () => HAND_BACK_TIMEOUT_MS,
@@ -45,17 +53,21 @@ __export(service_exports, {
   LEASE_TTL_MS: () => LEASE_TTL_MS,
   LOOPBACK: () => LOOPBACK,
   MAX_RUN_ATTEMPTS: () => MAX_RUN_ATTEMPTS,
+  MENU_MAX: () => MENU_MAX,
+  MENU_TOKEN: () => MENU_TOKEN,
   PROJECT_ID: () => PROJECT_ID,
   SERVICE_ENTRY_MAX: () => SERVICE_ENTRY_MAX,
   SETTINGS_FILE: () => SETTINGS_FILE,
   SHORTCUT_FILE: () => SHORTCUT_FILE,
   SHORTCUT_PS: () => SHORTCUT_PS,
+  STATUS_MAX: () => STATUS_MAX,
   TOKEN_URL: () => TOKEN_URL,
   TRAY_SCRIPT: () => TRAY_SCRIPT,
   TRAY_STATE_FILE: () => TRAY_STATE_FILE,
   Tray: () => Tray,
   addOrigin: () => addOrigin,
   asciiJson: () => asciiJson,
+  assertBackupRoot: () => assertBackupRoot,
   assertDefinition: () => assertDefinition,
   assertKeyFileOutsideRepository: () => assertKeyFileOutsideRepository,
   assertLoopbackHost: () => assertLoopbackHost,
@@ -71,24 +83,29 @@ __export(service_exports, {
   defaultSettings: () => defaultSettings,
   defineService: () => defineService,
   definitionOf: () => definitionOf,
+  docPathOf: () => docPathOf,
   dueDay: () => dueDay,
   encodeFields: () => encodeFields,
   encodeValue: () => encodeValue,
   failClosed: () => failClosed,
+  fieldsToPlain: () => fieldsToPlain,
   fileLogger: () => fileLogger,
   firestoreLease: () => firestoreLease,
+  firestoreReader: () => firestoreReader,
   firestoreStore: () => firestoreStore,
   hostAllowed: () => hostAllowed,
   hostAutostart: () => hostAutostart,
   isFirestoreLease: () => isFirestoreLease,
   isLoopbackOrigin: () => isLoopbackOrigin,
   isOn: () => isOn,
+  latestTime: () => latestTime,
+  leaseFirestoreOf: () => leaseFirestoreOf,
   leaseFromSetting: () => leaseFromSetting,
   leasePath: () => leasePath,
   listenLoopback: () => listenLoopback,
   loadOpenApp: () => loadOpenApp,
   loadSettings: () => loadSettings,
-  localDay: () => localDay,
+  localDay: () => localDay2,
   memoryLogger: () => memoryLogger,
   noLease: () => noLease,
   normalizeOrigin: () => normalizeOrigin,
@@ -99,6 +116,7 @@ __export(service_exports, {
   preflightHeaders: () => preflightHeaders,
   publicMessage: () => publicMessage,
   readControl: () => readControl,
+  readCopyRest: () => readCopyRest,
   readServiceAccountKey: () => readServiceAccountKey,
   readTrayState: () => readTrayState,
   redact: () => redact,
@@ -106,6 +124,7 @@ __export(service_exports, {
   removeLeaseApp: () => removeLeaseApp,
   removeOrigin: () => removeOrigin,
   removeTrayApp: () => removeTrayApp,
+  restToPlain: () => restToPlain,
   runPath: () => runPath,
   saveSettings: () => saveSettings,
   serviceAccountToken: () => serviceAccountToken,
@@ -121,20 +140,28 @@ __export(service_exports, {
   signedAssertion: () => signedAssertion,
   soloLease: () => soloLease,
   spawnTrayHost: () => spawnTrayHost,
+  startServiceBackup: () => startServiceBackup,
   startServiceHost: () => startServiceHost,
   startupFolder: () => startupFolder,
+  timestampParts: () => timestampParts,
+  timestampText: () => timestampText,
   trayAppProblem: () => trayAppProblem,
   trayArgs: () => trayArgs,
   trayCount: () => trayCount,
   trayEnv: () => trayEnv,
   trayLabel: () => trayLabel,
   trayMenu: () => trayMenu,
+  trayStatusText: () => trayStatusText,
   trayTip: () => trayTip,
   trayView: () => trayView,
   unregisterService: () => unregisterService,
   updateSettings: () => updateSettings
 });
 module.exports = __toCommonJS(service_exports);
+
+// node_modules/tsup/assets/cjs_shims.js
+var getImportMetaUrl = () => typeof document === "undefined" ? new URL(`file:${__filename}`).href : document.currentScript && document.currentScript.tagName.toUpperCase() === "SCRIPT" ? document.currentScript.src : new URL("main.js", document.baseURI).href;
+var importMetaUrl = /* @__PURE__ */ getImportMetaUrl();
 
 // src/service/bind.ts
 var LOOPBACK = "127.0.0.1";
@@ -186,6 +213,29 @@ var tmpName = (file) => `${file}.${(0, import_node_crypto.randomBytes)(6).toStri
 var sleepSync = (ms) => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
+async function writeFileAtomic(file, data) {
+  await import_node_fs.default.promises.mkdir(import_node_path.default.dirname(file), { recursive: true });
+  const tmp = tmpName(file);
+  const handle = await import_node_fs.default.promises.open(tmp, "w");
+  try {
+    await handle.writeFile(data);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await import_node_fs.default.promises.rename(tmp, file);
+      return;
+    } catch (err) {
+      if (!isRetryable(err) || attempt >= RETRY_DELAYS_MS.length) {
+        await import_node_fs.default.promises.rm(tmp, { force: true });
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
 function writeFileAtomicSync(file, data) {
   import_node_fs.default.mkdirSync(import_node_path.default.dirname(file), { recursive: true });
   const tmp = tmpName(file);
@@ -208,6 +258,41 @@ function writeFileAtomicSync(file, data) {
       sleepSync(RETRY_DELAYS_MS[attempt]);
     }
   }
+}
+async function readJsonFile(file, warn) {
+  let text2;
+  try {
+    text2 = await import_node_fs.default.promises.readFile(file, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+  try {
+    return JSON.parse(text2);
+  } catch {
+    const aside = `${file}.corrupt-${Date.now()}`;
+    await import_node_fs.default.promises.rename(file, aside).catch(() => {
+    });
+    warn?.(`${import_node_path.default.basename(file)} did not parse; kept as ${import_node_path.default.basename(aside)}`);
+    return null;
+  }
+}
+function localDay(at) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+}
+async function rotateDailyBackup(file, backupDir, day, keep = 7) {
+  const base = import_node_path.default.basename(file, import_node_path.default.extname(file));
+  const name = (d) => `${base}-${d}.bak`;
+  await import_node_fs.default.promises.mkdir(backupDir, { recursive: true });
+  const today = import_node_path.default.join(backupDir, name(day));
+  if (!import_node_fs.default.existsSync(today) && import_node_fs.default.existsSync(file)) await import_node_fs.default.promises.copyFile(file, today);
+  const pattern = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-(\\d{4}-\\d{2}-\\d{2})\\.bak$`);
+  const days = (await import_node_fs.default.promises.readdir(backupDir)).map((f) => f.match(pattern)?.[1]).filter((d) => !!d).sort();
+  for (const old of days.slice(0, Math.max(0, days.length - keep))) {
+    await import_node_fs.default.promises.rm(import_node_path.default.join(backupDir, name(old)), { force: true });
+  }
+  return days.length ? days[days.length - 1] : null;
 }
 
 // src/service/origins.ts
@@ -611,24 +696,24 @@ var HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 function assertTimeOfDay(at) {
   if (!HHMM.test(at)) throw new Error(`desktop-kit/service: ${JSON.stringify(at)} is not a time of day as HH:MM`);
 }
-function localDay(at) {
+function localDay2(at) {
   const p = (n) => String(n).padStart(2, "0");
   return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`;
 }
 function dueDay(now, at, lastDay) {
   assertTimeOfDay(at);
   const [h, m] = at.split(":").map(Number);
-  const today = localDay(now);
+  const today = localDay2(now);
   if (lastDay === today) return null;
   return now.getHours() * 60 + now.getMinutes() >= h * 60 + m ? today : null;
 }
 
 // src/service/host.ts
 var import_node_crypto4 = require("crypto");
-var import_node_fs6 = __toESM(require("fs"), 1);
+var import_node_fs7 = __toESM(require("fs"), 1);
 var import_node_http = __toESM(require("http"), 1);
-var import_node_path6 = __toESM(require("path"), 1);
-var import_node_url3 = require("url");
+var import_node_path7 = __toESM(require("path"), 1);
+var import_node_url4 = require("url");
 
 // src/service/lease.ts
 var import_node_url = require("url");
@@ -1435,11 +1520,73 @@ async function leaseFromSetting(setting, context) {
 }
 
 // src/service/tray.ts
+var import_node_child_process2 = require("child_process");
+var import_node_fs6 = __toESM(require("fs"), 1);
+var import_node_path6 = __toESM(require("path"), 1);
+var import_node_readline = __toESM(require("readline"), 1);
+var import_node_url3 = require("url");
+
+// src/service/autostart.ts
 var import_node_child_process = require("child_process");
 var import_node_fs5 = __toESM(require("fs"), 1);
+var import_node_os2 = __toESM(require("os"), 1);
 var import_node_path5 = __toESM(require("path"), 1);
-var import_node_readline = __toESM(require("readline"), 1);
 var import_node_url2 = require("url");
+var SHORTCUT_FILE = "desktop-kit service.lnk";
+var serviceBin = () => import_node_path5.default.join(import_node_path5.default.resolve(import_node_path5.default.dirname((0, import_node_url2.fileURLToPath)(importMetaUrl)), "..", ".."), "bin", "desktop-kit-service.mjs");
+var startupFolder = (appData) => import_node_path5.default.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
+function autostartShortcut(node, bin, appData) {
+  return {
+    file: import_node_path5.default.join(startupFolder(appData), SHORTCUT_FILE),
+    target: node,
+    args: `"${bin}" start`,
+    dir: import_node_path5.default.dirname(import_node_path5.default.dirname(bin)),
+    windowStyle: 7,
+    description: "desktop-kit local service (desktop-kit-service start)"
+  };
+}
+var SHORTCUT_PS = [
+  "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:DKS_LINK)",
+  "$s.TargetPath = $env:DKS_NODE",
+  "$s.Arguments = $env:DKS_ARGS",
+  "$s.WorkingDirectory = $env:DKS_DIR",
+  "$s.WindowStyle = [int]$env:DKS_STYLE",
+  "$s.Description = $env:DKS_DESC",
+  "$s.Save()"
+].join("; ");
+var appDataOf = (env) => env.APPDATA || import_node_path5.default.join(import_node_os2.default.homedir(), "AppData", "Roaming");
+function autostartOn(bin, env = process.env, node = process.execPath) {
+  if (process.platform !== "win32") throw new Error("autostart is for Windows; elsewhere use the system's own (a systemd user unit or a login item)");
+  const s = autostartShortcut(node, bin, appDataOf(env));
+  import_node_fs5.default.mkdirSync(import_node_path5.default.dirname(s.file), { recursive: true });
+  (0, import_node_child_process.execFileSync)("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SHORTCUT_PS], {
+    env: { ...env, DKS_LINK: s.file, DKS_NODE: s.target, DKS_ARGS: s.args, DKS_DIR: s.dir, DKS_STYLE: String(s.windowStyle), DKS_DESC: s.description },
+    stdio: "pipe",
+    windowsHide: true
+  });
+  return s;
+}
+function autostartOff(env = process.env) {
+  const file = import_node_path5.default.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
+  if (!import_node_fs5.default.existsSync(file)) return false;
+  import_node_fs5.default.rmSync(file, { force: true });
+  return true;
+}
+function autostartFile(env = process.env) {
+  const file = import_node_path5.default.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
+  return import_node_fs5.default.existsSync(file) ? file : null;
+}
+function hostAutostart(bin, env = process.env) {
+  return {
+    get: () => autostartFile(env) !== null,
+    set: (on) => {
+      if (on) autostartOn(bin, env);
+      else autostartOff(env);
+    }
+  };
+}
+
+// src/service/tray.ts
 var TRAY_STATE_FILE = "tray.json";
 var TIP_MAX = 63;
 var MAX_ACTIONS = 8;
@@ -1449,52 +1596,69 @@ var TRAY_STABLE_MS = 10 * 6e4;
 var TRAY_RESTART_DELAY_MS = 2e3;
 var ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
 var TITLE_MAX = 60;
+var STATUS_MAX = 120;
+var MENU_MAX = 16;
+var MENU_TOKEN = /^(?:open|actions|services|pending|pause|autostart|hide|quit|-|action:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})$/;
+var DEFAULT_MENU = ["open", "-", "actions", "-", "services", "-", "pending", "pause", "-", "hide"];
 var emptyTrayState = () => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, quit: false });
 var whole = (n) => typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 var trayCount = (s) => whole(s.page) + Object.values(s.services).reduce((a, n) => a + whole(n), 0);
 var trayLabel = (count) => count < 1 ? "" : count > 99 ? "99+" : String(Math.floor(count));
 var cut = (text2, max) => text2.length <= max ? text2 : `${text2.slice(0, max - 3)}...`;
+var trayStatusText = (text2) => text2.replace(new RegExp("\\p{Cc}+", "gu"), " ").replace(/\s+/g, " ").trim().slice(0, STATUS_MAX);
 function trayTip(name, s, status) {
   const n = trayCount(s);
   const pending = whole(s.pending);
+  const line = s.status ? s.status : `${n} new${n ? "" : " (none)"}`;
   return cut(
-    `${name}: ${n} new${n ? "" : " (none)"}${pending ? `, ${pending} changes waiting` : ""}${s.paused ? " (timed jobs paused)" : ""}${s.quit ? " (quit)" : ""}${status && !s.quit ? ` - ${status}` : ""}`,
+    `${name}: ${line}${pending ? `, ${pending} changes waiting` : ""}${s.paused ? " (timed jobs paused)" : ""}${s.quit ? " (quit)" : ""}${status && !s.quit ? ` - ${status}` : ""}`,
     TIP_MAX
   );
 }
 var menuText = (text2) => cut(text2, TITLE_MAX).replace(/&/g, "&&");
 var SERVICE_ENTRY_MAX = 12;
-function trayMenu(name, s, entries = {}) {
+function trayMenu(name, s, entries = {}, autostart = false) {
   const pending = whole(s.pending);
-  const menu = [{ id: "open", text: menuText(`Open ${name}`), bold: true }];
-  if (s.actions.length) {
-    menu.push({ sep: true });
-    for (const a of s.actions) menu.push({ id: `action:${a.id}`, text: menuText(a.title) });
-  }
-  const own = [];
-  if (!s.quit) {
-    for (const service of Object.keys(entries).sort()) {
-      for (const e of entries[service] ?? []) {
-        if ("sep" in e) {
-          own.push({ sep: true });
-          continue;
+  const items = [];
+  const placed = /* @__PURE__ */ new Set();
+  const add = (item) => {
+    if (placed.has(item.id)) return;
+    placed.add(item.id);
+    items.push(item);
+  };
+  const action = (a) => {
+    add({ id: `action:${a.id}`, text: menuText(a.title) });
+  };
+  for (const entry of s.menu?.length ? s.menu : DEFAULT_MENU) {
+    if (entry === "-") items.push({ sep: true });
+    else if (entry === "open") add({ id: "open", text: menuText(`Open ${name}`), bold: true });
+    else if (entry === "actions") s.actions.forEach(action);
+    else if (entry.startsWith("action:")) {
+      const a = s.actions.find((x) => `action:${x.id}` === entry);
+      if (a) action(a);
+    } else if (entry === "services") {
+      if (placed.has("services")) continue;
+      placed.add("services");
+      if (s.quit) continue;
+      for (const service of Object.keys(entries).sort()) {
+        for (const e of entries[service] ?? []) {
+          if ("sep" in e) {
+            items.push({ sep: true });
+            continue;
+          }
+          items.push({ id: `svc:${service}:${e.id}`, text: menuText(e.text), ...e.checked !== void 0 ? { checked: e.checked } : {}, ...e.disabled ? { disabled: true } : {} });
         }
-        own.push({ id: `svc:${service}:${e.id}`, text: menuText(e.text), ...e.checked !== void 0 ? { checked: e.checked } : {}, ...e.disabled ? { disabled: true } : {} });
       }
-    }
+    } else if (entry === "pending") add({ id: "pending", text: `Changes waiting for the desktop: ${pending}`, disabled: !pending });
+    else if (entry === "pause") add({ id: "pause", text: "Pause timed jobs", checked: s.paused });
+    else if (entry === "autostart") add({ id: "autostart", text: "Start with Windows", checked: autostart });
+    else if (entry === "hide") add({ id: "hide", text: "Hide this icon until next close" });
+    else if (entry === "quit") add({ id: "quit", text: "Quit" });
   }
-  if (own.length) menu.push({ sep: true }, ...own);
-  menu.push(
-    { sep: true },
-    { id: "pending", text: `Changes waiting for the desktop: ${pending}`, disabled: !pending },
-    { id: "pause", text: "Pause timed jobs", checked: s.paused },
-    { sep: true },
-    { id: "hide", text: "Hide this icon until next close" }
-  );
-  return menu;
+  return items.filter((item, i) => !item.sep || i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep));
 }
 var trayName = (app, conf) => conf.name?.trim() || app;
-function trayView(app, conf, s, hidden, entries = {}, status) {
+function trayView(app, conf, s, hidden, entries = {}, status, autostart = false) {
   const name = trayName(app, conf);
   return {
     app,
@@ -1504,7 +1668,7 @@ function trayView(app, conf, s, hidden, entries = {}, status) {
     ...conf.icon ? { icon: conf.icon } : {},
     ...conf.color ? { color: conf.color } : {},
     letter: (name.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase(),
-    menu: trayMenu(name, s, entries)
+    menu: trayMenu(name, s, entries, autostart)
   };
 }
 function asciiJson(v) {
@@ -1533,12 +1697,18 @@ function readAppState(raw) {
     for (const [k, v] of Object.entries(r.services)) if (whole(v)) s.services[k] = whole(v);
   }
   if (Array.isArray(r.actions)) s.actions = r.actions.map(readAction).filter((a) => !!a).slice(0, MAX_ACTIONS);
+  if (typeof r.status === "string" && trayStatusText(r.status)) s.status = trayStatusText(r.status);
+  if (Array.isArray(r.menu)) {
+    const menu = r.menu.filter((t) => typeof t === "string" && MENU_TOKEN.test(t)).slice(0, MENU_MAX);
+    if (menu.length) s.menu = menu;
+  }
   return s;
 }
+var isMenu = (m) => Array.isArray(m) && m.length <= MENU_MAX && m.every((t) => typeof t === "string" && MENU_TOKEN.test(t));
 function readTrayState(home) {
   const out = {};
   try {
-    const raw = JSON.parse(import_node_fs5.default.readFileSync(import_node_path5.default.join(home, TRAY_STATE_FILE), "utf8"));
+    const raw = JSON.parse(import_node_fs6.default.readFileSync(import_node_path6.default.join(home, TRAY_STATE_FILE), "utf8"));
     for (const [app, s] of Object.entries(typeof raw.apps === "object" && raw.apps !== null ? raw.apps : {})) out[app] = readAppState(s);
   } catch {
   }
@@ -1583,7 +1753,7 @@ var TRAY_SCRIPT = [
   "foreach ($x in @($s.icons.Values)) { $x.ni.Visible = $false; $x.ni.Dispose() }",
   "[Environment]::Exit(0)"
 ].join("; ");
-var powershellPath = (env = process.env) => import_node_path5.default.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+var powershellPath = (env = process.env) => import_node_path6.default.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 var trayArgs = () => ["-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", "-"];
 var ENV_KEEP = /* @__PURE__ */ new Set([
   "SYSTEMROOT",
@@ -1617,7 +1787,7 @@ function trayEnv(env = process.env) {
   return out;
 }
 function spawnTrayHost() {
-  const p = (0, import_node_child_process.spawn)(powershellPath(), trayArgs(), { env: trayEnv(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const p = (0, import_node_child_process2.spawn)(powershellPath(), trayArgs(), { env: trayEnv(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const lines = [];
   const exits = [];
   let err = "";
@@ -1667,8 +1837,8 @@ function spawnTrayHost() {
 async function loadOpenApp(pwaKit, importModule) {
   const specs = ["pwa-kit/browser"];
   if (pwaKit) {
-    const file = import_node_path5.default.join(pwaKit, "dist", "browser", "index.js");
-    specs.push((0, import_node_url2.pathToFileURL)(file).href, file);
+    const file = import_node_path6.default.join(pwaKit, "dist", "browser", "index.js");
+    specs.push((0, import_node_url3.pathToFileURL)(file).href, file);
   }
   for (const spec of specs) {
     try {
@@ -1709,6 +1879,7 @@ var Tray = class {
   /** app -> service -> what the service has on the menu */
   svc = /* @__PURE__ */ new Map();
   hidden = /* @__PURE__ */ new Set();
+  autostart;
   streams = /* @__PURE__ */ new Map();
   child;
   up = false;
@@ -1840,6 +2011,8 @@ var Tray = class {
       if (b[k] !== void 0 && (typeof b[k] !== "number" || !Number.isFinite(b[k]) || b[k] < 0)) return { error: `${k} is not a number of 0 or more` };
     }
     if (b.actions !== void 0 && !Array.isArray(b.actions)) return { error: "actions is not a list" };
+    if (b.status !== void 0 && typeof b.status !== "string") return { error: "status is not a text" };
+    if (b.menu !== void 0 && !isMenu(b.menu)) return { error: `menu is not a list of up to ${MENU_MAX} menu entries` };
     const actions = Array.isArray(b.actions) ? b.actions.map(readAction).filter((a) => !!a && sameOrigin(a.url, origin)).slice(0, MAX_ACTIONS) : void 0;
     this.change(app, (s) => {
       if (b.count !== void 0) {
@@ -1848,10 +2021,22 @@ var Tray = class {
       }
       if (b.pending !== void 0) s.pending = whole(b.pending);
       if (actions) s.actions = actions;
+      if (typeof b.status === "string") {
+        const status = trayStatusText(b.status);
+        if (status) s.status = status;
+        else delete s.status;
+      }
+      if (isMenu(b.menu)) {
+        if (b.menu.length) s.menu = [...b.menu];
+        else delete s.menu;
+      }
     });
     return { ok: true };
   }
-  /** GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next close". */
+  /**
+   * GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next
+   * close"; its start clears Quit.
+   */
   connect(app, req, res, headers) {
     res.writeHead(200, {
       ...headers,
@@ -1917,15 +2102,29 @@ var Tray = class {
       this.render(app);
       return;
     }
+    if (id === "autostart") {
+      if (!this.appState(app).menu?.includes("autostart")) return;
+      try {
+        const on = !this.autostartIsOn();
+        await this.startup().set(on);
+        this.o.log.info(`start with Windows ${on ? "on" : "off"} (the service's start at sign-in)`);
+      } catch (err) {
+        this.o.log.error("could not change Start with Windows", err);
+      }
+      this.renderAll();
+      return;
+    }
+    if (id === "quit") {
+      if (!this.appState(app).menu?.includes("quit")) return;
+      this.send(app, { id: "quit" });
+      this.quitApp(app, "its tray menu");
+      return;
+    }
     if (id.startsWith("action:")) {
       const action = this.appState(app).actions.find((a) => a.id === id.slice("action:".length));
       if (!action) return;
       if (this.open(app)) {
-        const event = `event: action
-data: ${JSON.stringify({ id: action.id, url: action.url })}
-
-`;
-        for (const res of this.streams.get(app) ?? []) res.write(event);
+        this.send(app, { id: action.id, url: action.url });
         await this.launch(app, conf);
       } else {
         await this.launch(app, conf, [`--app-launch-url-for-shortcuts-menu-item=${action.url}`]);
@@ -1945,13 +2144,14 @@ data: ${JSON.stringify({ id: action.id, url: action.url })}
   view(app) {
     const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
     if (!conf) return void 0;
+    const s = this.appState(app);
     const entries = {};
     const statuses = [];
     for (const [service, b] of [...this.svc.get(app) ?? []].sort(([a], [z]) => a < z ? -1 : a > z ? 1 : 0)) {
       if (b.entries.length) entries[service] = b.entries;
       if (b.status) statuses.push(b.status);
     }
-    return trayView(app, conf, this.appState(app), this.hidden.has(app), entries, statuses.join("; ") || void 0);
+    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join("; ") || void 0, s.menu?.includes("autostart") ? this.autostartIsOn() : false);
   }
   async stop() {
     this.stopped = true;
@@ -2026,6 +2226,25 @@ data: ${JSON.stringify({ id: action.id, url: action.url })}
   appState(app) {
     return this.state[app] ??= emptyTrayState();
   }
+  startup() {
+    return this.autostart ??= this.o.autostart ?? hostAutostart(serviceBin());
+  }
+  /** Whether the service starts at sign-in now (the check mark of Start with Windows). */
+  autostartIsOn() {
+    try {
+      return this.startup().get();
+    } catch {
+      return false;
+    }
+  }
+  /** An `action` event to every open page of the app. */
+  send(app, data) {
+    const event = `event: action
+data: ${JSON.stringify(data)}
+
+`;
+    for (const res of this.streams.get(app) ?? []) res.write(event);
+  }
   change(app, fn) {
     const s = this.appState(app);
     const before = trayCount(s);
@@ -2036,8 +2255,8 @@ data: ${JSON.stringify({ id: action.id, url: action.url })}
   }
   save() {
     try {
-      import_node_fs5.default.mkdirSync(this.o.home, { recursive: true });
-      writeFileAtomicSync(import_node_path5.default.join(this.o.home, TRAY_STATE_FILE), `${JSON.stringify({ apps: this.state }, null, 2)}
+      import_node_fs6.default.mkdirSync(this.o.home, { recursive: true });
+      writeFileAtomicSync(import_node_path6.default.join(this.o.home, TRAY_STATE_FILE), `${JSON.stringify({ apps: this.state }, null, 2)}
 `);
     } catch (err) {
       this.o.log.error("could not keep the tray counts", err);
@@ -2221,15 +2440,15 @@ async function withTimeout(p, ms) {
   }
 }
 async function importFile(file) {
-  const { mtimeMs } = import_node_fs6.default.statSync(file);
-  return import(`${(0, import_node_url3.pathToFileURL)(file).href}?v=${Math.round(mtimeMs)}`);
+  const { mtimeMs } = import_node_fs7.default.statSync(file);
+  return import(`${(0, import_node_url4.pathToFileURL)(file).href}?v=${Math.round(mtimeMs)}`);
 }
 async function startServiceHost(o = {}) {
   assertNoInspector(o.execArgv, o.nodeOptions);
   const bindHost = o.host ?? LOOPBACK;
   assertLoopbackHost(bindHost);
-  const home = import_node_path6.default.resolve(o.home ?? serviceHome());
-  const log = o.log ?? fileLogger(import_node_path6.default.join(home, "logs", "service.log"));
+  const home = import_node_path7.default.resolve(o.home ?? serviceHome());
+  const log = o.log ?? fileLogger(import_node_path7.default.join(home, "logs", "service.log"));
   const now = o.now ?? (() => /* @__PURE__ */ new Date());
   const version = o.version ?? "0.0.0";
   const stopTimeoutMs = o.stopTimeoutMs ?? 1e4;
@@ -2244,7 +2463,7 @@ async function startServiceHost(o = {}) {
     if (inline.has(d.name)) throw new Error(`desktop-kit/service: two definitions are named ${d.name}`);
     inline.set(d.name, d);
   }
-  const leaseContext = { machine, log: log.child("lease"), dataDir: import_node_path6.default.join(home, "lease") };
+  const leaseContext = { machine, log: log.child("lease"), dataDir: import_node_path7.default.join(home, "lease") };
   let leaseSetting = JSON.stringify(settings.lease);
   let lease = failClosed(o.lease ?? await leaseFromSetting(settings.lease, leaseContext), log);
   let unsubscribe = () => {
@@ -2255,14 +2474,14 @@ async function startServiceHost(o = {}) {
   const token = (0, import_node_crypto4.randomBytes)(32).toString("base64url");
   let port = 0;
   let stopping = false;
-  const tray = new Tray({ ...o.tray || {}, home, log: log.child("tray") });
-  const trayOn = o.tray !== false;
   const autostart = o.autostart ?? {
     get: () => false,
     set: () => {
       throw new Error("this host has no autostart");
     }
   };
+  const tray = new Tray({ autostart, ...o.tray || {}, home, log: log.child("tray") });
+  const trayOn = o.tray !== false;
   let queue = Promise.resolve();
   const enqueue = (fn) => {
     const p = queue.then(fn);
@@ -2273,6 +2492,7 @@ async function startServiceHost(o = {}) {
     if (slot.state !== state) slot.since = now().getTime();
     slot.state = state;
     slot.error = error;
+    if (state !== "starting" && state !== "running") slot.note = void 0;
   };
   const loadDefinition = async (name) => {
     const own = inline.get(name);
@@ -2285,11 +2505,11 @@ async function startServiceHost(o = {}) {
   };
   const context = (slot, def, signal) => {
     const slog = log.child(def.name);
-    const dataDir = import_node_path6.default.join(home, "data", def.name);
-    import_node_fs6.default.mkdirSync(dataDir, { recursive: true });
-    const appDataDir = import_node_path6.default.join(home, "apps", def.app);
-    import_node_fs6.default.mkdirSync(appDataDir, { recursive: true });
-    const dailyFile = import_node_path6.default.join(dataDir, ".daily.json");
+    const dataDir = import_node_path7.default.join(home, "data", def.name);
+    import_node_fs7.default.mkdirSync(dataDir, { recursive: true });
+    const appDataDir = import_node_path7.default.join(home, "apps", def.app);
+    import_node_fs7.default.mkdirSync(appDataDir, { recursive: true });
+    const dailyFile = import_node_path7.default.join(dataDir, ".daily.json");
     const track = (t) => {
       slot.timers.add(t);
       return t;
@@ -2334,6 +2554,10 @@ async function startServiceHost(o = {}) {
       log: slog,
       signal,
       dataDir,
+      status(note) {
+        if (signal.aborted) return;
+        slot.note = typeof note === "string" && note.trim() ? publicMessage(note) : void 0;
+      },
       appDataDir,
       get hostUrl() {
         return `http://${LOOPBACK}:${port}`;
@@ -2375,7 +2599,7 @@ async function startServiceHost(o = {}) {
         const tick = async () => {
           if (signal.aborted) return;
           const t = now().getTime();
-          later(Math.floor(t / ms) * ms + ms - t + offset);
+          later2(Math.floor(t / ms) * ms + ms - t + offset);
           if (busy || !lease.state(def.app).holds || tray.held(def.app)) return;
           busy = true;
           try {
@@ -2393,7 +2617,7 @@ async function startServiceHost(o = {}) {
             busy = false;
           }
         };
-        const later = (delay) => {
+        const later2 = (delay) => {
           const timer = setTimeout(() => {
             slot.timers.delete(timer);
             void tick();
@@ -2401,7 +2625,7 @@ async function startServiceHost(o = {}) {
           track(timer);
         };
         const t0 = now().getTime();
-        later(Math.floor(t0 / ms) * ms + ms - t0 + offset);
+        later2(Math.floor(t0 / ms) * ms + ms - t0 + offset);
       },
       daily(at, job, options) {
         assertTimeOfDay(at);
@@ -2413,7 +2637,7 @@ async function startServiceHost(o = {}) {
           if (busy || signal.aborted) return;
           let last = {};
           try {
-            last = JSON.parse(import_node_fs6.default.readFileSync(dailyFile, "utf8"));
+            last = JSON.parse(import_node_fs7.default.readFileSync(dailyFile, "utf8"));
           } catch {
           }
           const day = dueDay(now(), at, last[jobName]);
@@ -2594,6 +2818,7 @@ async function startServiceHost(o = {}) {
       if (appName) out.app = appName;
       if (kind) out.kind = kind;
       if (s.error) out.error = s.error;
+      if (s.note) out.note = s.note;
       return out;
     });
     const h = {
@@ -2618,7 +2843,7 @@ async function startServiceHost(o = {}) {
     }
     return h;
   };
-  const controlFile = import_node_path6.default.join(home, CONTROL_FILE);
+  const controlFile = import_node_path7.default.join(home, CONTROL_FILE);
   let stoppedResolve;
   const stopped = new Promise((r) => {
     stoppedResolve = r;
@@ -2636,8 +2861,8 @@ async function startServiceHost(o = {}) {
       await lease.close();
       await tray.stop();
       try {
-        const c = JSON.parse(import_node_fs6.default.readFileSync(controlFile, "utf8"));
-        if (c.token === token) import_node_fs6.default.rmSync(controlFile, { force: true });
+        const c = JSON.parse(import_node_fs7.default.readFileSync(controlFile, "utf8"));
+        if (c.token === token) import_node_fs7.default.rmSync(controlFile, { force: true });
       } catch {
       }
       await new Promise((r) => {
@@ -2841,7 +3066,7 @@ async function startServiceHost(o = {}) {
 }
 function readControl(home) {
   try {
-    const c = JSON.parse(import_node_fs6.default.readFileSync(import_node_path6.default.join(home, CONTROL_FILE), "utf8"));
+    const c = JSON.parse(import_node_fs7.default.readFileSync(import_node_path7.default.join(home, CONTROL_FILE), "utf8"));
     if (typeof c.port !== "number" || typeof c.token !== "string" || typeof c.pid !== "number") return null;
     return c;
   } catch {
@@ -2849,71 +3074,824 @@ function readControl(home) {
   }
 }
 
-// src/service/autostart.ts
-var import_node_child_process2 = require("child_process");
-var import_node_fs7 = __toESM(require("fs"), 1);
-var import_node_os2 = __toESM(require("os"), 1);
-var import_node_path7 = __toESM(require("path"), 1);
-var SHORTCUT_FILE = "desktop-kit service.lnk";
-var startupFolder = (appData) => import_node_path7.default.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
-function autostartShortcut(node, bin, appData) {
+// src/service/firestore-copy.ts
+var import_node_fs8 = __toESM(require("fs"), 1);
+var import_node_path8 = __toESM(require("path"), 1);
+
+// src/sync/config.ts
+var DEFAULT_DATABASE = "(default)";
+var sameStore = (a, b) => a.projectId === b.projectId && a.databaseId === b.databaseId;
+var isFirebaseUid = (uid) => typeof uid === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(uid) && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(uid);
+var storeFolder = (store) => `${store.projectId}~${store.databaseId === DEFAULT_DATABASE ? "default" : store.databaseId}`;
+
+// src/sync/writes.ts
+function isDocPath(path12) {
+  const parts = path12.split("/");
+  return parts.length >= 2 && parts.length % 2 === 0 && parts.every((p) => p.length > 0 && p !== "." && p !== "..");
+}
+function isCollectionPath(path12) {
+  const parts = path12.split("/");
+  return parts.length % 2 === 1 && parts.every((p) => p.length > 0 && p !== "." && p !== "..");
+}
+
+// src/sync/copy.ts
+var COPY_FORMAT = "desktop-kit/sync-copy";
+var emptyCopy = () => ({ format: COPY_FORMAT, version: 1, source: null, takenAt: (/* @__PURE__ */ new Date(0)).toISOString(), collections: {} });
+function isSyncCopy(raw) {
+  if (!raw || typeof raw !== "object") return false;
+  const c = raw;
+  if (c.format !== COPY_FORMAT || c.version !== 1 || typeof c.takenAt !== "string") return false;
+  if (c.source !== null && !(c.source && typeof c.source.projectId === "string" && typeof c.source.databaseId === "string" && typeof c.source.uid === "string")) return false;
+  if (!c.collections || typeof c.collections !== "object" || Array.isArray(c.collections)) return false;
+  return Object.entries(c.collections).every(
+    ([path12, docs]) => isCollectionPath(path12) && !!docs && typeof docs === "object" && !Array.isArray(docs) && Object.values(docs).every((d) => !!d && typeof d === "object" && !Array.isArray(d))
+  );
+}
+var countCopy = (copy) => Object.values(copy.collections).reduce((n, docs) => n + Object.keys(docs).length, 0);
+var pathsOf = (copy) => Object.entries(copy.collections).flatMap(([coll, docs]) => Object.keys(docs).map((id) => `${coll}/${id}`));
+
+// src/service/firestore-copy.ts
+var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function bodyProblem(err) {
+  if (err instanceof SyntaxError) return "not JSON";
+  if (err instanceof Error && err.name === "TimeoutError") return "timed out";
+  const code = err instanceof Error && isObject2(err.cause) && typeof err.cause.code === "string" ? ` ${err.cause.code}` : "";
+  return `the read broke off${code}`;
+}
+function keyProjectId(file) {
+  try {
+    return readServiceAccountKey(file).project_id;
+  } catch {
+    return void 0;
+  }
+}
+function leaseFirestoreOf(ctx, o = {}) {
+  const { keyFileVariable, env = process.env, ...tokenOptions } = o;
+  const named = keyFileVariable ? env[keyFileVariable]?.trim() : void 0;
+  let app;
+  try {
+    const settings = parseSettings(JSON.parse(import_node_fs8.default.readFileSync(settingsFile(import_node_path8.default.resolve(ctx.dataDir, "..", "..")), "utf8")));
+    app = isFirestoreLease(settings.lease) ? settings.lease.firestore.apps[ctx.app] : void 0;
+  } catch {
+  }
+  if (named) {
+    const projectId = app?.projectId ?? keyProjectId(named);
+    if (!projectId) return null;
+    const tokenOf = serviceAccountToken(named, tokenOptions);
+    const token = () => tokenOf().catch((err) => {
+      throw new Error(`${keyFileVariable}: ${publicMessage(err)}`, { cause: err });
+    });
+    return { projectId, databaseId: app?.databaseId ?? "(default)", token };
+  }
+  if (!app) return null;
+  return { projectId: app.projectId, databaseId: app.databaseId ?? "(default)", token: serviceAccountToken(app.keyFile, tokenOptions) };
+}
+function timestampParts(text2) {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(text2);
+  const ms = m ? Date.parse(`${m[1]}${m[3]}`) : Number.NaN;
+  if (!m || Number.isNaN(ms)) throw new Error(`Firestore answered a time the copy cannot read: ${JSON.stringify(text2)}`);
+  return [Math.floor(ms / 1e3), Number((m[2] ?? "").padEnd(9, "0"))];
+}
+function timestampText([seconds, nanos]) {
+  return `${new Date(seconds * 1e3).toISOString().slice(0, 19)}.${String(nanos).padStart(9, "0")}Z`;
+}
+function docPathOf(name) {
+  const i = name.indexOf("/documents/");
+  if (i < 0) throw new Error(`Firestore answered a document name the copy cannot read: ${JSON.stringify(name)}`);
+  return name.slice(i + "/documents/".length);
+}
+function restToPlain(value) {
+  if (!isObject2(value)) throw new Error("Firestore answered a value the copy cannot read");
+  if ("nullValue" in value) return null;
+  if ("booleanValue" in value) return value.booleanValue === true;
+  if ("integerValue" in value) return Number(value.integerValue);
+  if ("doubleValue" in value) return Number(value.doubleValue);
+  if ("stringValue" in value) return String(value.stringValue);
+  if ("timestampValue" in value) return { $ts: timestampParts(String(value.timestampValue)) };
+  if ("referenceValue" in value) return { $ref: docPathOf(String(value.referenceValue)) };
+  if ("bytesValue" in value) return { $bytes: String(value.bytesValue) };
+  if ("geoPointValue" in value) {
+    const g = isObject2(value.geoPointValue) ? value.geoPointValue : {};
+    return { $geo: [Number(g.latitude ?? 0), Number(g.longitude ?? 0)] };
+  }
+  if ("arrayValue" in value) {
+    const values = isObject2(value.arrayValue) && Array.isArray(value.arrayValue.values) ? value.arrayValue.values : [];
+    return values.map(restToPlain);
+  }
+  if ("mapValue" in value) return fieldsToPlain(isObject2(value.mapValue) ? value.mapValue.fields : void 0);
+  throw new Error(`Firestore answered a kind of value the copy cannot read (${Object.keys(value).join(", ") || "none"})`);
+}
+function fieldsToPlain(fields) {
+  const out = {};
+  if (!isObject2(fields)) return out;
+  for (const [k, v] of Object.entries(fields)) out[k] = restToPlain(v);
+  return out;
+}
+var filterValue = (v) => typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { booleanValue: v } : Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+function firestoreReader(o) {
+  if (!PROJECT_ID.test(o.projectId)) throw new Error(`desktop-kit/service: ${JSON.stringify(o.projectId)} is not a Google Cloud project id`);
+  const databaseId = o.databaseId ?? "(default)";
+  if (!DATABASE_ID.test(databaseId)) throw new Error(`desktop-kit/service: ${JSON.stringify(databaseId)} is not a Firestore database id`);
+  const f = o.fetch ?? fetch;
+  const timeoutMs = o.timeoutMs ?? 3e4;
+  const pageSize = Math.max(1, Math.min(o.pageSize ?? 300, 1e3));
+  const db = `projects/${o.projectId}/databases/${databaseId}`;
+  const segments = (p) => p.split("/").map(encodeURIComponent).join("/");
+  const base = `${FIRESTORE_URL}/${segments(db)}/documents`;
+  let reads = 0;
+  const call = async (what, url, body, missingOk = false) => {
+    const token = await o.token();
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const res = await f(url, {
+      method: body === void 0 ? "GET" : "POST",
+      headers: { Authorization: `Bearer ${token}`, ...body === void 0 ? {} : { "Content-Type": "application/json" } },
+      ...body === void 0 ? {} : { body: JSON.stringify(body) },
+      signal: o.signal ? AbortSignal.any([o.signal, timeout]) : timeout
+    });
+    let json;
+    let unreadable;
+    try {
+      json = await res.json();
+    } catch (err) {
+      unreadable = bodyProblem(err);
+    }
+    const error = isObject2(json) && isObject2(json.error) ? json.error : void 0;
+    const missingDoc = missingOk && res.status === 404 && error?.status === "NOT_FOUND" && !/does not exist/i.test(typeof error.message === "string" ? error.message : "");
+    if (res.status !== 200 && !missingDoc) {
+      const status = typeof error?.status === "string" ? ` ${error.status}` : "";
+      const message = typeof error?.message === "string" ? `: ${error.message}` : "";
+      throw new Error(`Firestore refused the read of ${what} (${res.status}${status}${message})`);
+    }
+    if (res.status === 200 && unreadable !== void 0) throw new Error(`Firestore's answer to the read of ${what} could not be read (200, ${unreadable})`);
+    return { status: res.status, json };
+  };
+  const oddAnswer = (what) => new Error(`Firestore's answer to the read of ${what} is not in the shape a read answers with (200)`);
+  const docOf = (d) => {
+    const path12 = docPathOf(String(d.name));
+    return { id: path12.slice(path12.lastIndexOf("/") + 1), path: path12, data: fieldsToPlain(d.fields) };
+  };
+  const assertCollection = (collection) => {
+    if (!isCollectionPath(collection)) throw new Error(`Not a collection path: ${collection}`);
+  };
   return {
-    file: import_node_path7.default.join(startupFolder(appData), SHORTCUT_FILE),
-    target: node,
-    args: `"${bin}" start`,
-    dir: import_node_path7.default.dirname(import_node_path7.default.dirname(bin)),
-    windowStyle: 7,
-    description: "desktop-kit local service (desktop-kit-service start)"
+    get reads() {
+      return reads;
+    },
+    async get(path12) {
+      if (!isDocPath(path12)) throw new Error(`Not a document path: ${path12}`);
+      const r = await call(path12, `${base}/${segments(path12)}`, void 0, true);
+      reads += 1;
+      if (r.status !== 200) return null;
+      if (!isObject2(r.json)) throw oddAnswer(path12);
+      return docOf(r.json).data;
+    },
+    async list(collection) {
+      assertCollection(collection);
+      const out = [];
+      let pageToken = "";
+      do {
+        const q = new URLSearchParams({ pageSize: String(pageSize), ...pageToken ? { pageToken } : {} });
+        const r = await call(collection, `${base}/${segments(collection)}?${q}`);
+        if (!isObject2(r.json)) throw oddAnswer(collection);
+        const body = r.json;
+        const docs = Array.isArray(body.documents) ? body.documents : [];
+        reads += Math.max(1, docs.length);
+        out.push(...docs.map(docOf));
+        pageToken = typeof body.nextPageToken === "string" ? body.nextPageToken : "";
+      } while (pageToken);
+      return out;
+    },
+    async query(collection, { where = {}, after }) {
+      assertCollection(collection);
+      const i = collection.lastIndexOf("/");
+      const parent = i < 0 ? base : `${base}/${segments(collection.slice(0, i))}`;
+      const collectionId = collection.slice(i + 1);
+      const filters = Object.entries(where).map(([field, value]) => ({
+        fieldFilter: { field: { fieldPath: field }, op: "EQUAL", value: filterValue(value) }
+      }));
+      if (after) {
+        filters.push({ fieldFilter: { field: { fieldPath: after.field }, op: "GREATER_THAN", value: { timestampValue: timestampText(after.ts) } } });
+      }
+      const orderBy = [
+        ...after ? [{ field: { fieldPath: after.field }, direction: "ASCENDING" }] : [],
+        { field: { fieldPath: "__name__" }, direction: "ASCENDING" }
+      ];
+      const out = [];
+      let cursor;
+      for (; ; ) {
+        const structuredQuery = {
+          from: [{ collectionId }],
+          ...filters.length === 1 ? { where: filters[0] } : filters.length ? { where: { compositeFilter: { op: "AND", filters } } } : {},
+          orderBy,
+          ...cursor ? { startAt: cursor } : {},
+          limit: pageSize
+        };
+        const r = await call(collection, `${parent}:runQuery`, { structuredQuery });
+        if (!Array.isArray(r.json)) throw oddAnswer(collection);
+        const rows = r.json;
+        const docs = rows.flatMap((row) => row.document ? [row.document] : []);
+        reads += Math.max(1, docs.length);
+        out.push(...docs.map(docOf));
+        if (docs.length < pageSize) return out;
+        const last = docs[docs.length - 1];
+        const values = after ? [last.fields?.[after.field] ?? { nullValue: null }] : [];
+        values.push({ referenceValue: String(last.name) });
+        cursor = { values, before: false };
+      }
+    }
   };
 }
-var SHORTCUT_PS = [
-  "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:DKS_LINK)",
-  "$s.TargetPath = $env:DKS_NODE",
-  "$s.Arguments = $env:DKS_ARGS",
-  "$s.WorkingDirectory = $env:DKS_DIR",
-  "$s.WindowStyle = [int]$env:DKS_STYLE",
-  "$s.Description = $env:DKS_DESC",
-  "$s.Save()"
-].join("; ");
-var appDataOf = (env) => env.APPDATA || import_node_path7.default.join(import_node_os2.default.homedir(), "AppData", "Roaming");
-function autostartOn(bin, env = process.env, node = process.execPath) {
-  if (process.platform !== "win32") throw new Error("autostart is for Windows; elsewhere use the system's own (a systemd user unit or a login item)");
-  const s = autostartShortcut(node, bin, appDataOf(env));
-  import_node_fs7.default.mkdirSync(import_node_path7.default.dirname(s.file), { recursive: true });
-  (0, import_node_child_process2.execFileSync)("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SHORTCUT_PS], {
-    env: { ...env, DKS_LINK: s.file, DKS_NODE: s.target, DKS_ARGS: s.args, DKS_DIR: s.dir, DKS_STYLE: String(s.windowStyle), DKS_DESC: s.description },
-    stdio: "pipe",
-    windowsHide: true
-  });
-  return s;
+var timeOf = (v) => {
+  const t = isObject2(v) && Array.isArray(v.$ts) ? v.$ts : null;
+  return t && typeof t[0] === "number" && typeof t[1] === "number" ? [t[0], t[1]] : null;
+};
+var later = (a, b) => a[0] > b[0] || a[0] === b[0] && a[1] > b[1];
+function latestTime(docs, field) {
+  let best = null;
+  for (const d of Object.values(docs)) {
+    const t = timeOf(d[field]);
+    if (t && (!best || later(t, best))) best = t;
+  }
+  return best;
 }
-function autostartOff(env = process.env) {
-  const file = import_node_path7.default.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
-  if (!import_node_fs7.default.existsSync(file)) return false;
-  import_node_fs7.default.rmSync(file, { force: true });
-  return true;
-}
-function autostartFile(env = process.env) {
-  const file = import_node_path7.default.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
-  return import_node_fs7.default.existsSync(file) ? file : null;
-}
-function hostAutostart(bin, env = process.env) {
-  return {
-    get: () => autostartFile(env) !== null,
-    set: (on) => {
-      if (on) autostartOn(bin, env);
-      else autostartOff(env);
+async function readCopyRest(reader, spec, o = {}) {
+  const previous = o.previous && o.previous.source && sameStore(o.previous.source, spec.source) && o.previous.source.uid === spec.source.uid ? o.previous : null;
+  const budget = o.budget ?? Number.POSITIVE_INFINITY;
+  const copy = { format: COPY_FORMAT, version: 1, source: spec.source, takenAt: (o.now ?? /* @__PURE__ */ new Date()).toISOString(), collections: {} };
+  const pending = [];
+  const startReads = reader.reads;
+  let subReads = 0;
+  const put = (coll, d) => {
+    copy.collections[coll] ??= {};
+    copy.collections[coll][d.id] = d.data;
+  };
+  for (const path12 of spec.docs ?? []) {
+    const data = await reader.get(path12);
+    const i = path12.lastIndexOf("/");
+    copy.collections[path12.slice(0, i)] ??= {};
+    if (data) copy.collections[path12.slice(0, i)][path12.slice(i + 1)] = data;
+  }
+  for (const coll of spec.collections ?? []) {
+    copy.collections[coll] = {};
+    for (const d of await reader.list(coll)) put(coll, d);
+  }
+  for (const q of spec.queries ?? []) {
+    copy.collections[q.collection] ??= {};
+    const found = await reader.query(q.collection, { where: q.where });
+    for (const d of found) put(q.collection, d);
+    const subs = (q.subcollections ?? []).map((s) => typeof s === "string" ? { id: s } : s);
+    for (const d of found) {
+      for (const sub of subs) {
+        const path12 = `${d.path}/${sub.id}`;
+        const before = previous?.collections[path12];
+        if (subReads >= budget) {
+          if (before) copy.collections[path12] = before;
+          else pending.push(path12);
+          continue;
+        }
+        const start = reader.reads;
+        const carried = sub.appendOnly && before ? before : null;
+        const rows = carried && sub.appendOnly ? await reader.query(path12, { after: { field: sub.appendOnly, ts: latestTime(carried, sub.appendOnly) ?? [0, 0] } }) : await reader.list(path12);
+        subReads += reader.reads - start;
+        const docs = carried ? { ...carried } : {};
+        for (const r of rows) docs[r.id] = r.data;
+        copy.collections[path12] = docs;
+      }
     }
+  }
+  return { copy, reads: reader.reads - startReads, pending };
+}
+
+// src/service/backup.ts
+var import_node_fs11 = __toESM(require("fs"), 1);
+var import_node_path11 = __toESM(require("path"), 1);
+
+// src/sync/desktop/backupWriter.ts
+var import_node_events2 = require("events");
+var import_node_fs10 = __toESM(require("fs"), 1);
+var import_node_path10 = __toESM(require("path"), 1);
+
+// src/store/accountStore.ts
+var import_node_events = require("events");
+var import_node_fs9 = __toESM(require("fs"), 1);
+var import_node_path9 = __toESM(require("path"), 1);
+var isGoogleSub = (sub) => typeof sub === "string" && /^[0-9]{1,64}$/.test(sub);
+var AccountStore = class extends import_node_events.EventEmitter {
+  constructor(o) {
+    super();
+    this.o = o;
+    this.current = o.empty();
+    this.now = o.now ?? (() => /* @__PURE__ */ new Date());
+  }
+  o;
+  account = null;
+  current;
+  /** How many things the copy on disk shows (the guard). */
+  countOnDisk = 0;
+  /** The user emptied the copy: the next write may be empty. */
+  allowEmptyOnce = false;
+  unsaved = false;
+  persistTimer = null;
+  writing = Promise.resolve();
+  tasks = Promise.resolve();
+  changes = { changed: /* @__PURE__ */ new Set(), removed: /* @__PURE__ */ new Set() };
+  changeTimer = null;
+  lastWrittenAt = null;
+  lastBackupDay = null;
+  error = null;
+  now;
+  get dir() {
+    if (!this.account) throw new Error("No copy is open");
+    return import_node_path9.default.join(this.o.root, this.account);
+  }
+  get stateFile() {
+    return import_node_path9.default.join(this.dir, "state.json");
+  }
+  get backupDir() {
+    return import_node_path9.default.join(this.dir, "backup");
+  }
+  /** Opens an account's copy, writing out the one open before. Emits 'opened' with the account. */
+  async open(account) {
+    if (!(this.o.isAccount ?? isGoogleSub)(account)) throw new Error("Not a Google account id");
+    if (this.account === account) return this.status();
+    await this.flush();
+    this.account = account;
+    const loaded = this.o.load(await readJsonFile(this.stateFile, this.o.warn));
+    this.current = loaded ?? this.o.empty();
+    this.countOnDisk = loaded ? this.o.count(loaded) : 0;
+    this.unsaved = false;
+    this.error = null;
+    this.lastBackupDay = await rotateDailyBackup(this.stateFile, this.backupDir, localDay(this.now()), this.o.backupsKept);
+    this.emit("opened", account);
+    return this.status();
+  }
+  isOpen() {
+    return this.account !== null;
+  }
+  accountId() {
+    return this.account;
+  }
+  /** The open account's folder, for files kept beside the copy (the Drive mailbox's drive.json). */
+  accountDir() {
+    return this.account ? this.dir : null;
+  }
+  /** The state now. */
+  get state() {
+    if (!this.account) throw new Error("No copy is open");
+    return this.current;
+  }
+  /**
+   * A change the app's reducer made: kept, written after a quiet moment, told to the page. `emptied` says the user
+   * emptied the copy (deleted the last things), so the next write may show nothing.
+   */
+  commit(result, { emptied = false } = {}) {
+    if (!this.account) throw new Error("No copy is open");
+    if (emptied) this.allowEmptyOnce = true;
+    if (result.state === this.current && !result.changed?.length && !result.removed?.length) return;
+    this.current = result.state;
+    this.schedulePersist();
+    this.queueChange(result.changed ?? [], result.removed ?? []);
+  }
+  /** One task at a time on the account's side files (lego-tracker: the history queue), in order; a failed one does not stop the next. */
+  run(task) {
+    const result = this.tasks.then(task, task);
+    this.tasks = result.catch(() => {
+    });
+    return result;
+  }
+  /** A side file's path inside the open account's folder; anything that would leave it is refused. */
+  file(...parts) {
+    const dir = this.dir;
+    const target = import_node_path9.default.resolve(dir, ...parts);
+    if (!target.toLowerCase().startsWith(`${import_node_path9.default.resolve(dir).toLowerCase()}${import_node_path9.default.sep}`)) throw new Error("A side file must stay in the account folder");
+    return target;
+  }
+  /** A side file read as JSON (null when missing; a broken one set aside). */
+  readSide(...parts) {
+    return readJsonFile(this.file(...parts), this.o.warn);
+  }
+  /** A side file written atomically as JSON. */
+  writeSide(value, ...parts) {
+    return writeFileAtomic(this.file(...parts), JSON.stringify(value));
+  }
+  /** Moves a side file into <its folder>/removed/<name>-<time><ext> instead of deleting it: removals can be mistakes. */
+  async setAside(...parts) {
+    const file = this.file(...parts);
+    if (!import_node_fs9.default.existsSync(file)) return false;
+    const aside = import_node_path9.default.join(import_node_path9.default.dirname(file), "removed");
+    const ext = import_node_path9.default.extname(file);
+    await import_node_fs9.default.promises.mkdir(aside, { recursive: true });
+    try {
+      await import_node_fs9.default.promises.rename(file, import_node_path9.default.join(aside, `${import_node_path9.default.basename(file, ext)}-${Date.now()}${ext}`));
+      return true;
+    } catch (err) {
+      this.o.warn?.(`could not set ${import_node_path9.default.basename(file)} aside: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
+  status() {
+    return {
+      account: this.account,
+      dir: this.account ? this.dir : null,
+      count: this.account ? this.o.count(this.current) : 0,
+      lastWrittenAt: this.lastWrittenAt,
+      lastBackupDay: this.lastBackupDay,
+      error: this.error
+    };
+  }
+  /** Writes anything pending now. */
+  async flush() {
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+    if (this.unsaved) await this.persist();
+    await this.writing;
+  }
+  /** The last write as the app quits: synchronous, so it completes before the process ends. */
+  flushSync() {
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+    if (!this.unsaved || !this.account || !this.mayWrite()) return;
+    try {
+      writeFileAtomicSync(this.stateFile, JSON.stringify(this.current));
+      this.markWritten();
+    } catch (err) {
+      this.o.warn?.(`the final write failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  schedulePersist() {
+    this.unsaved = true;
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      void this.persist();
+    }, this.o.persistDebounceMs ?? 1e3);
+  }
+  /** The empty-over-non-empty guard: a copy that shows something is never replaced by one that shows nothing, unless the user emptied it. */
+  mayWrite() {
+    if (this.o.count(this.current) === 0 && this.countOnDisk > 0 && !this.allowEmptyOnce) {
+      this.error = `Did not replace the copy of ${this.countOnDisk} ${this.o.noun ?? "items"} on this PC with an empty one.`;
+      this.o.warn?.(this.error);
+      return false;
+    }
+    return true;
+  }
+  markWritten() {
+    this.countOnDisk = this.o.count(this.current);
+    this.allowEmptyOnce = false;
+    this.unsaved = false;
+    this.lastWrittenAt = this.now().toISOString();
+    this.error = null;
+  }
+  persist() {
+    const write = async () => {
+      if (!this.account || !this.unsaved) return;
+      try {
+        if (!this.mayWrite()) return;
+        const json = JSON.stringify(this.current);
+        try {
+          this.lastBackupDay = await rotateDailyBackup(this.stateFile, this.backupDir, localDay(this.now()), this.o.backupsKept);
+          await writeFileAtomic(this.stateFile, json);
+          this.markWritten();
+        } catch (err) {
+          this.error = `Could not write the copy on this PC: ${err instanceof Error ? err.message : String(err)}`;
+          this.o.warn?.(this.error);
+        }
+      } finally {
+        this.queueChange([], []);
+      }
+    };
+    this.writing = this.writing.then(write, write);
+    return this.writing;
+  }
+  queueChange(changed, removed) {
+    for (const id of changed) this.changes.changed.add(id);
+    for (const id of removed) this.changes.removed.add(id);
+    if (this.changeTimer) return;
+    this.changeTimer = setTimeout(() => {
+      this.changeTimer = null;
+      const change = { changed: [...this.changes.changed], removed: [...this.changes.removed], status: this.status() };
+      this.changes = { changed: /* @__PURE__ */ new Set(), removed: /* @__PURE__ */ new Set() };
+      this.emit("change", change);
+    }, this.o.changeCoalesceMs ?? 150);
+  }
+};
+
+// src/sync/desktop/backupWriter.ts
+function massDrop(current, next) {
+  const nextPaths = new Set(pathsOf(next));
+  const total = countCopy(current);
+  const removed = pathsOf(current).filter((p) => !nextPaths.has(p)).length;
+  return { removed, total, hold: removed > Math.max(3, Math.ceil(total * 0.1)) || total > 0 && nextPaths.size === 0 };
+}
+var NAMED_RE = /^before-[a-z0-9-]{1,40}-\d{8}-\d{6}\.json$/;
+var DAILY_RE = /^state-\d{4}-\d{2}-\d{2}\.bak$/;
+var stamp = (d) => d.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+var BackupWriter = class extends import_node_events2.EventEmitter {
+  constructor(o) {
+    super();
+    this.o = o;
+    this.now = o.now ?? (() => /* @__PURE__ */ new Date());
+    const opts = {
+      root: import_node_path10.default.join(o.root, storeFolder(o.store)),
+      empty: emptyCopy,
+      load: (raw) => isSyncCopy(raw) ? raw : null,
+      count: countCopy,
+      noun: o.noun ?? "documents",
+      isAccount: isFirebaseUid,
+      now: this.now,
+      warn: o.warn,
+      persistDebounceMs: o.persistDebounceMs,
+      backupsKept: o.backupsKept
+    };
+    this.store = new AccountStore(opts);
+    this.store.on("change", () => this.emit("status", this.status()));
+  }
+  o;
+  store;
+  held = null;
+  refusal = null;
+  now;
+  /** Opens the signed-in account's backup by its Firebase Auth uid (the copies' source.uid). */
+  async open(uid) {
+    if (!isFirebaseUid(uid)) throw new Error("Not a Firebase Auth uid that is safe as a folder name");
+    if (this.store.accountId() !== uid) this.held = null;
+    await this.store.open(uid);
+    return this.status();
+  }
+  /** A copy from the page: kept, held, or refused (the status says which). */
+  put(raw) {
+    this.refusal = null;
+    if (!this.store.isOpen()) return this.refuse("No account is open for the backup.");
+    if (!isSyncCopy(raw) || !raw.source) return this.refuse("The backup copy is not one this app made.");
+    if (!sameStore(raw.source, this.o.store)) return this.refuse("The backup copy comes from another Firebase project or database; this PC's backup was left as it was.");
+    if (raw.source.uid !== this.store.accountId()) return this.refuse("The backup copy comes from another account; this PC's backup was left as it was.");
+    const drop = massDrop(this.store.state, raw);
+    if (drop.hold) {
+      this.held = { copy: raw, info: { removed: drop.removed, total: drop.total, incoming: countCopy(raw), at: this.now().toISOString() } };
+      this.o.warn?.(`Held a backup copy that would drop ${drop.removed} of ${drop.total} ${this.o.noun ?? "documents"}.`);
+      this.emit("held", this.held.info);
+      return this.status();
+    }
+    this.held = null;
+    this.commit(raw);
+    return this.status();
+  }
+  /** The user confirms the held copy: it is written (an emptied account included). */
+  confirmHeld() {
+    if (this.held) {
+      const { copy } = this.held;
+      this.held = null;
+      this.commit(copy, true);
+    }
+    return this.status();
+  }
+  /** The user keeps the backup as it is. */
+  dropHeld() {
+    this.held = null;
+    return this.status();
+  }
+  status() {
+    const s = this.store.status();
+    return {
+      store: storeFolder(this.o.store),
+      account: s.account,
+      count: s.count,
+      lastWrittenAt: s.lastWrittenAt,
+      lastBackupDay: s.lastBackupDay,
+      error: this.refusal ?? s.error,
+      held: this.held?.info ?? null
+    };
+  }
+  /** A copy kept for good beside the daily ones, before something replaces the data (a restore, a migration). */
+  async saveNamed(label, raw) {
+    if (!/^[a-z0-9-]{1,40}$/.test(label)) throw new Error("A backup label is 1 to 40 lowercase letters, digits or -");
+    if (!isSyncCopy(raw)) throw new Error("Not a backup copy");
+    const name = `before-${label}-${stamp(this.now())}.json`;
+    await this.store.writeSide(raw, "backup", name);
+    return `backup/${name}`;
+  }
+  /** The copies on this PC, newest first: the current one, the daily ones and the named ones, with their counts. */
+  async list() {
+    const dir = this.store.accountDir();
+    if (!dir) return [];
+    const out = [];
+    const add = async (name, kind) => {
+      const copy = await this.read(name);
+      if (copy) out.push({ name, kind, takenAt: copy.source ? copy.takenAt : null, count: countCopy(copy) });
+    };
+    if (import_node_fs10.default.existsSync(import_node_path10.default.join(dir, "state.json"))) await add("state.json", "current");
+    const files = await import_node_fs10.default.promises.readdir(import_node_path10.default.join(dir, "backup")).catch(() => []);
+    for (const f of files.sort().reverse()) {
+      if (DAILY_RE.test(f)) await add(`backup/${f}`, "daily");
+      else if (NAMED_RE.test(f)) await add(`backup/${f}`, "named");
+    }
+    return out;
+  }
+  /** One copy by the name `list` gave; null for any other name or a file that is not a copy. */
+  async read(name) {
+    if (typeof name !== "string") return null;
+    const parts = name === "state.json" ? ["state.json"] : name.startsWith("backup/") && (DAILY_RE.test(name.slice(7)) || NAMED_RE.test(name.slice(7))) ? ["backup", name.slice(7)] : null;
+    if (!parts || !this.store.isOpen()) return null;
+    const raw = await this.store.readSide(...parts);
+    return isSyncCopy(raw) ? raw : null;
+  }
+  /** The last write as the app quits. */
+  flushSync() {
+    this.store.flushSync();
+  }
+  flush() {
+    return this.store.flush();
+  }
+  commit(copy, confirmed = false) {
+    this.store.commit({ state: copy }, { emptied: confirmed && countCopy(copy) === 0 });
+  }
+  refuse(why) {
+    this.refusal = why;
+    this.o.warn?.(why);
+    return this.status();
+  }
+};
+
+// src/service/backup.ts
+var BACKUP_KEPT = 7;
+var BACKUP_AT = "05:00";
+var BACKUP_RETRY_MS = 30 * 6e4;
+var BACKUP_CHECK_MS = 5 * 6e4;
+var BACKUP_READ_BUDGET = 1e4;
+var BACKUP_NOT_SET_UP = "Firestore is not set up for this app in this PC's service (desktop-kit-service lease app add ...)";
+var BACKUP_NO_ACCOUNT = "No account is named for the backup yet";
+var STATUS_FILE = "backup-status.json";
+var ownCollections = (spec) => /* @__PURE__ */ new Set([
+  ...(spec.docs ?? []).filter((p) => p.includes("/")).map((p) => p.slice(0, p.lastIndexOf("/"))),
+  ...spec.collections ?? [],
+  ...(spec.queries ?? []).map((q) => q.collection)
+]);
+var inCollections = (copy, collections) => ({
+  ...copy,
+  collections: Object.fromEntries(Object.entries(copy.collections).filter(([p]) => collections.has(p)))
+});
+function sendJson2(res, status, body) {
+  const text2 = JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(text2), "Cache-Control": "no-store" });
+  res.end(text2);
+}
+function assertBackupRoot(root) {
+  if (!import_node_path11.default.isAbsolute(root)) throw new Error("desktop-kit/service: the backup folder is given by its absolute path");
+  const repo = repositoryOf(root);
+  if (repo) throw new Error(`desktop-kit/service: the backup folder is inside the repository ${repo}; it belongs outside any repository`);
+}
+function startServiceBackup(ctx, o) {
+  const at = o.at ?? BACKUP_AT;
+  assertTimeOfDay(at);
+  const keep = o.keep ?? BACKUP_KEPT;
+  const root = o.root ?? import_node_path11.default.join(ctx.dataDir, "backup");
+  assertBackupRoot(root);
+  const now = o.now ?? (() => /* @__PURE__ */ new Date());
+  const retryMs = o.retryMs ?? BACKUP_RETRY_MS;
+  const statusFile = import_node_path11.default.join(ctx.dataDir, STATUS_FILE);
+  const store = o.firestore ? { projectId: o.firestore.projectId, databaseId: o.firestore.databaseId ?? DEFAULT_DATABASE } : null;
+  let saved = {};
+  try {
+    saved = JSON.parse(import_node_fs11.default.readFileSync(statusFile, "utf8"));
+  } catch {
+  }
+  let running = null;
+  let lastTryAt = 0;
+  let writer = null;
+  const openWriter = async (uid, s) => {
+    writer ??= new BackupWriter({ root, store: s, backupsKept: keep, persistDebounceMs: 0, now, warn: (m) => ctx.log.warn(m) });
+    await writer.open(uid);
+    return writer;
+  };
+  const record = async (run, done) => {
+    saved = { ...saved, lastRun: run, ...done ? { lastDone: run, lastOkDay: done.day, account: done.account, lastBackupDay: done.lastBackupDay } : {} };
+    try {
+      await writeFileAtomic(statusFile, JSON.stringify(saved, null, 1));
+    } catch (err) {
+      ctx.log.warn(`${STATUS_FILE} could not be written (${publicMessage(err)})`);
+    }
+  };
+  const runOnce = async (signal) => {
+    const started = now();
+    lastTryAt = started.getTime();
+    let reader = null;
+    const run = (outcome, extra = {}) => ({
+      startedAt: started.toISOString(),
+      finishedAt: now().toISOString(),
+      outcome,
+      documents: 0,
+      reads: reader?.reads ?? 0,
+      pending: 0,
+      ...extra
+    });
+    try {
+      if (!o.firestore || !store) {
+        await record(run("skipped", { note: BACKUP_NOT_SET_UP }));
+        return;
+      }
+      reader = firestoreReader({ ...o.firestore, fetch: o.fetch, signal });
+      const uid = await o.account(reader);
+      if (!uid) {
+        await record(run("skipped", { note: o.noAccount ?? BACKUP_NO_ACCOUNT }));
+        return;
+      }
+      if (!isFirebaseUid(uid)) throw new Error("The account named for the backup is not a Firebase Auth uid");
+      const w = await openWriter(uid, store);
+      const previous = await w.read("state.json");
+      const spec = o.spec(uid);
+      const own = ownCollections(spec);
+      const { copy, pending } = await readCopyRest(reader, { source: { ...store, uid }, ...spec }, { previous, budget: o.budget ?? BACKUP_READ_BUDGET, now: now() });
+      signal.throwIfAborted();
+      let keptBeforeDrop;
+      const put = w.put(copy);
+      if (put.held) {
+        if (previous && massDrop(inCollections(previous, own), inCollections(copy, own)).hold) {
+          keptBeforeDrop = await w.saveNamed("drop", previous);
+          ctx.log.warn(`the account dropped ${put.held.removed} of ${put.held.total} documents; the copy before it is kept as ${keptBeforeDrop}`);
+        }
+        w.confirmHeld();
+      }
+      await w.flush();
+      const st = w.status();
+      if (st.error) throw new Error(st.error);
+      await record(run("done", { documents: st.count, pending: pending.length, ...keptBeforeDrop ? { keptBeforeDrop } : {} }), {
+        day: localDay2(started),
+        account: uid,
+        lastBackupDay: st.lastBackupDay
+      });
+      ctx.log.info(`backed up ${st.count} documents (${reader.reads} reads${pending.length ? `, ${pending.length} subcollections for a later run` : ""})`);
+    } catch (err) {
+      const note = publicMessage(err);
+      ctx.log.warn(`the backup failed: ${note}`);
+      await record(run("failed", { note }));
+    }
+  };
+  const start = (signal) => {
+    if (running) return false;
+    running = runOnce(signal).finally(() => {
+      running = null;
+    });
+    return true;
+  };
+  ctx.every(o.checkMs ?? BACKUP_CHECK_MS, (signal) => {
+    if (running) return;
+    const t = now();
+    if (!dueDay(t, at, saved.lastOkDay)) return;
+    if (lastTryAt && t.getTime() - lastTryAt < retryMs) return;
+    start(signal);
+    return running ?? void 0;
+  }, { name: "backup" });
+  const status = () => ({
+    configured: !!store,
+    store: store ? storeFolder(store) : null,
+    account: saved.account ?? null,
+    at,
+    kept: keep,
+    running: !!running,
+    lastBackupDay: saved.lastBackupDay ?? null,
+    lastDone: saved.lastDone ?? null,
+    lastRun: saved.lastRun ?? null
+  });
+  const files = async () => store && saved.account ? (await openWriter(saved.account, store)).list() : [];
+  return {
+    status,
+    runNow: () => start(ctx.signal),
+    idle: async () => {
+      await running;
+    },
+    files,
+    http: (req, res, next) => {
+      const route = `${req.method} ${new URL(req.url ?? "/", "http://127.0.0.1").pathname}`;
+      if (route === "GET /" || route === "GET /status") return sendJson2(res, 200, status());
+      if (route === "POST /run") {
+        const started = start(ctx.signal);
+        return sendJson2(res, started ? 202 : 409, { started, status: status() });
+      }
+      if (route === "GET /files") {
+        files().then((list) => sendJson2(res, 200, list), (err) => sendJson2(res, 500, { error: publicMessage(err) }));
+        return;
+      }
+      next();
+    },
+    stop: () => writer?.flushSync()
   };
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   APP_ID,
+  BACKUP_AT,
+  BACKUP_CHECK_MS,
+  BACKUP_KEPT,
+  BACKUP_NOT_SET_UP,
+  BACKUP_NO_ACCOUNT,
+  BACKUP_READ_BUDGET,
+  BACKUP_RETRY_MS,
   CONTROL_HEADER,
   CORS_HEADERS,
   CORS_METHODS,
   DATABASE_ID,
   DATASTORE_SCOPE,
+  DEFAULT_MENU,
   DEFAULT_PORT,
   FIRESTORE_URL,
   HAND_BACK_TIMEOUT_MS,
@@ -2923,17 +3901,21 @@ function hostAutostart(bin, env = process.env) {
   LEASE_TTL_MS,
   LOOPBACK,
   MAX_RUN_ATTEMPTS,
+  MENU_MAX,
+  MENU_TOKEN,
   PROJECT_ID,
   SERVICE_ENTRY_MAX,
   SETTINGS_FILE,
   SHORTCUT_FILE,
   SHORTCUT_PS,
+  STATUS_MAX,
   TOKEN_URL,
   TRAY_SCRIPT,
   TRAY_STATE_FILE,
   Tray,
   addOrigin,
   asciiJson,
+  assertBackupRoot,
   assertDefinition,
   assertKeyFileOutsideRepository,
   assertLoopbackHost,
@@ -2949,18 +3931,23 @@ function hostAutostart(bin, env = process.env) {
   defaultSettings,
   defineService,
   definitionOf,
+  docPathOf,
   dueDay,
   encodeFields,
   encodeValue,
   failClosed,
+  fieldsToPlain,
   fileLogger,
   firestoreLease,
+  firestoreReader,
   firestoreStore,
   hostAllowed,
   hostAutostart,
   isFirestoreLease,
   isLoopbackOrigin,
   isOn,
+  latestTime,
+  leaseFirestoreOf,
   leaseFromSetting,
   leasePath,
   listenLoopback,
@@ -2977,6 +3964,7 @@ function hostAutostart(bin, env = process.env) {
   preflightHeaders,
   publicMessage,
   readControl,
+  readCopyRest,
   readServiceAccountKey,
   readTrayState,
   redact,
@@ -2984,6 +3972,7 @@ function hostAutostart(bin, env = process.env) {
   removeLeaseApp,
   removeOrigin,
   removeTrayApp,
+  restToPlain,
   runPath,
   saveSettings,
   serviceAccountToken,
@@ -2999,14 +3988,18 @@ function hostAutostart(bin, env = process.env) {
   signedAssertion,
   soloLease,
   spawnTrayHost,
+  startServiceBackup,
   startServiceHost,
   startupFolder,
+  timestampParts,
+  timestampText,
   trayAppProblem,
   trayArgs,
   trayCount,
   trayEnv,
   trayLabel,
   trayMenu,
+  trayStatusText,
   trayTip,
   trayView,
   unregisterService,

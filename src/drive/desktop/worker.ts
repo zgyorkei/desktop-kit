@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
-import { DRIVE_APPDATA_SCOPE } from '../../google-signin/oauth';
 import { readJsonFile, writeFileAtomic } from '../../store/files';
 import { createDriveClient, type DriveClient, type TokenSource } from '../client';
 import type { DriveReplyStatus, DriveWorkerStatus, MailboxRequest } from '../bridge';
@@ -10,13 +9,16 @@ import { Publisher } from './publisher';
 import type { BatchCheck, MailboxSource } from './source';
 import { MailboxState } from './state';
 
+/** The Google permission for the account's Drive app-data folder, which the mailbox lives in. */
+const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+
 // Runs the Drive mailbox (publisher.ts, inbox.ts) for the account whose copy is open, when Drive is on in the app's
 // settings and the Google session has the app-data permission for that account (lego-tracker's
 // desktop/src/drive/worker.ts). Its status is what the page shows (../bridge.ts). Emits 'status' and 'request'.
 
 const RETRY_MS = 60_000;
 
-/** What the worker needs of the Google session: desktop-kit/google-signin's GoogleSession is one. */
+/** What the worker needs of the Google session (the app supplies it; the kit no longer ships a sign-in). */
 export interface DriveSession {
   account(): { sub: string; email: string | null } | null;
   hasScope(scope: string): boolean;

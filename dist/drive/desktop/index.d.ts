@@ -140,7 +140,7 @@ declare class Inbox<P extends object, B> {
     reply(requestId: string, status: DriveReplyStatus, error?: string): Promise<void>;
 }
 
-/** What the worker needs of the Google session: desktop-kit/google-signin's GoogleSession is one. */
+/** What the worker needs of the Google session (the app supplies it; the kit no longer ships a sign-in). */
 interface DriveSession {
     account(): {
         sub: string;
