@@ -18,7 +18,7 @@ const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 
 const RETRY_MS = 60_000;
 
-/** What the worker needs of the Google session: desktop-kit/google-signin's GoogleSession is one. */
+/** What the worker needs of the Google session (the app supplies it; the kit no longer ships a sign-in). */
 export interface DriveSession {
   account(): { sub: string; email: string | null } | null;
   hasScope(scope: string): boolean;

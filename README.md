@@ -4,27 +4,24 @@ The desktop pieces the personal apps share, in one library, so each piece is
 written and fixed once. Each part is its own subpath export: an app imports
 only the parts it uses, and a part it never imports is never loaded.
 
-Used by the desktop builds of SmakMal (SM.DESKTOP), Brick Tracker
-(lego-tracker's `desktop` package) and BrickBudget (budget-tracker).
+Used by the local service behind the three Chrome apps (SmakMal, Brick Tracker
+and BrickBudget). The Electron builds, their installer packaging, the updater
+(`desktop-kit/update`), the Electron shell (`desktop-kit/shell`), the desktop
+Google sign-in (`desktop-kit/google-signin`) and `inElectron()` are retired
+(CHROME.RETIRE); the version history has them.
 
 ## Parts
 
 | Import | Holds | State |
 | --- | --- | --- |
-| `desktop-kit` | `inElectron()`: whether the code runs in an Electron process | here |
-| `desktop-kit/google-signin` | the desktop Google sign-in (PKCE on a loopback port) and the kept Google session | here |
-| `desktop-kit/shell` | the Electron shell around a web app: the loopback server, the main window, the app-only IPC, the setup window scaffold, the dev start, an opt-in tray | here |
-| `desktop-kit/packaging` | the Windows installer build (NSIS) with the installed 7-Zip 26.03+, the web build and package guards, the Squirrel stub | here |
 | `desktop-kit/store` | the local-first copy on this PC: atomic files, one folder per Google account, daily backups, the guard against an empty copy over a full one | here |
 | `desktop-kit/drive` | the Google Drive app-folder mailbox's client and layout, browser-safe (the desktop and its website share it) | here |
 | `desktop-kit/drive/desktop` | the desktop's side of the mailbox: the publisher, the inbox and the worker that runs them (removed once LEGO Tracker is off it, docs/sync-plan.md D4) | here |
 | `desktop-kit/sync` | the standard sync, browser-safe: Firestore opened with its offline copy on disk, changes not sent yet, refused changes kept, batched writes, copies, the backup feed | here |
 | `desktop-kit/sync/jobs` | the desktop's background services as jobs through Firestore: heartbeat, claim, delegate, the daily job | here |
 | `desktop-kit/sync/migrate` | the one-time move of an app's stored data into Firestore, after a copy of the data as it was | here |
-| `desktop-kit/sync/desktop` | the local backup on each PC (main process), keyed by store and account, and its IPC | here |
-| `desktop-kit/update` | the app's updates without code signing (main process): electron-updater on the app's own feed, a check at start and once a day, the user asked before any download, installed when the app quits and never sooner; on macOS, "a newer version is available" | here |
-| `desktop-kit/update/server` | the feed on the app's own site (a Vercel function or an Express route): only the signed-in owner, each file handed over by a short-lived link into private storage | here |
-| `desktop-kit/scraper` | the one Playwright scraping module (main process): each shop in the browser its rule names (the installed Chrome or Edge, or the Chromium the installer ships), one page at a time at a person's pace, bot checks and cookie banners waited out, one result shape, errors that name the shop and the reason | here |
+| `desktop-kit/sync/desktop` | the local backup on each PC (plain node), keyed by store and account, with the mass-delete hold | here |
+| `desktop-kit/scraper` | the one Playwright scraping module: each shop in the browser its rule names (the installed Chrome or Edge, or a bundled Chromium), one page at a time at a person's pace, bot checks and cookie banners waited out, one result shape, errors that name the shop and the reason | here |
 | `desktop-kit/service` | the local service the Chrome apps call on 127.0.0.1 (plain node from this repository, started at sign-in): services registered by name and switched on per machine, leased (timed jobs, scrapers) or local, the health route, the origin list | here |
 
 A new part gets its entry in `tsup.config.ts` and in the `exports` map of
@@ -33,232 +30,12 @@ A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 Beside the parts, `template/` and the `desktop-kit create` command make a new app
 (below, "A new app"); they are no import of their own.
 
-Electron is a peer dependency, optional: the parts that use it import the
-app's own Electron, and the parts that do not need none installed.
-
-## Google sign-in (`desktop-kit/google-signin`)
-
-Main process only: the client secret and the tokens never leave it, and the
-part logs nothing. Google refuses OAuth inside an embedded browser such as
-Electron's, so the consent screen opens in the user's own browser, the code
-comes back to a one-off port on 127.0.0.1, and PKCE (S256) protects it. A
-callback with the wrong state (another local page) is refused with 400 and the
-sign-in keeps waiting. The ID token it yields is what a renderer signs in to
-Firebase with (`signInWithCredential`).
-
-The part imports no Electron: the app passes `shell.openExternal` and
-`safeStorage`.
-
-```ts
-import { app, safeStorage, shell } from 'electron';
-import path from 'node:path';
-import { DRIVE_APPDATA_SCOPE, GoogleSession, loadOAuthClient } from 'desktop-kit/google-signin';
-
-const google = new GoogleSession({
-  productName: 'Brick Tracker',                      // the browser page's text
-  file: path.join(app.getPath('userData'), 'google-session.bin'),
-  client: () => loadOAuthClient(path.join(app.getPath('userData'), 'oauth-client.json')),
-  secrets: safeStorage,
-  openBrowser: (url) => shell.openExternal(url),
-  scopes: [DRIVE_APPDATA_SCOPE],                     // extra scopes, asked by a kept sign-in
-});
-app.whenReady().then(() => google.load());
-
-const idToken = await google.signIn();                // keep: false asks only who the user is, and keeps nothing
-const fresh = await google.idToken();                 // a fresh ID token for Firebase, or null
-```
-
-- **The kept session**: with `keep` (the default) the sign-in asks for the
-  extra scopes and offline access, and the refresh token is kept encrypted
-  with `safeStorage` in `file`. When Google sends no new refresh token for the
-  same account, the kept one stays. `accessToken()` is for the main process.
-- **When it ends by itself**: a refused refresh (`SessionRevokedError`) or an
-  unreadable file drops the session and leaves a marker (`ended()`:
-  `{ at, why: 'refused' | 'unreadable' }`, in `<file's name>-ended.json`) until
-  the next sign-in or sign-out, so the app can say so after a restart;
-  `onChange` tells it.
-- **Signing out**: `forget()` drops the session on this PC. It does not revoke
-  it at Google unless `revokeOnForget` is set: Google ties consent to the Cloud
-  project, so a revoke also cuts the same account's access from the app's
-  website and other PCs.
-- **Cancelling**: a new `signIn()` cancels the one open, and `cancel()` ends it
-  (`SignInCancelledError`, as when the user cancels on Google's screen).
-- The pieces alone: `googleSignIn`, `refreshGoogleTokens`, `parseOAuthClient`
-  and `loadOAuthClient` (a "Desktop app" or web client JSON; the secret is
-  optional, the endpoints read from it), `claimsOf`.
-
-## The shell (`desktop-kit/shell`)
-
-What an Electron shell around a web app needs. Electron is passed in
-(`import * as electron from 'electron'`), never imported, so the module also
-loads in plain Node: the dev start script and the tests use it there.
-
-```ts
-import * as electron from 'electron';
-import path from 'node:path';
-import { appIpc, appOrigin, createMainWindow, devProfile, secretPath, showWindow, singleInstance, startLocalServer } from 'desktop-kit/shell';
-
-const { app } = electron;
-const profile = devProfile({ packaged: app.isPackaged, env: process.env, prefix: 'SMAKMAL', port: 47331 });
-if (profile.userData) app.setPath('userData', profile.userData);
-const origin = appOrigin(profile.port);
-const secret = (name: string) => secretPath(name, { packaged: app.isPackaged, userData: app.getPath('userData'), devDir: path.join(__dirname, '..'), devProfile: !!profile.userData });
-
-let win: electron.BrowserWindow | null = null;
-if (singleInstance(app, () => showWindow(win))) {
-  app.whenReady().then(async () => {
-    await startLocalServer({ port: profile.port, webDir: path.join(process.resourcesPath, 'web'), api: myExpressApp });
-    const ipc = appIpc(electron.ipcMain, origin);
-    ipc.handle('auth:google', () => google.signIn());   // answers only the app's own page
-    win = createMainWindow(electron, { origin, preload: path.join(__dirname, 'preload.cjs'), title: 'SmakMal' });
-  });
-}
-```
-
-- **The loopback server** (`startLocalServer`): the built web app and the app's
-  API on 127.0.0.1 only, at a fixed port, since the page's origin keys its
-  Firebase session and storage. The API is a connect-style handler mounted on
-  `/api` (an express app is one); a request it does not answer is a JSON 404,
-  never the page. A route of the app (no extension) gets the page, a missing
-  asset a 404, and nothing outside the web folder is ever served.
-- **The main window** (`createMainWindow`): sandboxed, context-isolated, no
-  Node in the page. Links and navigation off the app's origin open in the
-  user's browser (http and https only) and nothing opens another window
-  (`guardNavigation`). Opt-in: `hideOnClose` for a tray app,
-  `backgroundThrottling: false` for a page's scheduled work while hidden.
-- **The app's channels** (`appIpc`): `handle`, `on` and `sync`, each answering
-  only the app's own page, compared as parsed origins, not as a prefix
-  (`assertFromApp`).
-- **One instance** (`singleInstance`): a second start focuses the first.
-- **The setup window** (`openSetupWindow`): a small window whose page only
-  collects text. The app gives the page, its preload and the channels, each
-  handler checking what the page sends; only that window may call them, it
-  cannot navigate, and it resolves with what was saved, or null when closed.
-  `saveSettingsFile` writes a settings file in the data folder atomically.
-- **Secret files** (`secretPath`): from the data folder when packaged (or in a
-  dev run with its own profile), from the dev folder otherwise. Secrets are
-  never packaged. `devProfile` reads a dev run's `<PREFIX>_USER_DATA` and
-  `<PREFIX>_PORT`, so it runs beside the installed app.
-- **The dev start** (`runElectron`, an app's `run.mjs`): Electron on the app
-  folder, without `ELECTRON_RUN_AS_NODE` (VS Code terminals export it, and it
-  makes Electron exit silently as plain Node); a debugging port or an
-  inspector argument is refused.
-
-  ```js
-  import { runElectron } from 'desktop-kit/shell';
-  process.exit(await runElectron({ appDir: import.meta.dirname, args: process.argv.slice(2) }));
-  ```
-- **Opt-in, off unless the app asks**: the tray (`createTray`, with a
-  "Start with Windows" checkbox for packaged apps, `setStartWithWindows`,
-  `startsWithWindows`, `trayTooltip`) and the hidden start (`HIDDEN_ARG`,
-  `startedHidden`). SmakMal wants a plain window.
-
-What the two apps did differently, and what the kit keeps:
-
-| | Brick Tracker (lego-tracker) | BrickBudget (budget-tracker) | The kit |
-| --- | --- | --- | --- |
-| Page | served on a fixed loopback port | `file://` or the Vite dev server | the loopback server |
-| IPC | every channel checks the sender | no sender checks | every channel checks the sender, by origin |
-| Close | hides to the tray, always | hides only in background mode; otherwise waits for the page's exit tasks (a Sheets sync, 15 s at most) | `hideOnClose` opt-in; exit tasks stay the app's |
-| Tray | always | only in background mode | opt-in |
-| Windows notifications | | `setAppUserModelId` | the app's (one line) |
-
-## Packaging (`desktop-kit/packaging`)
-
-For the app's build script (Node), never the app. The Windows installer with
-electron-builder: NSIS, one click (or assisted, below), for the current user,
-no admin rights,
-never code-signed (the user's decision: a signing variable in the
-environment is dropped, with a line saying so). electron-builder and
-`@electron/asar` are the app's own dev dependencies, loaded from its folder.
-
-```js
-import { buildInstaller, forbiddenValuesFrom } from 'desktop-kit/packaging';
-
-await buildInstaller({
-  projectDir: desktopDir,
-  productName: 'SmakMal',
-  appId: 'com.zgyorkei.smakmal',
-  setupName: 'SmakMal-Setup.exe',                 // the fixed name a download link points at
-  icon: path.join(desktopDir, 'dist', 'icon.ico'),
-  files: ['dist/**/*', 'package.json'],           // an allow-list; the secret names are always excluded too
-  asarUnpack: ['**/*.node'],                       // native modules cannot load from inside app.asar
-  extraResources: [{ from: webStage, to: 'web' }],
-  secretNames: ['.env', 'oauth-client.json', 'app-config.json', 'google-session.bin'],
-  secretFiles: [path.join(desktopDir, '.env'), path.join(desktopDir, 'oauth-client.json')],
-  web: { dir: webStage, forbidden: forbiddenValuesFrom({ configFiles: [firebaseConfig], envNames: ['VITE_FIREBASE_PROJECT_ID'] }) },
-  // startWithWindows: true,                      // opt-in: start with Windows, hidden, on a fresh install
-  // installer: 'assisted',                      // opt-in: setup pages and a finish page; 'oneClick' by default
-});
-```
-
-- **7-Zip**: only the installed one, `SEVENZIP_PATH` or
-  `C:\Program Files\7-Zip\7z.exe`, version-checked (`7z i`) and refused below
-  26.03; a `7za.exe` or a copy inside `node_modules` is refused outright. It is
-  passed as `ELECTRON_BUILDER_7ZIP_PATH`, and the `toolsets` (NSIS 1.2.1,
-  winCodeSign 1.1.0) come as .tar.gz and .zip, so no 7z-packed download is
-  involved. The compression level is 7 (9 needs more memory than a busy
-  machine has).
-- **The web build guard**, before anything is built: no Google API key, no
-  Google client id and none of the forbidden values (the builder's own
-  Firebase project) in any file of the web build; every install gets its
-  own at run time.
-- **The package guard**, before the installer is made: no secret file by
-  name inside `app.asar` or beside it, and no secret value (the Google API
-  keys and OAuth client secrets in the app's secret files, and any value
-  given) in `app.asar` or the unpacked files. When one is found, the build is
-  discarded.
-- **A build folder per build** (`release/<version>-<stamp>`), since
-  overwriting fails whenever something still holds a file open; the old ones
-  are removed best-effort afterwards.
-- **Start with Windows** on a fresh install is opt-in (`startWithWindows`,
-  desktop-kit's `installer/start-with-windows.nsh`, the same Run value the
-  shell's `setStartWithWindows` writes). An app with its own include passes
-  `nsisInclude` and may `!include` the kit's file.
-- **The installer's kind** (`installer`): `'oneClick'`, the default, installs
-  without a page and starts the app when it ends. `'assisted'` shows a welcome
-  page, the install mode (only for the current user: the all-users choice needs
-  an administrator, and none is asked for), the install folder, the progress,
-  and a finish page whose "Run <app>" box starts unticked, so the app starts
-  only when the user ticks it. It stays a per-user install, the data folder is
-  kept on an uninstall as before, and the uninstaller takes electron-builder's
-  assisted pages with it. The welcome page and the unticked box come from
-  desktop-kit's `installer/assisted.nsh` (with start with Windows,
-  `assisted-start-with-windows.nsh`, which includes both); an app with its own
-  include may `!include` it.
-
-**The Squirrel stub.** electron-builder depends on electron-winstaller
-(Squirrel.Windows), which vendors 7-Zip 16.04; the apps build NSIS only, so
-an app replaces it with desktop-kit's stub (`stubs/electron-winstaller`, which
-throws if anything loads it), and `buildInstaller` refuses to run while the
-real one is installed. In the app's desktop `package.json`:
-
-```json
-"devDependencies": { "electron-winstaller": "file:../../desktop-kit/stubs/electron-winstaller" },
-"overrides": { "electron-winstaller": "$electron-winstaller" }
-```
-
-That path is right while the kit is linked from the sibling folder. npm reads
-a `file:` dependency before it installs anything, so once the app pins a
-release it cannot point inside `node_modules/desktop-kit`: it keeps its own
-copy of the two files (`stubs/electron-winstaller` in the app) and points the
-same two lines at that.
-
-How the two apps packaged, and what the kit keeps:
-
-| | Brick Tracker (lego-tracker) | BrickBudget (budget-tracker) | The kit |
-| --- | --- | --- | --- |
-| Tool | electron-builder NSIS installer | `@electron/packager`, then a zip by PowerShell | electron-builder NSIS |
-| 7-Zip | the installed one, 26.03+ | none (no installer) | the installed one, 26.03+ |
-| Files | an allow-list | a deny-list | an allow-list, secret names out besides |
-| Native modules and Playwright | unpacked | unpacked | `asarUnpack`, `**/*.node` by default |
-| Guards | the web build and the package | none | both |
-| Build folder | one per build | overwritten | one per build |
-| Signing | none | none | none, by decision |
+Firebase and Playwright are peer dependencies, optional: the parts that use
+them import the app's own copy, and the parts that do not need none installed.
 
 ## The store (`desktop-kit/store`)
 
-Main process only, from lego-tracker's `desktop/src/store`. The app's data
+Plain node only, from lego-tracker's former `desktop/src/store`. The app's data
 lives on this PC, one folder per Google account (`<root>/<sub>/`, the account
 id checked before it names a folder), and the app's own reducer decides what
 the data is: the kit keeps the files.
@@ -267,7 +44,7 @@ the data is: the kit keeps the files.
 import { AccountStore } from 'desktop-kit/store';
 
 const store = new AccountStore<MyState>({
-  root: path.join(app.getPath('userData'), 'accounts'),
+  root: path.join(dataDir, 'accounts'),
   empty: () => ({ version: 1, items: {} }),
   load: (raw) => migrate(raw), // null for a file the app cannot read
   count: (s) => Object.keys(s.items).length,
@@ -276,17 +53,16 @@ const store = new AccountStore<MyState>({
 });
 await store.open(session.account()!.sub);
 store.commit({ state: reduce(store.state, op), changed: [op.id] });
-app.on('before-quit', () => store.flushSync());
+process.on('exit', () => store.flushSync());
 ```
 
 - **Atomic files** (`writeFileAtomic`, `writeFileAtomicSync`): a temporary
   file, flushed, then renamed over the old one; the rename is retried while
-  Windows holds the file (`EPERM`, `EBUSY`, `EACCES`). The session file of
-  `desktop-kit/google-signin` is written by the same function.
+  Windows holds the file (`EPERM`, `EBUSY`, `EACCES`).
 - **A broken file is kept** (`readJsonFile`): moved aside as
   `<name>.corrupt-<ts>` and reported through the app's `warn`, never lost.
 - **Written after a quiet moment** (1 s by default), and synchronously by
-  `flushSync()` as the app quits; switching account writes the open one first.
+  `flushSync()` as the process exits; switching account writes the open one first.
 - **One backup a day** (`backup/state-<day>.bak`, the newest 7), made before
   the day's first write.
 - **No empty copy over a full one**: a write that would replace N items with
@@ -299,9 +75,6 @@ app.on('before-quit', () => store.flushSync());
 - **Side files** (`readSide`, `writeSide`, `setAside`, `run`): files beside
   the copy (lego-tracker's price history), always inside the account folder,
   written one task at a time; a removed one goes to `removed/`.
-
-The IPC between the store and the page is the app's own, on the shell's
-`appIpc`.
 
 ## The Drive mailbox (`desktop-kit/drive`, `desktop-kit/drive/desktop`)
 
@@ -424,32 +197,29 @@ firestore.onSnapshot(entriesQuery, { includeMetadataChanges: true }, (snap) => {
 
 ### The local backup on each PC
 
-The desktop's page feeds the backup from the listeners it already has, so it costs no extra reads. The main process
-keeps it with `desktop-kit/store`'s `AccountStore`.
+The app's page feeds the backup from the listeners it already has, so it costs no extra reads. A `BackupWriter`
+keeps it with `desktop-kit/store`'s `AccountStore`. (The Electron preload bridge and IPC that carried the copies are
+retired; the page reaches the writer by whatever channel the app has.)
 
 ```ts
-// page (desktop only), once Firebase Auth has signed the user in
+// page, once Firebase Auth has signed the user in
 import { BackupFeed } from 'desktop-kit/sync';
 const uid = auth.currentUser!.uid;                          // the Firebase Auth uid the rules check, not the Google sub
-await window.backup.open(uid);                              // this account's backup on this PC
 const feed = new BackupFeed({
   source: { ...store, uid },
   collections: [`users/${uid}/entries`, `users/${uid}/wishlist`],
   docs: [`kitchens/${kitchenId}`],
-  send: (copy) => window.backup.put(copy),                  // the preload's backupBridge
+  send: (copy) => sendToBackup(copy),                       // the app's own channel to the writer below
 });
 firestore.onSnapshot(entriesQuery, { includeMetadataChanges: true }, (snap) => feed.collection(`users/${uid}/entries`, snap));
 
-// preload
-import { backupBridge } from 'desktop-kit/sync';
-contextBridge.exposeInMainWorld('backup', backupBridge((channel, ...args) => ipcRenderer.invoke(channel, ...args)));
-
-// main
-import { BackupWriter, handleBackupIpc } from 'desktop-kit/sync/desktop';
-const backup = new BackupWriter({ root: path.join(app.getPath('userData'), 'backup'), store: storeOf(config) });
-handleBackupIpc(appIpc(electron.ipcMain, origin), backup);   // the page opens the account (window.backup.open)
+// the process that keeps the backup (plain node)
+import { BackupWriter } from 'desktop-kit/sync/desktop';
+const backup = new BackupWriter({ root: path.join(dataDir, 'backup'), store: storeOf(config) });
+await backup.open(uid);                                     // this account's backup on this PC
+backup.put(copy);                                           // each copy the page sends
 backup.on('held', (h) => askUser(`The newest copy would drop ${h.removed} of ${h.total}. Keep it?`));
-app.on('before-quit', () => backup.flushSync());
+process.on('exit', () => backup.flushSync());
 ```
 
 - **What it sends:** only answers from the server count; a snapshot `fromCache` is ignored. Nothing is sent until
@@ -457,8 +227,8 @@ app.on('before-quit', () => backup.flushSync());
   moment (10 s).
 - **Which account:** the Firebase Auth uid, one id end to end: the feed tags each copy with it, the page opens the
   backup with it, and it names the folder. Only a uid safe as a folder name opens (1 to 128 letters, digits, - or _,
-  never a Windows device name); Google sign-in's are 28 letters and digits.
-- **Where it is kept:** `<userData>/backup/<project>~<database>/<uid>/`, holding:
+  never a Windows device name); Firebase Auth's are 28 letters and digits.
+- **Where it is kept:** `<root>/<project>~<database>/<uid>/`, holding:
   - `state.json`: the newest copy
   - `backup/state-<day>.bak`: one a day, the newest 7
   - `backup/before-<label>-<stamp>.json`: kept for good (`saveNamed`), for a restore or a migration
@@ -621,102 +391,6 @@ Playwright's per-user cache; it downloads nothing itself (pass the app's own
 `download` for a machine whose cache lacks it). At start, the packaged app
 calls `useBundledChromium(folder)` before its first scrape. The bundled build
 is for a headed browser (headless needs Playwright's separate headless shell).
-
-## Updates (`desktop-kit/update`, `desktop-kit/update/server`)
-
-From APPS.PLAN (the user's picks: Electron, desktop-kit grown in place; the feed private, behind each app's own
-Vercel site). Three pieces: the app asks its site, the site answers only its owner, the build writes the feed.
-
-**In the app** (main process). electron-updater is the app's own dependency, passed in as Electron is:
-
-```ts
-import { autoUpdater } from 'electron-updater';
-import { createUpdater } from 'desktop-kit/update';
-
-const updates = createUpdater({
-  updater: autoUpdater,
-  feedUrl: 'https://smakmal.example/api/updates',
-  currentVersion: app.getVersion(),
-  token: async () => (await auth.currentUser?.getIdToken()) ?? null, // fresh each time; null when signed out
-  ask: async ({ version, manual }) =>
-    (await dialog.showMessageBox({ message: `${manual ? 'A newer version is available' : 'Update available'}: ${version}`, buttons: [manual ? 'Open the download page' : 'Download', 'Not now'] })).response === 0,
-  downloadPage: 'https://smakmal.example/download', // macOS
-  openExternal: (url) => shell.openExternal(url),
-  log,
-});
-updates.start(); // 15 s after start, then once a day; updates.check() for a menu's "Check for updates"
-```
-
-- **Never without the user**: nothing downloads until `ask` says yes (`autoDownload` off); a version the user
-  declined is not offered again until the app starts again; a newer one is.
-- **Installed when the app quits, never sooner** (`autoInstallOnAppQuit`): the kit never calls `quitAndInstall`, so
-  the app never restarts by itself. The new version's first run is a fresh unsigned executable, so on a machine
-  with Defender's prevalence rule it is audited then, when the user expects a change.
-- **The token on every request**: the signed-in owner's Firebase ID token in `Authorization`, fetched again before
-  the download (the question may outlast it). No token is kept on the PC; signed out, nothing is asked.
-- **One request per range** (`useMultipleRangeRequest: false`): differential downloads (the blockmap) against
-  storage that need not answer multi-range requests; a failed differential download falls back to the full one.
-- **The state** (`onState`, `updates.state`): `checking`, `signed-out`, `up-to-date`, `available` (asking),
-  `declined`, `downloading` (with its percent), `ready` (installs on quit), `newer-available` (macOS), `error` (the
-  message with any token taken out).
-- **The app's log** (`log`): the kit's own lines and electron-updater's own messages (its `logger` pointed at the
-  app's log, each prefixed `electron-updater:`, any token taken out), so a differential download that fell back to
-  the full one shows there. Without `log`, electron-updater keeps writing to the console.
-- **macOS**: an unsigned app cannot update itself there (Squirrel.Mac needs signing). The kit reads
-  `<channel>-mac.yml` itself, with the token, and on a newer version asks; yes opens the download page.
-
-**On the site** (`desktop-kit/update/server`), e.g. `api/updates/[file].ts` on Vercel, with firebase-admin:
-
-```ts
-import { createFeedHandler, nodeFeedHandler } from 'desktop-kit/update/server';
-
-const feed = createFeedHandler({
-  verifyIdToken: (t) => getAuth().verifyIdToken(t),
-  owners: { uids: [process.env.OWNER_UID!] },
-  signedUrl: async (file) => {
-    const f = getStorage().bucket().file(`updates/${file}`);
-    if (!(await f.exists())[0]) return null;
-    return (await f.getSignedUrl({ action: 'read', expires: Date.now() + 5 * 60_000 }))[0];
-  },
-});
-export default nodeFeedHandler(feed); // Express: app.get('/api/updates/:file', nodeFeedHandler(feed, (req) => req.params.file))
-```
-
-GET or HEAD of a feed file (`<channel>.yml`, the installer, its `.blockmap`, a `.dmg` or `.zip`; no folders, no
-`..`): no token is 401, a token Firebase refuses is 401, anyone but an owner (by user id, or a verified e-mail) is
-403, an owner gets a 302 to the file's short-lived link, `Cache-Control: private, no-store`. A failed storage
-call, or any other throw in the listener (a failing `fileOf`), is a 500 `Try again later` with no detail; the error
-goes to the handler's `log` (the console without one), the response is always ended and the server keeps serving
-(`nodeFeedHandler` returns a listener that returns nothing, so no promise reaches Node or Express). electron-updater
-follows that redirect and drops the token on the way to another origin (`authorization` and cookies are stripped
-on a cross-origin redirect), so the storage never sees it. Checked on 2026-11-16 with Electron 45.0.0 and
-electron-updater 6.8.11 against stand-in servers on 127.0.0.1: `latest.yml`, the blockmap and the installer each
-redirected, the token at the site every time and never at the storage.
-
-**In the build** (`desktop-kit/packaging`). `buildInstaller({ ..., update: { url, channel } })` gives
-electron-builder the generic feed (it writes `<channel>.yml`, the installer's `.blockmap` and the app's
-`app-update.yml`; `publish: 'never'` keeps it from uploading). Then:
-
-```ts
-import { collectFeed } from 'desktop-kit/packaging';
-const { version, files } = collectFeed({ buildDir, outDir: path.join(projectDir, 'release-feed', version) });
-```
-
-It copies `latest.yml`, the installer and its blockmap into `outDir` under versioned names ("SmakMal-Setup.exe"
-becomes "SmakMal-Setup-0.2.0.exe", the yml rewritten to match): electron-updater finds the previous version's
-blockmap by putting the old version into the new name, so a name without its version would compare the installer
-with itself. Each file is checked against the yml's sha512 and size. **It uploads nothing: the upload is the
-user's step.** Copy the folder's files into the app's private storage under `updates/`, keeping the earlier
-versions' installers and blockmaps there (the differential download reads the previous blockmap), and
-`latest.yml` last, so no PC is offered a version whose installer is not there yet.
-
-**Unsigned, by the user's decision (2026-10-22).** With no `publisherName`, electron-updater verifies no signature,
-and electron-builder 26 installs updates it has not verified: **the feed's HTTPS and the owner check are the only
-protection**. electron-builder 27 adds an Ed25519-signed update manifest (not Windows code signing), but it also
-removes `ELECTRON_BUILDER_7ZIP_PATH`, the only way to hand it the installed 7-Zip 26.03+; so the kit builds with 26
-only (`assertElectronBuilder26`, in every `buildInstaller`), and the apps pin `"electron-builder": "^26"`. When the
-manifest is taken up: **once an app has shipped a signed manifest it must never drop it**, since installs holding
-the key refuse an unsigned one.
 
 ## The local service (`desktop-kit/service`)
 

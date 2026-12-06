@@ -7,46 +7,6 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": {
-      "import": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
-      },
-      "require": {
-        "types": "./dist/index.d.cts",
-        "default": "./dist/index.cjs"
-      }
-    },
-    "./google-signin": {
-      "import": {
-        "types": "./dist/google-signin/index.d.ts",
-        "default": "./dist/google-signin/index.js"
-      },
-      "require": {
-        "types": "./dist/google-signin/index.d.cts",
-        "default": "./dist/google-signin/index.cjs"
-      }
-    },
-    "./shell": {
-      "import": {
-        "types": "./dist/shell/index.d.ts",
-        "default": "./dist/shell/index.js"
-      },
-      "require": {
-        "types": "./dist/shell/index.d.cts",
-        "default": "./dist/shell/index.cjs"
-      }
-    },
-    "./packaging": {
-      "import": {
-        "types": "./dist/packaging/index.d.ts",
-        "default": "./dist/packaging/index.js"
-      },
-      "require": {
-        "types": "./dist/packaging/index.d.cts",
-        "default": "./dist/packaging/index.cjs"
-      }
-    },
     "./store": {
       "import": {
         "types": "./dist/store/index.d.ts",
@@ -127,26 +87,6 @@
         "default": "./dist/scraper/index.cjs"
       }
     },
-    "./update": {
-      "import": {
-        "types": "./dist/update/index.d.ts",
-        "default": "./dist/update/index.js"
-      },
-      "require": {
-        "types": "./dist/update/index.d.cts",
-        "default": "./dist/update/index.cjs"
-      }
-    },
-    "./update/server": {
-      "import": {
-        "types": "./dist/update/server/index.d.ts",
-        "default": "./dist/update/server/index.js"
-      },
-      "require": {
-        "types": "./dist/update/server/index.d.cts",
-        "default": "./dist/update/server/index.cjs"
-      }
-    },
     "./service": {
       "import": {
         "types": "./dist/service/index.d.ts",
@@ -166,8 +106,6 @@
   "files": [
     "bin",
     "dist",
-    "stubs",
-    "installer",
     "template",
     "README.md",
     "LICENSE"
@@ -185,22 +123,10 @@
     "check": "npm run typecheck && npm test"
   },
   "peerDependencies": {
-    "electron": ">=45",
-    "electron-builder": "^26",
-    "electron-updater": "^6.8",
     "firebase": ">=12",
     "playwright-core": ">=1.64"
   },
   "peerDependenciesMeta": {
-    "electron": {
-      "optional": true
-    },
-    "electron-builder": {
-      "optional": true
-    },
-    "electron-updater": {
-      "optional": true
-    },
     "firebase": {
       "optional": true
     },
@@ -210,8 +136,6 @@
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
-    "electron": "^45.2.3",
-    "electron-updater": "^6.8.11",
     "firebase": "^12.19.0",
     "playwright-core": "^1.64.1",
     "tsup": "^9.0.0",
