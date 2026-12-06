@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DK.INSTALL.DESIGN A: guided node setup</title>
+<style>
+  :root { --bg:#1d2321; --card:#252d2a; --line:#3a4540; --fg:#e4e8e3; --dim:#aab5ae; --head:#b9d3a8; --acc:#7fa86a; --warn:#c9b98a; --code:#121614; --codefg:#dfe8d8; --bad:#d08a7a; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f3f5f1; --card:#fff; --line:#cfd8cc; --fg:#1f2a24; --dim:#56655c; --head:#3d6b2c; --acc:#4c8a36; --warn:#8a6d1a; --code:#eef2ea; --codefg:#1f2a24; --bad:#a3392a; } }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--fg); margin: 0; padding: 22px 40px 60px; line-height: 1.5; max-width: 1080px; }
+  nav { font-size: 12.5px; color: var(--dim); margin-bottom: 8px; }
+  nav a { color: var(--head); text-decoration: none; margin-right: 12px; }
+  nav a:hover { text-decoration: underline; }
+  nav a.here { color: var(--fg); font-weight: 600; }
+  h1 { font-size: 22px; margin: 4px 0 6px; }
+  h2 { font-size: 16.5px; margin: 28px 0 8px; color: var(--head); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  h3 { font-size: 14px; margin: 16px 0 4px; color: var(--head); }
+  p { margin: 6px 0; }
+  p.lead { color: var(--dim); font-size: 14.5px; }
+  code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.8px; }
+  pre { background: var(--code); color: var(--codefg); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; margin: 6px 0; overflow-x: auto; font: 12.8px/1.45 Consolas, "Cascadia Mono", monospace; }
+  pre.screen { background: #0c0f0e; color: #cfe6c8; border-color: #2c3733; }
+  pre.screen b { color: #f0e2a0; font-weight: 600; }
+  pre.screen i { color: #8fa89a; font-style: normal; }
+  table { border-collapse: collapse; margin: 8px 0; font-size: 13px; width: 100%; }
+  td, th { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { color: var(--head); font-weight: 600; background: var(--card); }
+  .glance td:first-child { width: 190px; color: var(--head); font-weight: 600; }
+  .where { font-size: 12.5px; color: var(--dim); margin: 2px 0 0; }
+  .note { font-size: 13px; color: var(--warn); }
+  .weak { border-left: 3px solid var(--bad); padding: 2px 12px; background: var(--card); margin: 8px 0; font-size: 13.5px; }
+  .good { border-left: 3px solid var(--acc); padding: 2px 12px; background: var(--card); margin: 8px 0; font-size: 13.5px; }
+  ul, ol { margin: 6px 0; padding-left: 22px; }
+  li { margin: 3px 0; }
+  .tag { display: inline-block; font-size: 11.5px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; color: var(--dim); margin-left: 6px; }
+</style>
+</head>
+<body>
+<nav><a href="index.html">Index and the pick</a><a class="here" href="a.html">A. Guided node setup</a><a href="b.html">B. setup.cmd</a><a href="c.html">C. Unsigned exe</a><a href="d.html">D. The service's own page</a></nav>
+
+<h1>A. Guided node setup <span class="tag">node bin/desktop-kit-setup.mjs</span></h1>
+<p class="lead">A dependency-free Node program in desktop-kit's <code>bin</code> folder. You put Git and Node.js on the PC with two winget lines, clone the repository, and run it. It asks a handful of questions, shows a plan, then does everything on M's checklist. The same program updates the PC later. Nothing new is installed on the PC: the service is still plain node from a clone, exactly as the README describes it today.</p>
+
+<table class="glance">
+<tr><td>You run on a fresh mini PC</td><td>Two winget lines, a new window, one <code>git clone</code>, one <code>node</code> command (4 commands, answers typed at the prompts).</td></tr>
+<tr><td>Needs first</td><td>Git and Node.js 22 or newer, by hand (M's checklist step 5.1).</td></tr>
+<tr><td>New code</td><td><code>bin/desktop-kit-setup.mjs</code>, node built-ins only, so it runs straight after the clone, before <code>npm ci</code>. Plus a small manifest in each app (see the index). Testable with a fake command runner, like the kit's other modules.</td></tr>
+<tr><td>The unsigned rule</td><td>Stands as written: no exe, no package, nothing to sign. Only the README's words "no installer" change to "no packaged installer: one setup command".</td></tr>
+<tr><td>Asks for keys</td><td>The path of each key file, typed, pasted or taken from <code>--key</code> or an answers file. Never a secret value.</td></tr>
+<tr><td>Updates</td><td><code>node bin/desktop-kit-setup.mjs update</code>, with <code>--check</code> to only look.</td></tr>
+</table>
+
+<h2>1. What you run on a fresh mini PC</h2>
+<p>In a PowerShell window (each winget package may show its own Windows prompt for administrator rights; the setup never asks for them itself):</p>
+<pre>winget install --id Git.Git -e
+winget install --id OpenJS.NodeJS.LTS -e</pre>
+<p class="where">Then open a new PowerShell window, so Git and Node are on its PATH. The clone lands on <code>main</code>; the setup moves it to the newest tag before it builds, as the README says the mini PC must run.</p>
+<pre>git clone https://github.com/zgyorkei/desktop-kit.git C:\desktop-kit
+node C:\desktop-kit\bin\desktop-kit-setup.mjs</pre>
+
+<h3>What the screen looks like (mini PC)</h3>
+<pre class="screen">desktop-kit setup   kit v0.2.0 (newest tag v0.2.0)   MINI-PC
+
+<b>1. This machine</b>
+  What is this PC?
+    [1] the mini PC     holds the leases, preferred
+    [2] my own PC       takes over while the mini PC is off
+    [3] one machine     solo: it always holds every lease
+  <b>&gt; 1</b>
+  Folder for the apps [C:\]:
+  Tray icons (needs a desktop to show them)? [n]:
+
+<b>2. Apps</b>   (numbers, comma separated; Enter = all)
+    [1] Rawe Ceek      rawe-ceek-daily, rawe-ceek-local
+    [2] BrickBudget    bt-shops, bt-prices, bt-tray, bt-magazines
+    [3] SmakMal        sm-reminders            <i>(sm-claude is left out on a mini PC)</i>
+    [4] Brick Tracker  backup, lookup, prices
+  <b>&gt; </b>
+  SmakMal's site address (not in its repository): https://...
+
+<b>3. Variables</b>   <i>names only; a value is never read or shown</i>
+  RAWE_CEEK_LOCAL_KEY             missing   <i>secret: you set it</i>
+  RAWE_CEEK_FIREBASE_KEY_FILE     will be set from the path below
+  BRICKBUDGET_URL                 will be set (https://brickbudget.gykovacszoltan.hu)
+  BRICKBUDGET_CRON_SECRET         missing   <i>secret: you set it</i>
+  ...
+
+<b>4. Lease keys</b>   <i>a path, not the key; drag the file here or paste "Copy as path"</i>
+  rawe-ceek key file:     D:\keys\rawe-ceek.json
+  brickbudget key file:   D:\keys\brickbudget.json
+  smakmal key file:       D:\keys\smakmal.json
+  lego-tracker key file:  D:\keys\lego-tracker.json    project id (Enter = from the key):
+
+<b>Plan</b>   <i>nothing has been done yet</i>
+  desktop-kit   checkout v0.2.0, npm ci, npm run build
+  4 apps        clone to C:\rawe_ceek, C:\budget-tracker, C:\smakmal, C:\lego-tracker
+                lego-tracker: npm ci, npm --prefix service ci
+  services      10 added and switched on, 4 site origins added
+  lease         firestore, 4 keys copied in, preferred on, tray off
+  start         autostart on, then start
+Go ahead? [y/N] <b>y</b></pre>
+<p class="where">The same screens run unattended with <code>--answers C:\keys\answers.json</code> (every choice above, no secret in it) and <code>--plan</code> prints the plan and stops.</p>
+
+<h2>2. What it does, in order</h2>
+<ol>
+<li><b>Check.</b> Node 22 or newer, Git, the folder writable, no inspector flag. On a re-run it reads the profile's <code>service.json</code> and a small <code>setup.json</code> beside it (the role, the folders, the tags set up; no secret) and says what is already done.</li>
+<li><b>Ask</b> the four blocks above, then print the plan. Nothing changes until you say yes.</li>
+<li><b>Do.</b> The kit at the newest tag, <code>npm ci</code>, <code>npm run build</code>; each chosen app cloned (or, if a checkout is already there, such as <code>C:\git_personal\rawe_ceek</code> on your own PC, that one is used and only fast-forwarded); its install lines; <code>services add &lt;module&gt; --on</code> for each service; <code>origins add</code>; then the lease and the tray (below); <code>autostart on</code>.</li>
+<li><b>Variables.</b> It sets the plain ones (URLs, database ids) and the key-file-path ones, with Windows' own <code>setx</code>, for your user. For each secret it only checks that the name exists, and prints the one line for you to run in your own window if it does not.</li>
+<li><b>Finish.</b> A variable set by this run is invisible to this run's own child processes, so the service is not started here when any variable was set or missing. It says so, and you run <code>node bin/desktop-kit-setup.mjs finish</code> in a <i>new</i> window: it starts the service and waits up to 90 seconds for <code>/health</code>, then prints each service's state and each app's lease role in plain words.</li>
+</ol>
+
+<h2>3. Which apps and services it sets up</h2>
+<table>
+<tr><th>App</th><th>Repo (github.com/zgyorkei)</th><th>Lease id</th><th>Service modules</th><th>Site origin</th><th>Install lines</th></tr>
+<tr><td>Rawe Ceek</td><td>rawe_ceek</td><td>rawe-ceek</td><td>rawe-ceek-daily (leased), rawe-ceek-local (local)</td><td>https://rawe-ceek.vercel.app</td><td>none beyond the checkout</td></tr>
+<tr><td>BrickBudget</td><td>budget-tracker</td><td>brickbudget</td><td>bt-shops, bt-prices, bt-tray, bt-magazines</td><td>https://brickbudget.gykovacszoltan.hu</td><td>none</td></tr>
+<tr><td>SmakMal</td><td>smakmal</td><td>smakmal</td><td>sm-reminders (leased); sm-claude (local, your PC only)</td><td>its Vercel address, asked</td><td>sm-claude: <code>npm install</code>, <code>npm run build:service</code></td></tr>
+<tr><td>Brick Tracker</td><td>lego-tracker</td><td>lego-tracker</td><td>backup, lookup, prices</td><td>https://lego.gykovacszoltan.hu</td><td><code>npm ci</code>, <code>npm --prefix service ci</code></td></tr>
+</table>
+<p class="where">A and the other designs read this from a manifest in each app (the index shows one), so a fifth app is one new file in its repository, not a change to the setup. The apps' own readme lines stay the source of truth for what a manifest says.</p>
+
+<h2>4. How it asks for keys</h2>
+<ul>
+<li><b>Key files</b> (the lease keys, <code>RAWE_CEEK_FIREBASE_KEY_FILE</code>, <code>BRICK_TRACKER_FIRESTORE_KEY_FILE</code>): the prompt takes a path. A path in quotes ("Copy as path" in Explorer) is accepted, and so is dragging the file into the window. The setup never opens the file: it checks that it exists and is outside every repository, then hands the path to <code>lease app add</code>, which reads it, copies it into the profile and refuses one inside a repository, as today.</li>
+<li><b>Secret values</b> (<code>RAWE_CEEK_LOCAL_KEY</code>, the two cron secrets, <code>GEMINI_API_KEY</code>): never asked, never typed into the setup. It checks that the user variable exists (the name only; the value is dropped unread) and prints the exact line to run, with a placeholder, in a code block, as M's checklist does.</li>
+<li><b>An environment variable that names a path</b> is accepted in place of the prompt: <code>DESKTOP_KIT_KEY_RAWE_CEEK</code> and so on hold a path, never a key.</li>
+<li><b>After the keys are in,</b> it asks whether to delete the downloaded key file (the README says to). It deletes nothing without a yes.</li>
+</ul>
+
+<h2>5. The lease and the preferred machine</h2>
+<ul>
+<li>The role question decides it. <b>Mini PC:</b> <code>lease firestore</code>, one <code>lease app add</code> per app with its key, then <code>lease preferred on</code>, and <code>tray off</code>. <b>Your own PC:</b> the same without <code>preferred</code>, and the tray left on (it asks for each app's Chrome app id, or skips it). <b>Solo:</b> <code>lease solo</code>, with a warning that two machines on solo both run every daily job.</li>
+<li>An app with no key is named at the plan screen: its leased services would sit at <code>unconfigured</code>. The setup lets you go on, but never prints "done" for it.</li>
+<li><b>Moving your own PC off <code>solo</code>:</b> run it with the role "my own PC" after the mini PC has finished. Its last screen shows each app's lease: the expected answer is <code>standby</code>, held by MINI-PC. If it says <code>holder</code> instead, the mini PC is not on the shared lease yet, and it says so.</li>
+</ul>
+
+<h2>6. Updating to a newer tag</h2>
+<pre>node C:\desktop-kit\bin\desktop-kit-setup.mjs update --check
+node C:\desktop-kit\bin\desktop-kit-setup.mjs update</pre>
+<ul>
+<li><code>--check</code> lists what is behind: the kit's tag against the newest, each app's commits behind <code>origin/main</code> (the "11 commits behind" M had to count by hand), and changes nothing.</li>
+<li><code>update</code> shows the same list as a plan, asks, then does the README's six lines for the kit (<code>stop</code>, <code>git fetch --tags</code>, checkout the newest tag, <code>npm ci</code>, build, <code>start</code>), then each app: <code>git pull --ff-only</code> and its install lines again if a lockfile changed, then <code>reload</code>. A checkout with local changes is skipped and named, never reset.</li>
+<li><code>update --to v0.2.0</code> goes back to an older tag; the previous tag is kept in <code>setup.json</code>. The services are stopped only after the plan is accepted, and started again even when an app's step failed.</li>
+</ul>
+
+<h2>7. How it stands with "no packaged exe and no installer"</h2>
+<div class="good">It keeps the README's choice: there is still no exe, no package and no signing question. What changes is a sentence: "no installer" becomes "no packaged installer, one setup command that types the README's lines". The service itself is untouched.</div>
+
+<h2>8. The hard rules, one by one</h2>
+<table>
+<tr><th>Rule</th><th>In this design</th></tr>
+<tr><td>A secret only from a user variable or a key file path</td><td>Key-file paths only, handed to <code>lease app add</code>; secrets only checked for existence.</td></tr>
+<tr><td>No DPAPI, Credential Manager, keytar, another program's secrets</td><td>None used. Git's own sign-in (if an app repository is private) is Git's, not this program's.</td></tr>
+<tr><td>No <code>-ExecutionPolicy Bypass</code></td><td>The setup starts no PowerShell. <code>setx</code> and <code>git</code>, <code>npm</code>, <code>winget</code> are plain programs.</td></tr>
+<tr><td>No script written to %TEMP% and run</td><td>It writes no script file at all; every step is a program with an argument list, no shell string.</td></tr>
+<tr><td>7-Zip 26.03 or newer only for packaging</td><td>Nothing is packaged.</td></tr>
+<tr><td>No browser with a debugging port</td><td>No browser is started.</td></tr>
+</table>
+
+<h2>9. What it costs, and what is weak</h2>
+<div class="good"><b>Strong:</b> the smallest change to what exists, one program to test, the same program for install, re-run and update, and the clear plan screen before anything changes. Re-runs are safe: a service already added is left as it is unless you ask.</div>
+<div class="weak"><b>Weak:</b> a fresh PC still needs Git and Node by hand first (two lines and a new window). A terminal prompt is plainer than a window, and it cannot offer a file picker. A <code>setup.json</code> beside <code>service.json</code> is one more file that can disagree with reality; the check step trusts the real state (the service's own settings and the checkouts) over it.</div>
+<p class="where">Size: medium. One module of roughly 600 lines of node (my guess, not measured), its tests with a fake runner, one manifest per app, the README section. Untested here: <code>setx</code> on a very long value (limit 1024 characters; no value here is that long), and Windows Terminal against conhost for the dragged path.</p>
+
+<nav style="margin-top:30px"><a href="index.html">Back to the index and the pick</a></nav>
+</body>
+</html>

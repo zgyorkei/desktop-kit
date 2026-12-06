@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DK.INSTALL.DESIGN B: setup.cmd, winget first</title>
+<style>
+  :root { --bg:#1d2321; --card:#252d2a; --line:#3a4540; --fg:#e4e8e3; --dim:#aab5ae; --head:#b9d3a8; --acc:#7fa86a; --warn:#c9b98a; --code:#121614; --codefg:#dfe8d8; --bad:#d08a7a; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f3f5f1; --card:#fff; --line:#cfd8cc; --fg:#1f2a24; --dim:#56655c; --head:#3d6b2c; --acc:#4c8a36; --warn:#8a6d1a; --code:#eef2ea; --codefg:#1f2a24; --bad:#a3392a; } }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--fg); margin: 0; padding: 22px 40px 60px; line-height: 1.5; max-width: 1080px; }
+  nav { font-size: 12.5px; color: var(--dim); margin-bottom: 8px; }
+  nav a { color: var(--head); text-decoration: none; margin-right: 12px; }
+  nav a:hover { text-decoration: underline; }
+  nav a.here { color: var(--fg); font-weight: 600; }
+  h1 { font-size: 22px; margin: 4px 0 6px; }
+  h2 { font-size: 16.5px; margin: 28px 0 8px; color: var(--head); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  h3 { font-size: 14px; margin: 16px 0 4px; color: var(--head); }
+  p { margin: 6px 0; }
+  p.lead { color: var(--dim); font-size: 14.5px; }
+  code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.8px; }
+  pre { background: var(--code); color: var(--codefg); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; margin: 6px 0; overflow-x: auto; font: 12.8px/1.45 Consolas, "Cascadia Mono", monospace; }
+  pre.screen { background: #0c0f0e; color: #cfe6c8; border-color: #2c3733; }
+  pre.screen b { color: #f0e2a0; font-weight: 600; }
+  pre.screen i { color: #8fa89a; font-style: normal; }
+  table { border-collapse: collapse; margin: 8px 0; font-size: 13px; width: 100%; }
+  td, th { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { color: var(--head); font-weight: 600; background: var(--card); }
+  .glance td:first-child { width: 190px; color: var(--head); font-weight: 600; }
+  .where { font-size: 12.5px; color: var(--dim); margin: 2px 0 0; }
+  .note { font-size: 13px; color: var(--warn); }
+  .weak { border-left: 3px solid var(--bad); padding: 2px 12px; background: var(--card); margin: 8px 0; font-size: 13.5px; }
+  .good { border-left: 3px solid var(--acc); padding: 2px 12px; background: var(--card); margin: 8px 0; font-size: 13.5px; }
+  ul, ol { margin: 6px 0; padding-left: 22px; }
+  li { margin: 3px 0; }
+  .tag { display: inline-block; font-size: 11.5px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; color: var(--dim); margin-left: 6px; }
+</style>
+</head>
+<body>
+<nav><a href="index.html">Index and the pick</a><a href="a.html">A. Guided node setup</a><a class="here" href="b.html">B. setup.cmd</a><a href="c.html">C. Unsigned exe</a><a href="d.html">D. The service's own page</a></nav>
+
+<h1>B. setup.cmd: from nothing to running <span class="tag">winget first, then the CLI</span></h1>
+<p class="lead">One readable text file. It is the stage order the user picked for the SKB installer: check winget, install Git and Node.js, then a scripted setup. Here the scripted setup is M's checklist typed by a batch file, calling only the commands the service already has. No new node code is added to desktop-kit, and nothing needs to be installed before it runs except what Windows 11 ships (winget, curl.exe).</p>
+
+<table class="glance">
+<tr><td>You run on a fresh mini PC</td><td>One download and one command: <code>curl.exe</code> to get the file, <code>setup.cmd mini</code> to run it (2 commands). Questions are only for key file paths and SmakMal's address.</td></tr>
+<tr><td>Needs first</td><td>Nothing but Windows with winget (the Microsoft Store's "App Installer", present on a stock Windows 11).</td></tr>
+<tr><td>New code</td><td>One file, <code>setup.cmd</code>, in the repository root and on the tag. My guess is 250 to 300 lines of batch. It holds a short table of the four apps itself (the one design that does not read a manifest).</td></tr>
+<tr><td>The unsigned rule</td><td>Stands as written: a text file, not a packaged exe, nothing to sign. You can read it in Notepad before it runs.</td></tr>
+<tr><td>Asks for keys</td><td>The path of each key file at a prompt (<code>set /p</code>), or <code>--key app=path</code> on the command line. Never a secret value.</td></tr>
+<tr><td>Updates</td><td><code>setup.cmd update</code> from the clone's folder.</td></tr>
+</table>
+
+<h2>1. What you run on a fresh mini PC</h2>
+<p>In a PowerShell window, in a folder you can find again (the Downloads folder will do). Replace <code>&lt;tag&gt;</code> with the newest tag, <code>v0.2.0</code> today:</p>
+<pre>curl.exe -L -o setup.cmd https://raw.githubusercontent.com/zgyorkei/desktop-kit/&lt;tag&gt;/setup.cmd</pre>
+<p class="where">Optional but recommended: <code>notepad setup.cmd</code> and read it. A file saved by <code>curl.exe</code> carries no web-origin mark; one saved by a browser does, and Windows may then ask "Do you want to run this file?" once.</p>
+<pre>.\setup.cmd mini</pre>
+<p class="where">The words are <code>mini</code>, <code>pc</code> (your own PC), <code>solo</code>, <code>update</code>, <code>finish</code>, <code>status</code>. Add <code>plan</code> after the role to print every command it would run, without running one.</p>
+
+<h3>What the window looks like</h3>
+<pre class="screen">C:\Users\me\Downloads&gt;setup.cmd mini
+desktop-kit setup.cmd for v0.2.0   role: mini PC   folder: C:\
+
+[1/8] winget ............ found 1.9.25200
+[2/8] Git ............... not found: winget install --id Git.Git -e
+        <i>(winget may show a Windows administrator prompt here)</i>
+[3/8] Node.js ........... not found: winget install --id OpenJS.NodeJS.LTS -e
+        <i>the next window sees the new PATH; this run adds the two default folders to its own</i>
+[4/8] desktop-kit ....... clone C:\desktop-kit, checkout v0.2.0, npm ci, npm run build
+[5/8] apps .............. rawe_ceek, budget-tracker, smakmal, lego-tracker
+        SmakMal's site address (not in its repository): <b>https://...</b>
+[6/8] variables ......... set BRICKBUDGET_URL, SMAKMAL_URL, ...
+        <i>missing: RAWE_CEEK_LOCAL_KEY, BRICKBUDGET_CRON_SECRET, SMAKMAL_CRON_SECRET, GEMINI_API_KEY</i>
+[7/8] lease ............. firestore
+        key file for rawe-ceek (path, Enter to skip): <b>D:\keys\rawe-ceek.json</b>
+        key file for brickbudget: <b>D:\keys\brickbudget.json</b>
+        ...
+        preferred on, tray off
+[8/8] autostart ......... on   <i>(not started yet: variables were set in this run)</i>
+
+Now: set the four missing variables (the lines are in setup-todo.txt next to this file),
+open a NEW PowerShell window and run:   setup.cmd finish</pre>
+
+<h2>2. What it does, in order</h2>
+<ol>
+<li><b>winget.</b> <code>winget --version</code>. If it is missing, the file stops and says to install "App Installer" from the Microsoft Store. It never downloads an installer and runs it.</li>
+<li><b>Git, then Node.js 22 or newer.</b> <code>git --version</code> and <code>node --version</code> decide. If one is missing or too old, <code>winget install --id &hellip; -e --accept-package-agreements --accept-source-agreements</code>. Each package may show its own prompt for administrator rights; the file never needs to run elevated. The file adds <code>C:\Program Files\Git\cmd</code> and <code>C:\Program Files\nodejs</code> to its own PATH for the run and stops with a plain message if they are still not found.</li>
+<li><b>desktop-kit.</b> Clone if missing, <code>git fetch --tags</code>, check out the newest tag (<code>git tag --sort=-v:refname</code>, first line), <code>npm ci</code>, <code>npm run build</code>.</li>
+<li><b>Each app</b> in the file's table: clone or <code>git pull --ff-only</code>, its install lines, then <code>services add &lt;module&gt; --on</code> for each service and <code>origins add</code> for its site.</li>
+<li><b>Variables.</b> Plain settings (URLs, database ids) and key-file-path variables are set for your user with Windows' own <code>setx</code>. For each secret it runs <code>reg query HKCU\Environment /v NAME</code> and looks only at the exit code (the value is thrown away by <code>&gt;nul</code>), then writes the lines for the missing ones to <code>setup-todo.txt</code>, placeholders only.</li>
+<li><b>Lease and tray</b> (below), then <code>autostart on</code>.</li>
+<li><b>Finish.</b> Because setting a variable does not reach the running window, the file does not start the service in that run. <code>setup.cmd finish</code>, in a new window, runs <code>start</code>, waits for <code>/health</code>, and prints <code>status</code>.</li>
+</ol>
+
+<h2>3. Which apps and services it sets up</h2>
+<table>
+<tr><th>App</th><th>Repo (github.com/zgyorkei)</th><th>Lease id</th><th>Service modules</th><th>Site origin</th><th>Install lines</th></tr>
+<tr><td>Rawe Ceek</td><td>rawe_ceek</td><td>rawe-ceek</td><td>rawe-ceek-daily (leased), rawe-ceek-local (local)</td><td>https://rawe-ceek.vercel.app</td><td>none beyond the checkout</td></tr>
+<tr><td>BrickBudget</td><td>budget-tracker</td><td>brickbudget</td><td>bt-shops, bt-prices, bt-tray, bt-magazines</td><td>https://brickbudget.gykovacszoltan.hu</td><td>none</td></tr>
+<tr><td>SmakMal</td><td>smakmal</td><td>smakmal</td><td>sm-reminders (leased); sm-claude (local, your PC only: <code>setup.cmd pc</code> adds it)</td><td>its Vercel address, asked</td><td>sm-claude: <code>npm install</code>, <code>npm run build:service</code></td></tr>
+<tr><td>Brick Tracker</td><td>lego-tracker</td><td>lego-tracker</td><td>backup, lookup, prices</td><td>https://lego.gykovacszoltan.hu</td><td><code>npm ci</code>, <code>npm --prefix service ci</code></td></tr>
+</table>
+<p class="where">The table lives inside <code>setup.cmd</code> as four <code>call :app</code> lines. Adding a fifth app means editing the file and cutting a new tag.</p>
+
+<h2>4. How it asks for keys</h2>
+<ul>
+<li><b>Key files:</b> <code>set /p</code> shows the question and takes a path, quoted or not (drag the file into the window, or "Copy as path" in Explorer). Enter skips that app and the file says which leased services will then sit at <code>unconfigured</code>. The file never opens the key: it checks the path exists, then runs <code>lease app add &lt;app&gt; &lt;path&gt;</code>, which reads it, copies it into the profile and refuses a path inside a repository. The same paths can be given up front: <code>setup.cmd mini --key rawe-ceek="D:\keys\rawe-ceek.json" --key brickbudget=...</code>.</li>
+<li><b>Secret values:</b> never asked. A prompt in batch echoes what is typed, so a value typed there would show on screen and in the console's scrollback. The file only checks the name exists and lists the lines for you to run.</li>
+<li><b>Deleting the downloaded key file:</b> it asks, default no.</li>
+</ul>
+
+<h2>5. The lease and the preferred machine</h2>
+<ul>
+<li><code>mini</code>: <code>lease firestore</code>, <code>lease app add</code> for each app with its key, <code>lease preferred on</code>, <code>tray off</code>.</li>
+<li><code>pc</code>: the same without <code>preferred</code>, the tray left on, SmakMal's <code>sm-claude</code> added. Chrome app ids for the tray are not asked: <code>setup-todo.txt</code> gets the <code>tray app &hellip;</code> lines to fill in.</li>
+<li><code>solo</code> needs the word typed (<code>setup.cmd solo</code>) and prints the warning: two machines on solo both run every daily job.</li>
+<li>Moving your own PC off <code>solo</code>: run <code>setup.cmd pc</code> after the mini PC is done. The closing <code>status</code> shows each app's lease; <code>standby</code> held by MINI-PC is the right answer, and the file says so in words.</li>
+</ul>
+
+<h2>6. Updating to a newer tag</h2>
+<pre>cd C:\desktop-kit
+.\setup.cmd update</pre>
+<ul>
+<li><code>stop</code>, <code>git fetch --tags</code>, check out the newest tag, <code>npm ci</code>, build, then each app: <code>git pull --ff-only</code> and its install lines, <code>reload</code>, <code>start</code>, <code>status</code>. It lists what it is about to do and waits for Enter. <code>update plan</code> only lists.</li>
+<li>A checkout with local changes is skipped and named, never reset.</li>
+<li>The check "what is behind" is just the list it prints before it asks; there is no separate <code>--check</code> screen.</li>
+<li>Going back to an older tag: <code>setup.cmd update --tag v0.2.0</code>.</li>
+</ul>
+<div class="weak"><b>A batch quirk to design around:</b> <code>git checkout</code> replaces <code>setup.cmd</code> while it is running, and cmd reads a running batch file by position, so a changed file can send the rest of the run astray. The update path puts the checkout and everything after it inside one parenthesised block that ends with <code>exit /b</code> (cmd reads the whole block first). It works, but it is the kind of thing that breaks silently when someone edits the file.</div>
+
+<h2>7. How it stands with "no packaged exe and no installer"</h2>
+<div class="good">It keeps "no packaged exe": the file is text in the repository, not built, not signed, readable first. "No installer" becomes "a <code>setup.cmd</code> that types the README's lines": no new program is installed on the PC, and the service stays plain node from a clone. Of the four designs it is the closest to the README as written.</div>
+
+<h2>8. The hard rules, one by one</h2>
+<table>
+<tr><th>Rule</th><th>In this design</th></tr>
+<tr><td>A secret only from a user variable or a key file path</td><td>Key-file paths only, given to <code>lease app add</code>; secrets only checked for existence, with <code>&gt;nul</code>.</td></tr>
+<tr><td>No DPAPI, Credential Manager, keytar, another program's secrets</td><td>None. <code>reg query HKCU\Environment</code> reads the user's own variable names (exit code only), not another program's store.</td></tr>
+<tr><td>No <code>-ExecutionPolicy Bypass</code></td><td>No PowerShell is started by the file at all. (The commands you paste at the start are yours.)</td></tr>
+<tr><td>No script written to %TEMP% and run</td><td>The file runs from the folder you put it in. It copies itself nowhere, writes <code>setup-todo.txt</code> (text, never run) next to itself, and starts nothing from %TEMP%.</td></tr>
+<tr><td>7-Zip 26.03 or newer only for packaging</td><td>Nothing is packaged; the file rides on the tag.</td></tr>
+<tr><td>No browser with a debugging port</td><td>No browser is started.</td></tr>
+</table>
+
+<h2>9. What it costs, and what is weak</h2>
+<div class="good"><b>Strong:</b> the least to build and the least new surface: no node code, no manifest in the apps, nothing to install, nothing to sign. It is the only design that gets Git and Node onto an empty PC from a single file, and it can be read in two minutes before it is trusted. <code>plan</code> shows every command in advance.</div>
+<div class="weak"><b>Weak:</b> batch is a poor language for this. No unit tests (it is tested by running it on a spare PC or a VM, which has not been done), thin error handling (<code>if errorlevel 1</code> after each step), no JSON, no multi-choice prompt, and a quoting trap in every path with a space. The app table is duplicated knowledge: when an app adds a service, <code>setup.cmd</code> must change too, and a drift shows only when someone installs. It cannot show a nice plan screen or the lease role in a table.</div>
+<p class="where">Size: small to medium. Untested here: winget's behaviour on a Windows 11 mini PC with no Store sign-in (App Installer may need its first-run terms accepted), and the exact PATH folders after a per-machine Git install on a PC where it lands elsewhere.</p>
+
+<nav style="margin-top:30px"><a href="index.html">Back to the index and the pick</a></nav>
+</body>
+</html>
