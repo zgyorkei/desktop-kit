@@ -2,6 +2,9 @@ node_modules/
 dist/
 *.log
 coverage/
+# the setup exe (npm run build:setup-exe) and its copy in an installed kit
+release/
+desktop-kit-setup.exe
 # secrets and per-machine state: never committed
 .env*
 oauth-client.json

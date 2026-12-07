@@ -1,0 +1,285 @@
+// remote: the mini PC set up from this PC over ssh with a mocked runner. The host (name, else DK_MINIPC_IP), the user
+// (non-ASCII, one argv element), the ssh key, the key files copied with scp (never opened), every variable's value only
+// on ssh's stdin (never in argv, a command text, the output or an error), then the setup with its answers over stdin.
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { chooseHost, remoteKeyPath, runRemote, setVariablesCommand, sshOptions } from '../bin/setup/remote.mjs';
+import type { RemoteIo } from '../bin/setup/remote.mjs';
+import {
+  SECRET_VALUES, brickManifest, cleanTemp, fakeRunner, lines, makeApp, makeFile, makeKit, raweManifest, tempDir, within,
+} from './support/setupFakes.ts';
+import type { FakeRunner, Reply } from './support/setupFakes.ts';
+
+afterEach(cleanTemp);
+
+const USER = 'zoltán';
+const LAD = `C:\\Users\\${USER}\\AppData\\Local`;
+const NODE = 'C:\\Program Files\\nodejs\\node.exe';
+const GIT = 'C:\\Program Files\\Git\\cmd\\git.exe';
+const SETUP = 'C:\\desktop-kit\\bin\\desktop-kit-setup.mjs';
+
+function world() {
+  const base = tempDir();
+  const kit = makeKit(base);
+  makeApp(path.join(base, 'rawe_ceek'), raweManifest);
+  makeApp(path.join(base, 'budget-tracker'), brickManifest);
+  const sshKey = makeFile(path.join(base, 'profile', '.ssh', 'id_ed25519_minipc'), 'an ssh key stand-in');
+  // the downloaded service account key: its content must never be read, sent as text or shown
+  const keyText = '{"type": "service' + '_account", "priv' + 'ate_key": "-----BEGIN PRIV' + 'ATE KEY-----\\nZZZZ"}';
+  const key = makeFile(path.join(base, 'Downloads', 'rawe-key.json'), keyText);
+  const env: Record<string, string> = {
+    USERPROFILE: path.join(base, 'profile'),
+    DK_MINIPC_HOST: 'minipc', DK_MINIPC_USER: USER, DK_MINIPC_KEY: sshKey,
+    DESKTOP_KIT_KEY_RAWE_CEEK: key,
+    RAWE_CEEK_FIRESTORE_DATABASE: 'rawe-db',
+    RAWE_CEEK_LOCAL_KEY: SECRET_VALUES[0], RAWE_CEEK_GEMINI_API_KEY: SECRET_VALUES[1], BRICKBUDGET_CRON_SECRET: SECRET_VALUES[2],
+  };
+  return { base, kit, home: path.join(base, 'home'), sshKey, key, env };
+}
+
+/** The mini PC as ssh sees it: cmd as the shell, pwsh, git and node there, no kit yet. */
+function miniPc(o: { pwsh?: boolean; localAppData?: string; setVarsFails?: boolean; extra?: Reply } = {}): FakeRunner {
+  return fakeRunner((program, args, options) => {
+    const forced = o.extra?.(program, args, options);
+    if (forced) return forced;
+    if (program === 'reg') return { code: 1 };
+    if (program === 'ssh-keygen') return { code: 1 };
+    if (program !== 'ssh') return undefined;
+    const command = args.at(-1) ?? '';
+    if (command === 'chcp 65001 >nul & echo %LOCALAPPDATA%') return { stdout: `${o.localAppData ?? LAD}\r\n` };
+    if (command === 'where pwsh') return o.pwsh === false ? { code: 1, stderr: 'INFO: Could not find files' } : { stdout: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe\r\n' };
+    if (command === 'where git') return { stdout: `${GIT}\r\n` };
+    if (command === 'where node') return { stdout: `${NODE}\r\n` };
+    if (command.startsWith('if exist')) return { stdout: 'no\r\n' };
+    if (command.includes('SetEnvironmentVariable')) {
+      if (o.setVarsFails) return { code: 1, stderr: `At line:1 char:9 near '${SECRET_VALUES[2]}'` };
+      return { stdout: 'set A\r\n' };
+    }
+    if (command.endsWith('--answers -')) return { stdout: 'desktop-kit setup\r\ndone\r\n' };
+    if (command.endsWith('finish --via-task')) return { stdout: 'done: the service is up\r\n' };
+    return undefined;
+  });
+}
+
+function io(w: ReturnType<typeof world>, run: FakeRunner, env: Record<string, string> = w.env) {
+  const out = lines();
+  const err = lines();
+  const x: RemoteIo & { run: FakeRunner; outLines: typeof out; errLines: typeof err } = {
+    env, out: out.push, err: err.push, run, kitDir: w.kit, node: 'C:\\here\\node.exe', home: w.home, exists: within(w.base),
+    lookup: async (h: string) => { if (h === 'minipc') return { address: '192.168.1.20' }; throw new Error('ENOTFOUND'); },
+    outLines: out, errLines: err,
+  };
+  return x;
+}
+
+const APPS = ['rawe-ceek', 'brickbudget'];
+
+describe('remote: the whole run', () => {
+  it('copies the key with scp, sends each value over stdin only, then runs the setup and finish there', async () => {
+    const w = world();
+    const run = miniPc();
+    const x = io(w, run);
+    expect(await runRemote({ apps: APPS }, x)).toBe(0);
+    expect(x.errLines.list).toEqual([]);
+    expect(x.outLines.list.at(-1)).toBe('the mini PC is set up');
+
+    // nothing local runs through a shell: reg for the user's variables, ssh-keygen, ssh and scp, each with argv
+    for (const c of run.calls) expect(['reg', 'ssh-keygen', 'ssh', 'scp']).toContain(c.program);
+    const ssh = run.calls.filter((c) => c.program === 'ssh');
+    for (const c of ssh) {
+      expect(c.args.slice(0, 8)).toEqual(sshOptions(w.sshKey));
+      expect(c.args).toHaveLength(10);
+      expect(c.args[8]).toBe(`${USER}@minipc`);
+      expect(c.args[9]).not.toContain('-ExecutionPolicy');
+    }
+    expect(sshOptions(w.sshKey)).toEqual(['-i', w.sshKey, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=20']);
+    expect(ssh.map((c) => c.args[9])).toEqual([
+      'chcp 65001 >nul & echo %LOCALAPPDATA%',
+      'where pwsh',
+      'where git',
+      'where node',
+      `if exist "${SETUP}" (echo yes) else (echo no)`,
+      'if exist "C:\\desktop-kit\\.git" (echo yes) else (echo no)',
+      `"${GIT}" clone https://github.com/zgyorkei/desktop-kit.git "C:\\desktop-kit"`,
+      `if not exist "${LAD}\\desktop-kit\\service\\lease\\keys" mkdir "${LAD}\\desktop-kit\\service\\lease\\keys"`,
+      setVariablesCommand('pwsh', ['RAWE_CEEK_FIREBASE_KEY_FILE', 'RAWE_CEEK_FIRESTORE_DATABASE', 'RAWE_CEEK_LOCAL_KEY', 'RAWE_CEEK_GEMINI_API_KEY', 'BRICKBUDGET_URL', 'BRICKBUDGET_CRON_SECRET']),
+      `"${NODE}" "${SETUP}" --answers -`,
+      `"${NODE}" "${SETUP}" finish --via-task`,
+    ]);
+
+    // the key file goes from its place here straight into the mini PC's profile; this side never opens it
+    const scp = run.calls.filter((c) => c.program === 'scp');
+    expect(scp.map((c) => c.args)).toEqual([[...sshOptions(w.sshKey), w.key, `${USER}@minipc:C:/Users/${USER}/AppData/Local/desktop-kit/service/lease/keys/rawe-ceek.json`]]);
+
+    // the values: only on the stdin of the one PowerShell call, the key file variable as the mini PC's own path
+    const setVars = ssh.find((c) => c.args[9].includes('SetEnvironmentVariable'));
+    expect(setVars?.options.input).toBe(`${[remoteKeyPath(LAD, 'rawe-ceek'), 'rawe-db', ...SECRET_VALUES.slice(0, 2), 'https://brickbudget.gykovacszoltan.hu', SECRET_VALUES[2]].join('\n')}\n`);
+    for (const c of run.calls) {
+      const argv = JSON.stringify(c.args);
+      for (const v of SECRET_VALUES) {
+        expect(argv).not.toContain(v);
+        if (c !== setVars) expect(c.options.input ?? '').not.toContain(v);
+      }
+    }
+    const shown = `${x.outLines.text()}\n${x.errLines.text()}`;
+    for (const v of SECRET_VALUES) expect(shown).not.toContain(v);
+    expect(JSON.stringify(run.calls)).not.toContain('ZZZZ');
+
+    // the setup there: its answers over stdin, the key as 'profile', no variable values, no start (finish starts it)
+    const setup = ssh.find((c) => c.args[9].endsWith('--answers -'));
+    expect(JSON.parse(setup?.options.input ?? '')).toEqual({
+      role: 'mini', appsFolder: w.base, tray: false, quietHour: '04:00', variables: false, start: false,
+      apps: { 'rawe-ceek': { key: 'profile', asks: {} }, brickbudget: { asks: { site: 'https://brickbudget.gykovacszoltan.hu' } } },
+    });
+    expect(x.outLines.list).toContain('  | done: the service is up');
+    expect(x.outLines.list).toContain('copied the key for rawe-ceek');
+    expect(x.outLines.list).toContain('set there: RAWE_CEEK_FIREBASE_KEY_FILE, RAWE_CEEK_FIRESTORE_DATABASE, RAWE_CEEK_LOCAL_KEY, RAWE_CEEK_GEMINI_API_KEY, BRICKBUDGET_URL, BRICKBUDGET_CRON_SECRET');
+  });
+
+  it('falls back to Windows PowerShell when pwsh is not there, and says so', async () => {
+    const w = world();
+    const run = miniPc({ pwsh: false });
+    const x = io(w, run);
+    expect(await runRemote({ apps: ['rawe-ceek'] }, x)).toBe(0);
+    expect(x.outLines.list).toContain('pwsh is not on the mini PC: Windows PowerShell (powershell.exe -NoProfile -NonInteractive) sets the variables');
+    const setVars = run.calls.find((c) => c.args.at(-1)?.includes('SetEnvironmentVariable'));
+    expect(setVars?.args.at(-1)?.startsWith('powershell.exe -NoProfile -NonInteractive -Command ')).toBe(true);
+  });
+
+  it('a failed variable step names the variables only, never a value (not even from the error text)', async () => {
+    const w = world();
+    const x = io(w, miniPc({ setVarsFails: true }));
+    expect(await runRemote({ apps: ['brickbudget'] }, x)).toBe(1);
+    expect(x.errLines.list).toEqual(['setting the variables failed (exit 1): BRICKBUDGET_URL, BRICKBUDGET_CRON_SECRET']);
+    for (const v of SECRET_VALUES) expect(x.outLines.text() + x.errLines.text()).not.toContain(v);
+  });
+
+  it('needs cmd as the mini PC\'s ssh shell', async () => {
+    const w = world();
+    const x = io(w, miniPc({ localAppData: '%LOCALAPPDATA%' }));
+    expect(await runRemote({ apps: ['brickbudget'] }, x)).toBe(1);
+    expect(x.errLines.text()).toContain('the remote mode needs cmd as the default shell');
+  });
+
+  it('a kit clone there without the setup program is not overwritten', async () => {
+    const w = world();
+    const run = miniPc({ extra: (p, a) => (p === 'ssh' && a.at(-1)?.includes('desktop-kit\\.git') ? { stdout: 'yes\r\n' } : undefined) });
+    const x = io(w, run);
+    expect(await runRemote({ apps: ['brickbudget'] }, x)).toBe(1);
+    expect(x.errLines.text()).toContain('is a clone without the setup program');
+    expect(run.calls.some((c) => c.args.at(-1)?.includes(' clone '))).toBe(false);
+  });
+});
+
+describe('remote --dry-run', () => {
+  it('lists the host and why, the files and the variable names, and connects to nothing', async () => {
+    const w = world();
+    const { BRICKBUDGET_CRON_SECRET: _, ...env } = w.env;
+    const run = miniPc();
+    const x = io(w, run, env);
+    expect(await runRemote({ apps: APPS, dryRun: true }, x)).toBe(0);
+    expect(run.calls.filter((c) => c.program !== 'reg').map((c) => [c.program, ...c.args])).toEqual([['ssh-keygen', '-F', 'minipc']]);
+    const out = x.outLines.list;
+    expect(out).toContain('host: minipc (DK_MINIPC_HOST; the name resolves)');
+    expect(out).toContain(`user: ${USER} (DK_MINIPC_USER)`);
+    expect(out).toContain(`ssh key: ${w.sshKey} (DK_MINIPC_KEY); never added to an agent`);
+    expect(out.some((l) => l.startsWith('host key: first connection: accepted and remembered'))).toBe(true);
+    expect(out).toContain(`  ${w.key} (DESKTOP_KIT_KEY_RAWE_CEEK) -> %LOCALAPPDATA%\\desktop-kit\\service\\lease\\keys\\rawe-ceek.json`);
+    expect(out).toContain('  RAWE_CEEK_FIREBASE_KEY_FILE (keyfile), RAWE_CEEK_FIRESTORE_DATABASE (plain), RAWE_CEEK_LOCAL_KEY (secret), RAWE_CEEK_GEMINI_API_KEY (secret), BRICKBUDGET_URL (plain)');
+    expect(out).toContain('note: BRICKBUDGET_CRON_SECRET (secret) is not set on this PC, so it is not set there');
+    expect(out.at(-1)).toBe('dry run: nothing was done');
+    for (const v of SECRET_VALUES) expect(x.outLines.text()).not.toContain(v);
+  });
+
+  it('falls back to DK_MINIPC_IP when the name does not resolve', async () => {
+    const w = world();
+    const run = miniPc();
+    const x = io(w, run, { ...w.env, DK_MINIPC_HOST: 'minipc.lan', DK_MINIPC_IP: '192.168.1.20' });
+    expect(await runRemote({ apps: ['brickbudget'], dryRun: true }, x)).toBe(0);
+    expect(x.outLines.list).toContain('host: 192.168.1.20 (minipc.lan (DK_MINIPC_HOST) did not resolve, so DK_MINIPC_IP)');
+    expect(run.calls.find((c) => c.program === 'ssh-keygen')?.args).toEqual(['-F', '192.168.1.20']);
+  });
+
+  it('reads a DK_MINIPC_* value from HKCU\\Environment when this process does not have it', async () => {
+    const w = world();
+    const { DK_MINIPC_USER: _, ...env } = w.env;
+    const run = miniPc({
+      extra: (p, a) => (p === 'reg' && a[3] === 'DK_MINIPC_USER' ? { stdout: `\r\nHKEY_CURRENT_USER\\Environment\r\n    DK_MINIPC_USER    REG_SZ    ${USER}\r\n` } : undefined),
+    });
+    const x = io(w, run, env);
+    expect(await runRemote({ apps: ['brickbudget'] }, x)).toBe(0);
+    expect(run.calls.find((c) => c.program === 'reg' && c.args[3] === 'DK_MINIPC_USER')?.args).toEqual(['query', 'HKCU\\Environment', '/v', 'DK_MINIPC_USER']);
+    expect(run.calls.filter((c) => c.program === 'ssh').every((c) => c.args[8] === `${USER}@minipc`)).toBe(true);
+  });
+
+  it('the ssh key defaults to %USERPROFILE%\\.ssh\\id_ed25519_minipc, and --key wins', async () => {
+    const w = world();
+    const { DK_MINIPC_KEY: _, ...env } = w.env;
+    const x = io(w, miniPc(), env);
+    expect(await runRemote({ apps: ['brickbudget'], dryRun: true }, x)).toBe(0);
+    expect(x.outLines.list).toContain(`ssh key: ${w.sshKey} (the default); never added to an agent`);
+    const other = makeFile(path.join(w.base, 'keys', 'other_ed25519'));
+    const y = io(w, miniPc());
+    expect(await runRemote({ apps: ['brickbudget'], dryRun: true, key: other }, y)).toBe(0);
+    expect(y.outLines.list).toContain(`ssh key: ${other} (--key); never added to an agent`);
+  });
+});
+
+describe('remote refuses', () => {
+  it('without a user, with a quote in the user, without the ssh key, without apps, an unknown app', async () => {
+    const w = world();
+    const { DK_MINIPC_USER: _, ...noUser } = w.env;
+    const a = io(w, miniPc(), noUser);
+    expect(await runRemote({ apps: APPS }, a)).toBe(2);
+    expect(a.errLines.text()).toBe("DK_MINIPC_USER is not set (the mini PC's Windows user name)");
+    const b = io(w, miniPc(), { ...w.env, DK_MINIPC_USER: 'a" & calc' });
+    expect(await runRemote({ apps: APPS }, b)).toBe(2);
+    expect(b.errLines.text()).toBe('DK_MINIPC_USER holds a character ssh cannot take');
+    const missing = path.join(w.base, 'nope', 'id_ed25519');
+    const c = io(w, miniPc(), { ...w.env, DK_MINIPC_KEY: missing });
+    expect(await runRemote({ apps: APPS }, c)).toBe(2);
+    expect(c.errLines.text()).toContain(`the ssh key ${missing} is not there (DK_MINIPC_KEY)`);
+    const d = io(w, miniPc());
+    expect(await runRemote({}, d)).toBe(2);
+    expect(d.errLines.text()).toContain('which apps?');
+    const e = io(w, miniPc());
+    expect(await runRemote({ apps: ['nope'] }, e)).toBe(2);
+    expect(e.errLines.text()).toContain('nope is not in the catalog');
+    for (const z of [a, b, c, d, e]) expect(z.run.calls.some((k) => k.program === 'ssh' || k.program === 'scp')).toBe(false);
+  });
+
+  it('a key file inside a git repository is not copied (the leased services wait)', async () => {
+    const w = world();
+    const inRepo = makeFile(path.join(w.base, 'rawe_ceek', 'keys', 'rawe.json'));
+    const x = io(w, miniPc(), { ...w.env, DESKTOP_KIT_KEY_RAWE_CEEK: inRepo });
+    expect(await runRemote({ apps: ['rawe-ceek'], dryRun: true }, x)).toBe(0);
+    expect(x.outLines.list).toContain('  none');
+    expect(x.outLines.text()).toContain('Rawe Ceek: no key file found here');
+  });
+});
+
+describe('the pieces', () => {
+  it('chooseHost: --host first, then DK_MINIPC_HOST, then DK_MINIPC_IP, with its reasons and refusals', async () => {
+    const vars = (v: Record<string, string>) => async (n: string) => v[n];
+    const resolves = async () => ({});
+    const fails = async () => { throw new Error('ENOTFOUND'); };
+    expect(await chooseHost({ host: 'mini2', var: vars({ DK_MINIPC_HOST: 'mini' }), lookup: resolves })).toEqual({ host: 'mini2', why: '--host; the name resolves' });
+    expect(await chooseHost({ var: vars({ DK_MINIPC_IP: ' 10.0.0.5 ' }), lookup: fails })).toEqual({ host: '10.0.0.5', why: 'DK_MINIPC_IP (no DK_MINIPC_HOST)' });
+    await expect(chooseHost({ var: vars({ DK_MINIPC_HOST: 'mini', DK_MINIPC_IP: 'mini.lan' }), lookup: fails })).rejects.toThrow('DK_MINIPC_IP is not an IP address');
+    await expect(chooseHost({ var: vars({ DK_MINIPC_HOST: 'mini' }), lookup: fails })).rejects.toThrow('mini did not resolve and DK_MINIPC_IP is not set');
+    await expect(chooseHost({ var: vars({}), lookup: fails })).rejects.toThrow('no host: give --host');
+  });
+
+  it('setVariablesCommand carries names only, reads each value from stdin, and refuses a bad name', () => {
+    const c = setVariablesCommand('pwsh', ['A_B', 'C']);
+    expect(c.startsWith('pwsh -NoProfile -NonInteractive -Command "')).toBe(true);
+    expect(c).toContain("@('A_B','C')");
+    expect(c).toContain('[Console]::In.ReadLine()');
+    expect(c).not.toMatch(/ExecutionPolicy|Bypass|-EncodedCommand/i);
+    expect(() => setVariablesCommand('pwsh', ["X'); calc; ('"])).toThrow('is not a variable name');
+  });
+
+  it('remoteKeyPath is the lease keys folder in the mini PC\'s profile', () => {
+    expect(remoteKeyPath(LAD, 'lego-tracker')).toBe(`${LAD}\\desktop-kit\\service\\lease\\keys\\lego-tracker.json`);
+  });
+});

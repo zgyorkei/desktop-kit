@@ -1,0 +1,497 @@
+// The setup program's plan per role, its variable rules (setx only for plain values and key file paths, a secret only
+// checked), the key file checks, the user variable helpers, the command line and the guided setup end to end with a
+// fake runner (answers file and questions).
+import { mkdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { main, parseArgs } from '../bin/desktop-kit-setup.mjs';
+import {
+  checkKeyFile, keyVariableOf, leaseKeyFile, looksLikeKeyMaterial, parseRegQuery, readUserVariable, repositoryOf, setupLogFile,
+  setxArgs, updateTaskArgs,
+} from '../bin/setup/core.mjs';
+import type { Role } from '../bin/setup/core.mjs';
+import { validateManifest } from '../bin/setup/manifest.mjs';
+import { buildPlan, commandLine, describePlan, secretLine } from '../bin/setup/plan.mjs';
+import type { PlanApp, PlanInput } from '../bin/setup/plan.mjs';
+import { normalizeAnswers, runSetup } from '../bin/setup/setup.mjs';
+import type { SetupIo } from '../bin/setup/setup.mjs';
+import { loadCatalog } from '../bin/setup/manifest.mjs';
+import {
+  SECRET_VALUES, brickManifest, cleanTemp, failing, fakeNode, fakeRunner, healthy, lines, makeApp, makeFile, makeKit, npmCli,
+  raweManifest, repoRoot, tempDir, within,
+} from './support/setupFakes.ts';
+import type { Reply } from './support/setupFakes.ts';
+
+afterEach(cleanTemp);
+
+const KIT = 'C:\\desktop-kit';
+const HOME = 'C:\\Users\\me\\AppData\\Local\\desktop-kit\\service';
+const NODE = 'C:\\Program Files\\nodejs\\node.exe';
+const RAWE = 'C:\\apps\\rawe_ceek';
+const BRICK = 'C:\\apps\\budget-tracker';
+const rawe = validateManifest(raweManifest);
+const brick = validateManifest(brickManifest);
+const svc = (...a: string[]) => ['node', path.join(KIT, 'bin', 'desktop-kit-service.mjs'), ...a];
+const raweApp = (over: Partial<PlanApp> = {}): PlanApp => ({ id: 'rawe-ceek', name: 'Rawe Ceek', folder: RAWE, exists: true, manifest: rawe, asks: {}, values: {}, key: 'C:\\keys\\rawe.json', ...over });
+const brickApp = (over: Partial<PlanApp> = {}): PlanApp => ({ id: 'brickbudget', name: 'BrickBudget', folder: BRICK, exists: true, manifest: brick, asks: { site: 'https://brickbudget.gykovacszoltan.hu' }, values: {}, ...over });
+const input = (role: Role, over: Partial<PlanInput> = {}): PlanInput => ({
+  role, kitDir: KIT, node: NODE, home: HOME,
+  kit: { track: 'tag', current: 'v0.3.0', target: 'v0.4.0', built: true, fromExe: false },
+  apps: [raweApp(), brickApp()],
+  known: { RAWE_CEEK_LOCAL_KEY: true, RAWE_CEEK_GEMINI_API_KEY: false, BRICKBUDGET_CRON_SECRET: false },
+  ...over,
+});
+const argvOf = (p: { steps: { program: string; args: string[] }[] }) => p.steps.map((s) => [s.program, ...s.args]);
+const SHELLS = /^(cmd|powershell|pwsh|bash|sh|wsl)(\.exe)?$/i;
+
+describe('the plan per role', () => {
+  it('the mini PC: the kit to its tag, the apps, the services, the lease as preferred holder, tray off, the daily update', () => {
+    const plan = buildPlan(input('mini'));
+    expect(argvOf(plan)).toEqual([
+      ['git', '-C', KIT, 'checkout', '--quiet', 'v0.4.0'],
+      ['npm', 'ci'],
+      ['npm', 'run', 'build'],
+      ['git', '-C', RAWE, 'pull', '--ff-only'],
+      ['npm', 'ci'],
+      ['git', '-C', BRICK, 'pull', '--ff-only'],
+      ['npm', 'ci'],
+      svc('services', 'add', path.join(RAWE, 'service', 'rawe-ceek-daily.mjs'), '--on'),
+      svc('services', 'add', path.join(RAWE, 'service', 'rawe-ceek-local.mjs'), '--on'),
+      svc('origins', 'add', 'https://rawe-ceek.vercel.app'),
+      svc('services', 'add', path.join(BRICK, 'service', 'bt-shops.mjs'), '--on'),
+      svc('services', 'add', path.join(BRICK, 'service', 'bt-prices.mjs'), '--on'),
+      svc('origins', 'add', 'https://brickbudget.gykovacszoltan.hu'),
+      svc('lease', 'firestore'),
+      svc('lease', 'app', 'add', 'rawe-ceek', 'C:\\keys\\rawe.json'),
+      svc('lease', 'preferred', 'on'),
+      svc('tray', 'off'),
+      svc('autostart', 'on'),
+      ['schtasks.exe', '/Create', '/F', '/SC', 'DAILY', '/ST', '04:00', '/TN', 'desktop-kit update', '/TR', `"${NODE}" "${KIT}\\bin\\desktop-kit-setup.mjs" update --auto`],
+      ['setx', 'RAWE_CEEK_FIREBASE_KEY_FILE', leaseKeyFile(HOME, 'rawe-ceek')],
+      ['setx', 'BRICKBUDGET_URL', 'https://brickbudget.gykovacszoltan.hu'],
+    ]);
+    expect(plan.steps.filter((s) => s.program === 'npm').map((s) => s.cwd)).toEqual([KIT, KIT, RAWE, BRICK]);
+    expect(plan.warnings).toContain('BrickBudget: bt-tray.mjs is not for the mini PC (only pc, solo), so it is left out');
+    expect(plan.start).toBe(false);
+    expect(plan.blocking).toEqual(['RAWE_CEEK_FIREBASE_KEY_FILE', 'BRICKBUDGET_URL', 'BRICKBUDGET_CRON_SECRET']);
+  });
+
+  it('the mini PC keeps the tray off even when the answers say on, and takes another quiet hour', () => {
+    const plan = buildPlan(input('mini', { tray: true, quietHour: '03:30' }));
+    expect(argvOf(plan)).toContainEqual(svc('tray', 'off'));
+    expect(plan.steps.find((s) => s.program === 'schtasks.exe')?.args).toContain('03:30');
+  });
+
+  it('my own PC: the kit follows its branch, the own-PC services are built, the tray on, no update task', () => {
+    const plan = buildPlan(input('pc', { kit: { track: 'branch', current: 'main (abc1234)', built: true } }));
+    const argv = argvOf(plan);
+    expect(argv.slice(0, 3)).toEqual([['git', '-C', KIT, 'pull', '--ff-only'], ['npm', 'ci'], ['npm', 'run', 'build']]);
+    expect(argv).toContainEqual(['npm', 'run', 'build:service']);
+    expect(argv).toContainEqual(svc('services', 'add', path.join(BRICK, 'service', 'dist', 'bt-tray.mjs'), '--on'));
+    expect(argv).toContainEqual(svc('tray', 'on'));
+    expect(argv).not.toContainEqual(svc('lease', 'preferred', 'on'));
+    expect(argv.some((a) => a.includes('/Create'))).toBe(false);
+    const remove = plan.steps.find((s) => s.program === 'schtasks.exe');
+    expect(remove).toMatchObject({ args: ['/Delete', '/F', '/TN', 'desktop-kit update'], allowFail: true });
+  });
+
+  it('solo: the lease solo with its warning, no key needed, the tray as answered', () => {
+    const plan = buildPlan(input('solo', { tray: false }));
+    const argv = argvOf(plan);
+    expect(argv).toContainEqual(svc('lease', 'solo'));
+    expect(argv).not.toContainEqual(svc('lease', 'firestore'));
+    expect(argv.some((a) => a.includes('app') && a.includes('add'))).toBe(false);
+    expect(argv).toContainEqual(svc('tray', 'off'));
+    expect(plan.warnings.some((w) => w.startsWith('solo: if a second machine is also on solo'))).toBe(true);
+  });
+
+  it('runs no shell: every step is git, npm, node, setx or schtasks.exe with its arguments', () => {
+    for (const role of ['mini', 'pc', 'solo'] as const) {
+      for (const s of buildPlan(input(role)).steps) {
+        expect(s.program).not.toMatch(SHELLS);
+        expect(['git', 'npm', 'node', 'setx', 'schtasks.exe']).toContain(s.program);
+        expect(Array.isArray(s.args)).toBe(true);
+      }
+    }
+  });
+});
+
+describe('the variables', () => {
+  it('setx only for plain values and key file paths; a secret is only checked, never set', () => {
+    const plan = buildPlan(input('mini'));
+    const setx = plan.steps.filter((s) => s.program === 'setx').map((s) => s.args[0]);
+    expect(setx).toEqual(['RAWE_CEEK_FIREBASE_KEY_FILE', 'BRICKBUDGET_URL']);
+    const byName = Object.fromEntries(plan.variables.map((v) => [v.name, v.action]));
+    expect(byName).toEqual({
+      RAWE_CEEK_FIREBASE_KEY_FILE: 'set',
+      RAWE_CEEK_FIRESTORE_DATABASE: 'optional-missing',
+      RAWE_CEEK_LOCAL_KEY: 'present',
+      RAWE_CEEK_GEMINI_API_KEY: 'optional-missing',
+      BRICKBUDGET_URL: 'set',
+      BRICKBUDGET_CRON_SECRET: 'missing',
+    });
+    for (const v of plan.variables.filter((x) => x.kind === 'secret')) expect(v).not.toHaveProperty('value');
+  });
+
+  it('keeps what is set already: the key path in the profile, the same plain value', () => {
+    const plan = buildPlan(input('pc', {
+      known: { RAWE_CEEK_FIREBASE_KEY_FILE: leaseKeyFile(HOME, 'rawe-ceek'), BRICKBUDGET_URL: 'https://brickbudget.gykovacszoltan.hu', RAWE_CEEK_LOCAL_KEY: true, BRICKBUDGET_CRON_SECRET: true },
+    }));
+    expect(plan.steps.some((s) => s.program === 'setx')).toBe(false);
+    expect(plan.start).toBe(true);
+    expect(plan.steps.at(-1)).toMatchObject({ phase: 'start', args: [path.join(KIT, 'bin', 'desktop-kit-service.mjs'), 'start'] });
+  });
+
+  it('a plain value from the answers is set; without a key the key file variable is missing and the lease waits', () => {
+    const plan = buildPlan(input('pc', { apps: [raweApp({ key: undefined, values: { RAWE_CEEK_FIRESTORE_DATABASE: 'rawe' } })] }));
+    expect(plan.steps.filter((s) => s.program === 'setx').map((s) => s.args)).toEqual([['RAWE_CEEK_FIRESTORE_DATABASE', 'rawe']]);
+    expect(plan.variables.find((v) => v.name === 'RAWE_CEEK_FIREBASE_KEY_FILE')?.action).toBe('missing');
+    expect(plan.warnings).toContain('Rawe Ceek: no key file, so its leased services wait; later: lease app add rawe-ceek <key.json>');
+  });
+
+  it('the key already in the profile: lease app add without a path', () => {
+    const plan = buildPlan(input('mini', { apps: [raweApp({ key: 'profile' })] }));
+    const add = plan.steps.find((s) => s.args.includes('app'));
+    expect(add?.args.slice(1)).toEqual(['lease', 'app', 'add', 'rawe-ceek']);
+    expect(add?.title).toContain('the key already in the profile');
+  });
+
+  it('variables: false sets nothing, and only a missing variable keeps the service from starting', () => {
+    const plan = buildPlan(input('pc', { setVariables: false, known: { RAWE_CEEK_LOCAL_KEY: true, BRICKBUDGET_CRON_SECRET: true } }));
+    expect(plan.steps.some((s) => s.program === 'setx')).toBe(false);
+    expect(plan.blocking).toEqual([]);
+    expect(plan.start).toBe(true);
+  });
+
+  it('the line for a secret has a placeholder, never a value', () => {
+    expect(secretLine('BRICKBUDGET_CRON_SECRET')).toBe("[Environment]::SetEnvironmentVariable('BRICKBUDGET_CRON_SECRET', '<the value>', 'User')");
+  });
+
+  it('setx and the update task refuse what is not a name or a time', () => {
+    expect(() => setxArgs('bad name', 'x')).toThrow('"bad name" is not a variable name');
+    expect(() => setxArgs('X & calc', 'x')).toThrow('is not a variable name');
+    expect(() => updateTaskArgs({ node: NODE, kit: KIT, time: '4am' })).toThrow('"4am" is not a time like 04:00');
+    expect(keyVariableOf('lego-tracker')).toBe('DESKTOP_KIT_KEY_LEGO_TRACKER');
+  });
+});
+
+describe('the kit and the apps in the plan', () => {
+  it('a kit that is not built is installed and built; a kit at its target is left alone', () => {
+    expect(argvOf(buildPlan(input('solo', { kit: { track: 'none', built: false, note: 'C:\\desktop-kit is not a git clone, so the kit is not moved' } }))).slice(0, 2)).toEqual([['npm', 'ci'], ['npm', 'run', 'build']]);
+    const still = buildPlan(input('mini', { kit: { track: 'tag', current: 'v0.4.0', target: 'v0.4.0', built: true } }));
+    expect(still.steps.some((s) => s.phase === 'kit')).toBe(false);
+    const handed = buildPlan(input('mini', { kit: { track: 'none', built: true, fromExe: true, note: 'a note' } }));
+    expect(handed.steps.some((s) => s.phase === 'kit')).toBe(false);
+    expect(handed.warnings[0]).toBe('a note');
+  });
+
+  it('clones a missing app, leaves a dirty one unpulled (nothing reset), skips the pull of a fresh clone', () => {
+    const plan = buildPlan(input('mini', { apps: [raweApp({ exists: false }), brickApp({ dirty: true })] }));
+    const argv = argvOf(plan);
+    expect(argv).toContainEqual(['git', 'clone', 'https://github.com/zgyorkei/rawe_ceek.git', RAWE]);
+    expect(argv.some((a) => a.includes(BRICK) && a.includes('pull'))).toBe(false);
+    expect(argv.some((a) => a.includes('reset'))).toBe(false);
+    expect(plan.warnings).toContain(`BrickBudget: ${BRICK} has local changes, so it is not pulled (nothing in it is reset)`);
+    const fresh = buildPlan(input('mini', { apps: [raweApp({ fresh: true })] }));
+    expect(argvOf(fresh).some((a) => a.includes('pull') && a.includes(RAWE))).toBe(false);
+  });
+
+  it('describePlan shows the steps and the variables by name, and finish when it does not start', () => {
+    const i = input('mini');
+    const text = describePlan(buildPlan(i), i).join('\n');
+    expect(text).toContain('The plan for the mini PC:');
+    expect(text).toContain('desktop-kit in C:\\desktop-kit (now v0.3.0), to v0.4.0');
+    expect(text).toContain('set: RAWE_CEEK_FIREBASE_KEY_FILE, BRICKBUDGET_URL');
+    expect(text).toContain('secrets already set (checked, never read out): RAWE_CEEK_LOCAL_KEY');
+    expect(text).toContain('missing, you set them: BRICKBUDGET_CRON_SECRET');
+    expect(text).toContain('desktop-kit-setup.mjs finish');
+    expect(commandLine({ program: NODE, args: ['a b', 'c'] })).toBe(`"${NODE}" "a b" c`);
+  });
+});
+
+describe('key files (never opened)', () => {
+  it('needs a full path to a file outside every git repository', () => {
+    const base = tempDir();
+    const exists = within(base);
+    const key = makeFile(path.join(base, 'Downloads', 'rawe-key.json'));
+    mkdirSync(path.join(base, 'repo', '.git'), { recursive: true });
+    const inRepo = makeFile(path.join(base, 'repo', 'config', 'key.json'));
+    const check = (v: string, env: Record<string, string> = {}) => checkKeyFile(v, { env, exists });
+    expect(check(key)).toEqual({ ok: true, path: key });
+    expect(check(`"${key}"`)).toEqual({ ok: true, path: key });
+    expect(check('DESKTOP_KIT_KEY_RAWE_CEEK', { DESKTOP_KIT_KEY_RAWE_CEEK: key })).toEqual({ ok: true, path: key, via: 'DESKTOP_KIT_KEY_RAWE_CEEK' });
+    expect(check('')).toEqual({ ok: false, problem: 'no key file given' });
+    expect(check('{"x": 1}')).toMatchObject({ ok: false, problem: expect.stringContaining('that is not a path') });
+    expect(check('-----BEGIN PRIV' + 'ATE KEY-----')).toMatchObject({ ok: false, problem: expect.stringContaining('never the key itself') });
+    expect(check('MISSING_VAR')).toEqual({ ok: false, problem: 'the variable MISSING_VAR is not set' });
+    expect(check('KEYVAR', { KEYVAR: 'relative\\key.json' })).toEqual({ ok: false, problem: "the variable KEYVAR must hold the key file's full path, and it holds something else" });
+    expect(check('relative\\key.json')).toMatchObject({ ok: false, problem: expect.stringContaining('is not a full path') });
+    expect(check(path.join(base, 'nothing.json'))).toEqual({ ok: false, problem: `there is no file at ${path.join(base, 'nothing.json')}` });
+    expect(check(path.join(base, 'Downloads'))).toMatchObject({ ok: false, problem: expect.stringContaining('there is no file at') });
+    expect(check(inRepo)).toEqual({ ok: false, problem: `${inRepo} is inside the git repository ${path.join(base, 'repo')}: move it outside every repository first` });
+  });
+
+  it('a variable that holds the key itself is refused without echoing it', () => {
+    const material = '{"type": "service' + '_account"}';
+    const r = checkKeyFile('KEYVAR', { env: { KEYVAR: material }, exists: () => true });
+    expect(r.ok).toBe(false);
+    expect(JSON.stringify(r)).not.toContain('service' + '_account');
+  });
+
+  it('repositoryOf finds the nearest .git going up', () => {
+    const base = tempDir();
+    mkdirSync(path.join(base, 'repo', '.git'), { recursive: true });
+    mkdirSync(path.join(base, 'repo', 'a', 'b'), { recursive: true });
+    expect(repositoryOf(path.join(base, 'repo', 'a', 'b'), within(base))).toBe(path.join(base, 'repo'));
+    expect(repositoryOf(path.join(base, 'other'), within(base))).toBeUndefined();
+  });
+});
+
+describe('user variables', () => {
+  it('parseRegQuery reads REG_SZ and REG_EXPAND_SZ values, a non-ASCII one too', () => {
+    const out = '\r\nHKEY_CURRENT_USER\\Environment\r\n    DK_MINIPC_USER    REG_SZ    zoltán\r\n    DK_MINIPC_KEY    REG_EXPAND_SZ    %USERPROFILE%\\.ssh\\id_ed25519_minipc\r\n    EMPTY    REG_SZ\r\n\r\n';
+    expect(parseRegQuery(out, 'DK_MINIPC_USER')).toBe('zoltán');
+    expect(parseRegQuery(out, 'DK_MINIPC_KEY')).toBe('%USERPROFILE%\\.ssh\\id_ed25519_minipc');
+    expect(parseRegQuery(out, 'EMPTY')).toBe('');
+    expect(parseRegQuery(out, 'NOT_THERE')).toBeUndefined();
+  });
+
+  it('readUserVariable: the environment first, else reg query HKCU\\Environment (program + argv)', async () => {
+    const run = fakeRunner((program, args) => (args[3] === 'DK_MINIPC_USER' ? { stdout: '    DK_MINIPC_USER    REG_SZ    zoltán\r\n' } : args[3] === 'EMPTY' ? { stdout: '    EMPTY    REG_SZ\r\n' } : { code: 1 }));
+    expect(await readUserVariable('DK_MINIPC_HOST', { env: { DK_MINIPC_HOST: 'mini' }, run })).toBe('mini');
+    expect(run.calls).toHaveLength(0);
+    expect(await readUserVariable('DK_MINIPC_USER', { env: {}, run })).toBe('zoltán');
+    expect(run.calls[0]).toMatchObject({ program: 'reg', args: ['query', 'HKCU\\Environment', '/v', 'DK_MINIPC_USER'] });
+    expect(await readUserVariable('EMPTY', { env: {}, run })).toBeUndefined();
+    expect(await readUserVariable('NOPE', { env: {}, run })).toBeUndefined();
+  });
+});
+
+describe('the command line', () => {
+  it('knows the words and their flags, and refuses the rest', () => {
+    expect(parseArgs([])).toEqual({ word: 'setup', flags: {}, keys: [] });
+    expect(parseArgs(['--answers', '-', '--plan'])).toEqual({ word: 'setup', flags: { '--answers': '-', '--plan': true }, keys: [] });
+    expect(parseArgs(['--key', 'C:\\k.json', '--key', 'brickbudget=KEYVAR']).keys).toEqual(['C:\\k.json', 'brickbudget=KEYVAR']);
+    expect(parseArgs(['update', '--auto']).flags).toEqual({ '--auto': true });
+    expect(parseArgs(['remote', '--host', 'mini', '--apps', 'a,b', '--dry-run']).word).toBe('remote');
+    expect(parseArgs(['--help']).word).toBe('help');
+    expect(() => parseArgs(['update', '--check', '--auto'])).toThrow('--check only tells');
+    expect(() => parseArgs(['finish', '--plan'])).toThrow('--plan does not go with finish');
+    expect(() => parseArgs(['--host', 'x'])).toThrow('--host does not go with the setup');
+    expect(() => parseArgs(['remote', '--key', 'a', '--key', 'b'])).toThrow('remote takes one --key');
+    expect(() => parseArgs(['--answers'])).toThrow('--answers needs a value');
+    expect(() => parseArgs(['--bogus'])).toThrow('unknown: --bogus');
+  });
+
+  it('main prints the usage on a wrong flag (exit 2) and on --help (exit 0)', async () => {
+    const out = lines();
+    const err = lines();
+    expect(await main(['--bogus'], { out: out.push, err: err.push })).toBe(2);
+    expect(err.text()).toContain('unknown: --bogus');
+    expect(await main(['--help'], { out: out.push, err: err.push })).toBe(0);
+    expect(out.text()).toContain('node bin/desktop-kit-setup.mjs remote');
+  });
+});
+
+describe('the answers file', () => {
+  const catalog = loadCatalog(repoRoot);
+  it('is checked: role, app ids, names to text, no key material', () => {
+    const a = normalizeAnswers({ role: 'mini', apps: ['rawe-ceek'] }, catalog);
+    expect(a).toMatchObject({ role: 'mini', quietHour: '04:00', setVariables: true, start: true, apps: { 'rawe-ceek': { asks: {}, values: {} } } });
+    expect(() => normalizeAnswers({ role: 'laptop', apps: [] }, catalog)).toThrow('role must be one of mini, pc, solo');
+    expect(() => normalizeAnswers({ role: 'pc', apps: ['nope'] }, catalog)).toThrow('"nope" is not in the catalog');
+    expect(() => normalizeAnswers({ role: 'pc', apps: { 'rawe-ceek': { key: 'AI' + 'za' + 'C'.repeat(35) } } }, catalog)).toThrow('the answers hold something that looks like a key');
+    expect(() => normalizeAnswers({ role: 'pc', quietHour: '25:00', apps: [] }, catalog)).toThrow('quietHour must be like 04:00');
+  });
+});
+
+// ---- the guided setup end to end, with a fake runner ----
+
+interface World { base: string; kit: string; home: string; apps: string; node: string; key: string; keyText: string }
+
+function world(): World {
+  const base = tempDir();
+  const kit = makeKit(base);
+  const apps = path.join(base, 'apps');
+  makeApp(path.join(apps, 'rawe_ceek'), raweManifest);
+  makeApp(path.join(apps, 'budget-tracker'), brickManifest);
+  // a downloaded key file outside every repository; what it holds is never read by the setup
+  const keyText = '{"type": "service' + '_account", "priv' + 'ate_key": "-----BEGIN PRIV' + 'ATE KEY-----\\nAAAA"}';
+  const key = makeFile(path.join(base, 'Downloads', 'rawe-key.json'), keyText);
+  return { base, kit, home: path.join(base, 'home'), apps, node: fakeNode(base), key, keyText };
+}
+
+/** git as the setup sees it: the kit at a tag (moved by checkout) or on a branch, clean apps at one commit. */
+function gitWorld(o: { tag?: string; branch?: string; tags?: string } = {}): Reply {
+  let tag = o.tag;
+  return (program, args) => {
+    if (program === 'reg') return { code: 1 };
+    if (program !== 'git') return undefined;
+    const a = args.join(' ');
+    if (args[0] === '--version') return { stdout: 'git version 2.50.0.windows.1\n' };
+    if (a.endsWith('rev-parse --is-inside-work-tree')) return { stdout: 'true\n' };
+    if (a.endsWith('describe --tags --exact-match HEAD')) return tag ? { stdout: `${tag}\n` } : { code: 128 };
+    if (a.endsWith('symbolic-ref --quiet --short HEAD')) return o.branch ? { stdout: `${o.branch}\n` } : { code: 1 };
+    if (a.endsWith('rev-parse --short HEAD')) return { stdout: 'abc1234\n' };
+    if (a.endsWith('rev-parse --abbrev-ref @{u}')) return { stdout: 'origin/main\n' };
+    if (a.endsWith('tag --list v* --sort=-v:refname')) return { stdout: o.tags ?? 'v0.4.0\nv0.3.0\n' };
+    if (args.includes('checkout')) { tag = args.at(-1); return undefined; }
+    if (args.includes('status')) return { stdout: '' };
+    if (a.endsWith('rev-parse HEAD')) return { stdout: 'c0ffee1c0ffee1\n' };
+    return undefined;
+  };
+}
+
+function io(w: World, run: SetupIo['run'], env: Record<string, string> = {}): SetupIo & { outLines: ReturnType<typeof lines>; errLines: ReturnType<typeof lines> } {
+  const outLines = lines();
+  const errLines = lines();
+  return {
+    env: { DESKTOP_KIT_SERVICE_HOME: w.home, ...env }, out: outLines.push, err: errLines.push, run,
+    kitDir: w.kit, node: w.node, home: w.home, exists: within(w.base), waitMs: 0, health: async () => healthy,
+    now: () => new Date('2026-12-06T10:00:00Z'), outLines, errLines,
+  };
+}
+
+const SECRET_ENV = { RAWE_CEEK_LOCAL_KEY: SECRET_VALUES[0], RAWE_CEEK_GEMINI_API_KEY: SECRET_VALUES[1], BRICKBUDGET_CRON_SECRET: SECRET_VALUES[2] };
+
+describe('runSetup with an answers file', () => {
+  it('the mini PC: does the plan with program + argv, sets only the plain and key path variables, leaks no secret', async () => {
+    const w = world();
+    const run = fakeRunner(gitWorld({ tag: 'v0.3.0' }));
+    const x = io(w, run, SECRET_ENV);
+    const code = await runSetup({ answers: { role: 'mini', appsFolder: w.apps, apps: { 'rawe-ceek': { key: w.key }, brickbudget: {} } } }, x);
+    expect(x.errLines.list).toEqual([]);
+    expect(code).toBe(0);
+
+    for (const c of run.calls) expect(c.program).not.toMatch(SHELLS);
+    const setx = run.calls.filter((c) => c.program === 'setx').map((c) => c.args);
+    expect(setx).toEqual([['RAWE_CEEK_FIREBASE_KEY_FILE', leaseKeyFile(w.home, 'rawe-ceek')], ['BRICKBUDGET_URL', 'https://brickbudget.gykovacszoltan.hu']]);
+    const npm = run.calls.filter((c) => c.args[0] === npmCli(w.node));
+    expect(npm.map((c) => [c.program, c.args[1], c.options.cwd])).toEqual([
+      [w.node, 'ci', w.kit], [w.node, 'run', w.kit], [w.node, 'ci', path.join(w.apps, 'rawe_ceek')], [w.node, 'ci', path.join(w.apps, 'budget-tracker')],
+    ]);
+    const service = path.join(w.kit, 'bin', 'desktop-kit-service.mjs');
+    expect(run.calls.find((c) => c.args.includes('add') && c.args.includes('app'))?.args).toEqual([service, 'lease', 'app', 'add', 'rawe-ceek', w.key]);
+    expect(run.calls.some((c) => c.program === 'schtasks.exe' && c.args[0] === '/Create')).toBe(true);
+    expect(run.calls.some((c) => c.program === w.node && c.args.join(' ') === `${service} start`)).toBe(false);
+
+    const out = x.outLines.text();
+    expect(out).toContain('go ahead: given by the answers file');
+    expect(out).toContain('Set these yourself in PowerShell (the setup never asks for a secret and never shows one):');
+    expect(out).toContain(secretLine('RAWE_CEEK_FIRESTORE_DATABASE'));
+    expect(out).toContain('Not started yet: open a NEW window (so it sees the variables) and run:');
+
+    const state = JSON.parse(readFileSync(path.join(w.home, 'setup.json'), 'utf8'));
+    expect(state).toMatchObject({ schema: 1, role: 'mini', appsFolder: w.apps, tray: false, quietHour: '04:00', kit: { folder: w.kit, track: 'tag', tag: 'v0.4.0', previousTag: 'v0.3.0' } });
+    expect(state.apps['rawe-ceek']).toEqual({ folder: path.join(w.apps, 'rawe_ceek'), commit: 'c0ffee1c0ffee1' });
+
+    // no secret value and nothing from the key file anywhere: output, argv, stdin, setup.json, the log
+    const log = readFileSync(setupLogFile(w.home), 'utf8');
+    expect(log).toContain('setup as mini: done');
+    const everything = [out, x.errLines.text(), JSON.stringify(run.calls), JSON.stringify(state), log].join('\n');
+    for (const v of SECRET_VALUES) expect(everything).not.toContain(v);
+    expect(everything).not.toContain('AAAA');
+    expect(looksLikeKeyMaterial(everything)).toBe(false);
+    expect(JSON.stringify(state)).not.toContain('rawe-key.json');
+  });
+
+  it('variables: false and every variable there: starts the service and waits for /health', async () => {
+    const w = world();
+    const run = fakeRunner(gitWorld({ tag: 'v0.4.0' }));
+    const x = io(w, run, { BRICKBUDGET_CRON_SECRET: SECRET_VALUES[2] });
+    const code = await runSetup({ answers: { role: 'solo', apps: { brickbudget: { folder: path.join(w.apps, 'budget-tracker') } }, variables: false } }, x);
+    expect(x.errLines.list).toEqual([]);
+    expect(code).toBe(0);
+    expect(run.calls.some((c) => c.program === 'setx')).toBe(false);
+    expect(run.calls.filter((c) => c.program === w.node && c.args.at(-1) === 'start').map((c) => c.args)).toEqual([[path.join(w.kit, 'bin', 'desktop-kit-service.mjs'), 'start']]);
+    expect(x.outLines.text()).toContain('not set here (the answers say variables: false): BRICKBUDGET_URL');
+    expect(x.outLines.list.at(-1)).toBe('done');
+  });
+
+  it('a failed service after the start: exit 1 with the service named', async () => {
+    const w = world();
+    const x = { ...io(w, fakeRunner(gitWorld({ tag: 'v0.4.0' })), { BRICKBUDGET_CRON_SECRET: SECRET_VALUES[2] }), health: async () => failing };
+    expect(await runSetup({ answers: { role: 'solo', appsFolder: w.apps, apps: ['brickbudget'], variables: false } }, x)).toBe(1);
+    expect(x.errLines.text()).toContain('not every service is up: failed: rawe-ceek-daily');
+  });
+
+  it('--plan shows the plan and runs nothing', async () => {
+    const w = world();
+    const run = fakeRunner(gitWorld({ tag: 'v0.4.0' }));
+    const x = io(w, run);
+    expect(await runSetup({ plan: true, answers: { role: 'pc', appsFolder: w.apps, apps: ['brickbudget'] } }, x)).toBe(0);
+    expect(x.outLines.list.at(-1)).toBe('--plan: nothing was done');
+    expect(run.calls.every((c) => c.program === 'git' || c.program === 'reg')).toBe(true);
+    expect(run.calls.some((c) => c.args.includes('pull') || c.args.includes('clone') || c.args.includes('checkout'))).toBe(false);
+  });
+
+  it('refuses a value for a secret in the answers, naming the variable and never the value', async () => {
+    const w = world();
+    const x = io(w, fakeRunner(gitWorld({ tag: 'v0.4.0' })));
+    const code = await runSetup({ answers: { role: 'pc', appsFolder: w.apps, apps: { brickbudget: { values: { BRICKBUDGET_CRON_SECRET: 'should-not-print-777' } } } } }, x);
+    expect(code).toBe(2);
+    expect(x.errLines.text()).toBe('BrickBudget: answers never carry a value for BRICKBUDGET_CRON_SECRET (secret)');
+    expect(x.outLines.text() + x.errLines.text()).not.toContain('should-not-print-777');
+  });
+
+  it('refuses a key file inside a git repository and a "profile" key that is not there', async () => {
+    const w = world();
+    const inRepo = makeFile(path.join(w.apps, 'rawe_ceek', 'rawe-key.json'));
+    const x = io(w, fakeRunner(gitWorld({ tag: 'v0.4.0' })));
+    expect(await runSetup({ answers: { role: 'pc', appsFolder: w.apps, apps: { 'rawe-ceek': { key: inRepo } } } }, x)).toBe(2);
+    expect(x.errLines.text()).toContain(`Rawe Ceek: ${inRepo} is inside the git repository ${path.join(w.apps, 'rawe_ceek')}`);
+    const y = io(w, fakeRunner(gitWorld({ tag: 'v0.4.0' })));
+    expect(await runSetup({ answers: { role: 'pc', appsFolder: w.apps, apps: { 'rawe-ceek': { key: 'profile' } } } }, y)).toBe(2);
+    expect(y.errLines.text()).toContain('Rawe Ceek: there is no key in the profile yet');
+  });
+});
+
+describe('runSetup with questions', () => {
+  const asker = (answers: string[]) => {
+    const asked: string[] = [];
+    const ask = async (q: string, def?: string) => {
+      asked.push(q);
+      const a = answers.shift();
+      if (a === undefined) throw new Error(`no answer for: ${q}`);
+      return a === '' ? (def ?? '') : a;
+    };
+    return { ask, asked };
+  };
+
+  it('asks in design A\'s order and ends with "Go ahead? [y/N]"; no does nothing', async () => {
+    const w = world();
+    const run = fakeRunner(gitWorld({ branch: 'main' }));
+    const { ask, asked } = asker(['2', w.apps, 'n', '2', '', 'n']);
+    const x = { ...io(w, run, SECRET_ENV), ask };
+    expect(await runSetup({}, x)).toBe(0);
+    expect(asked).toEqual([
+      'Which one? (1, 2 or 3)',
+      'The folder the apps are cloned into:',
+      'The tray icon on this machine? [y/n]',
+      'Which apps? (numbers like 1,3, or all)',
+      'BrickBudget: The site address',
+      'Go ahead? [y/N]',
+    ]);
+    expect(x.outLines.list.at(-1)).toBe('nothing was done');
+    expect(run.calls.every((c) => c.program === 'git' || c.program === 'reg')).toBe(true);
+    expect(run.calls.some((c) => c.args.includes('pull'))).toBe(false);
+  });
+
+  it('yes runs the plan; a missing secret is named with its line and never asked for', async () => {
+    const w = world();
+    const run = fakeRunner(gitWorld({ branch: 'main' }));
+    const { ask, asked } = asker(['2', w.apps, 'y', '2', 'https://bb.example.com', 'y']);
+    const x = { ...io(w, run), ask };
+    expect(await runSetup({}, x)).toBe(0);
+    expect(asked.at(-1)).toBe('Go ahead? [y/N]');
+    expect(asked.join('\n')).not.toContain('CRON_SECRET');
+    expect(run.calls.some((c) => c.program === 'git' && c.args.join(' ') === `-C ${w.kit} pull --ff-only`)).toBe(true);
+    expect(run.calls.filter((c) => c.program === 'setx').map((c) => c.args)).toEqual([['BRICKBUDGET_URL', 'https://bb.example.com']]);
+    expect(run.calls.some((c) => c.args.includes('origins') && c.args.includes('https://bb.example.com'))).toBe(true);
+    expect(run.calls.find((c) => c.program === 'schtasks.exe')?.args[0]).toBe('/Delete');
+    const out = x.outLines.text();
+    expect(out).toContain(secretLine('BRICKBUDGET_CRON_SECRET'));
+    expect(out).toContain('desktop-kit-setup.mjs" finish');
+    expect(JSON.parse(readFileSync(path.join(w.home, 'setup.json'), 'utf8'))).toMatchObject({ role: 'pc', tray: true, kit: { track: 'branch' } });
+  });
+});
