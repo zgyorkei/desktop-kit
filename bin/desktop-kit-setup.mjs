@@ -108,7 +108,7 @@ export async function main(argv, io = {}) {
   if (flags['--answers'] !== undefined) {
     try {
       const text = flags['--answers'] === '-' ? await readAll(io.stdin ?? process.stdin) : fs.readFileSync(path.resolve(String(flags['--answers'])), 'utf8');
-      answers = JSON.parse(text.replace(/^﻿/, ''));
+      answers = JSON.parse(text.replace(/^\uFEFF/, ''));
     } catch (e) { err(`the answers could not be read: ${e instanceof SyntaxError ? 'not JSON' : e instanceof Error ? e.message : String(e)}`); return 2; }
   }
   const ask = answers ? io.ask : (io.ask ?? await consoleAsker());

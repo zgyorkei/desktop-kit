@@ -66,7 +66,7 @@ export async function runRemote(opts, io) {
   try { host = await chooseHost({ host: opts.host, var: get, lookup }); } catch (e) { err(e instanceof Error ? e.message : String(e)); return 2; }
   const user = await get('DK_MINIPC_USER');
   if (!user) { err('DK_MINIPC_USER is not set (the mini PC\'s Windows user name)'); return 2; }
-  if (/[\x00-\x1f"]/.test(user)) { err('DK_MINIPC_USER holds a character ssh cannot take'); return 2; }
+  if ([...user].some((c) => c.charCodeAt(0) < 0x20 || c === '"')) { err('DK_MINIPC_USER holds a character ssh cannot take'); return 2; }
   const target = `${user}@${host.host}`;
   const keyFrom = opts.key ? '--key' : (await get('DK_MINIPC_KEY')) ? 'DK_MINIPC_KEY' : 'the default';
   const sshKey = opts.key ?? (await get('DK_MINIPC_KEY')) ?? path.join(env.USERPROFILE || os.homedir(), '.ssh', 'id_ed25519_minipc');

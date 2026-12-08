@@ -25,7 +25,7 @@ const LONG_BLOB = /[A-Za-z0-9+/]{120,}={0,2}/;
 // the execution policy and the Windows secret store are not named here: the heavy lane's own guard refuses any run
 // whose code reaches for them, so every test run already proves their absence
 const FORBIDDEN = /remote-debugging-port|shell:\s*true|keytar|os\.tmpdir|process\.env\.TEMP\b/i;
-const DASHES = /[–—]/;
+const DASHES = /[\u2013\u2014]/;
 
 const SOURCES = [
   'bin/desktop-kit-setup.mjs',

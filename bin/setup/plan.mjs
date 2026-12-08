@@ -13,10 +13,22 @@ const service = (kitDir, ...args) => ({ program: 'node', args: [path.join(kitDir
 const answersOf = (app) => ({ ...(app.asks ?? {}) });
 
 /**
+ * Where an app's key file is once the plan has run: the copy in the profile when a 'lease app add' step puts it there
+ * (inProfile) or it is there already ("profile"), else the file the user gave, which stays where it is (solo copies
+ * nothing), else none.
+ */
+export function keyFileAt(app, { home, inProfile = false }) {
+  if (!app.manifest.lease || !app.key) return undefined;
+  if (inProfile || app.key === 'profile') return leaseKeyFile(home, app.manifest.lease.app);
+  return app.key;
+}
+
+/**
  * What to do about each variable an app's manifest names.
  * known: name -> current value (plain, keyfile) or true/false (secret: only whether it is there).
+ * keyFile: where the app's key file is once the plan has run (keyFileAt); a keyfile variable points there.
  */
-export function variableActions(app, { home, known = {} }) {
+export function variableActions(app, { known = {}, keyFile }) {
   const out = [];
   const answers = answersOf(app);
   for (const v of app.manifest.variables) {
@@ -27,7 +39,7 @@ export function variableActions(app, { home, known = {} }) {
     }
     const current = typeof known[v.name] === 'string' ? known[v.name] : undefined;
     if (v.kind === 'keyfile') {
-      const target = app.manifest.lease && app.key ? leaseKeyFile(home, app.manifest.lease.app) : undefined;
+      const target = keyFile;
       if (target) out.push(current && path.resolve(current) === path.resolve(target) ? { ...base, action: 'keep' } : { ...base, action: 'set', value: target });
       else out.push(current ? { ...base, action: 'keep' } : { ...base, action: v.optional ? 'optional-missing' : 'missing' });
       continue;
@@ -45,12 +57,14 @@ export function variableActions(app, { home, known = {} }) {
 /**
  * The steps for the answers. input: { role, kitDir, node, home, kit: { track, current, target, built, fromExe, note },
  * tray, quietHour, apps: [{ id, name, folder, exists, dirty, manifest, asks, values, key }], known, setVariables, start }.
- * An app's key is a file path (copied into the profile by lease app add), "profile" (the copy already there) or none.
+ * An app's key is a file path (copied into the profile by lease app add; solo has no such step, so there it stays where
+ * it is), "profile" (the copy already there) or none. The step that copies a key names it as copiesKey.
  */
 export function buildPlan(input) {
   const { role, kitDir, home } = input;
   const steps = [];
   const warnings = [];
+  const inProfile = new Set(); // the apps whose key a 'lease app add' step leaves in the profile
   const add = (phase, title, cmd, extra = {}) => steps.push({ phase, title, program: cmd.program, args: cmd.args, ...extra });
 
   // the kit
@@ -125,7 +139,8 @@ export function buildPlan(input) {
         warnings.push(`${app.name}: ${e instanceof Error ? e.message : String(e)}, so its lease is not set`);
         continue;
       }
-      add('machine', `${app.name}: the lease ${lease.app} with ${app.key === 'profile' ? 'the key already in the profile' : 'its key (copied into the profile)'}`, service(kitDir, ...args), { app: app.id });
+      add('machine', `${app.name}: the lease ${lease.app} with ${app.key === 'profile' ? 'the key already in the profile' : 'its key (copied into the profile)'}`, service(kitDir, ...args), { app: app.id, ...(app.key !== 'profile' ? { copiesKey: app.key } : {}) });
+      inProfile.add(app.id);
     }
     if (role === 'mini') add('machine', 'this machine is the preferred holder', service(kitDir, 'lease', 'preferred', 'on'));
   }
@@ -139,7 +154,7 @@ export function buildPlan(input) {
   }
 
   // the variables
-  const variables = input.apps.flatMap((app) => variableActions(app, { home, known: input.known }));
+  const variables = input.apps.flatMap((app) => variableActions(app, { known: input.known, keyFile: keyFileAt(app, { home, inProfile: inProfile.has(app.id) }) }));
   if (input.setVariables !== false) {
     for (const v of variables.filter((x) => x.action === 'set')) {
       add('variables', `set ${v.name} (${v.kind === 'keyfile' ? 'the key file path' : 'plain'})`, setxArgs(v.name, v.value), { app: v.app });

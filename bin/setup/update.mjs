@@ -94,9 +94,9 @@ export async function runUpdate(opts, io) {
     bad(`${opts.to} is not a tag with the setup program: nothing changed`); return finish(2);
   }
   const kitHeadBefore = await headOf(kitDir, run);
-  let kitMoves = false;
-  if (branchMode) kitMoves = (await git(run, ['-C', kitDir, 'rev-list', '--count', 'HEAD..@{u}'])).stdout.trim() !== '0';
-  else kitMoves = !!target && target !== kitBefore;
+  const kitMoves = branchMode
+    ? (await git(run, ['-C', kitDir, 'rev-list', '--count', 'HEAD..@{u}'])).stdout.trim() !== '0'
+    : !!target && target !== kitBefore;
 
   const apps = [];
   for (const [id, a] of Object.entries(state.apps ?? {})) {

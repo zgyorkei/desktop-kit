@@ -53,7 +53,7 @@ export function settled(health) {
  */
 export async function waitHealthy({ home, health = readHealth, timeoutMs = 90_000, intervalMs = 1500, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
   const until = now() + timeoutMs;
-  let last = null;
+  let last;
   for (;;) {
     last = await health(home);
     const s = settled(last);

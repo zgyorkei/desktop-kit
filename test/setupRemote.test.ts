@@ -174,7 +174,8 @@ describe('remote: the whole run', () => {
 describe('remote --dry-run', () => {
   it('lists the host and why, the files and the variable names, and connects to nothing', async () => {
     const w = world();
-    const { BRICKBUDGET_CRON_SECRET: _, ...env } = w.env;
+    const env = { ...w.env };
+    delete env.BRICKBUDGET_CRON_SECRET;
     const run = miniPc();
     const x = io(w, run, env);
     expect(await runRemote({ apps: APPS, dryRun: true }, x)).toBe(0);
@@ -202,7 +203,8 @@ describe('remote --dry-run', () => {
 
   it('reads a DK_MINIPC_* value from HKCU\\Environment when this process does not have it', async () => {
     const w = world();
-    const { DK_MINIPC_USER: _, ...env } = w.env;
+    const env = { ...w.env };
+    delete env.DK_MINIPC_USER;
     const run = miniPc({
       extra: (p, a) => (p === 'reg' && a[3] === 'DK_MINIPC_USER' ? { stdout: `\r\nHKEY_CURRENT_USER\\Environment\r\n    DK_MINIPC_USER    REG_SZ    ${USER}\r\n` } : undefined),
     });
@@ -214,7 +216,8 @@ describe('remote --dry-run', () => {
 
   it('the ssh key defaults to %USERPROFILE%\\.ssh\\id_ed25519_minipc, and --key wins', async () => {
     const w = world();
-    const { DK_MINIPC_KEY: _, ...env } = w.env;
+    const env = { ...w.env };
+    delete env.DK_MINIPC_KEY;
     const x = io(w, miniPc(), env);
     expect(await runRemote({ apps: ['brickbudget'], dryRun: true }, x)).toBe(0);
     expect(x.outLines.list).toContain(`ssh key: ${w.sshKey} (the default); never added to an agent`);
@@ -228,13 +231,17 @@ describe('remote --dry-run', () => {
 describe('remote refuses', () => {
   it('without a user, with a quote in the user, without the ssh key, without apps, an unknown app', async () => {
     const w = world();
-    const { DK_MINIPC_USER: _, ...noUser } = w.env;
+    const noUser = { ...w.env };
+    delete noUser.DK_MINIPC_USER;
     const a = io(w, miniPc(), noUser);
     expect(await runRemote({ apps: APPS }, a)).toBe(2);
     expect(a.errLines.text()).toBe("DK_MINIPC_USER is not set (the mini PC's Windows user name)");
     const b = io(w, miniPc(), { ...w.env, DK_MINIPC_USER: 'a" & calc' });
     expect(await runRemote({ apps: APPS }, b)).toBe(2);
     expect(b.errLines.text()).toBe('DK_MINIPC_USER holds a character ssh cannot take');
+    const control = io(w, miniPc(), { ...w.env, DK_MINIPC_USER: `a${String.fromCharCode(0x1f)}b` });
+    expect(await runRemote({ apps: APPS }, control)).toBe(2);
+    expect(control.errLines.text()).toBe('DK_MINIPC_USER holds a character ssh cannot take');
     const missing = path.join(w.base, 'nope', 'id_ed25519');
     const c = io(w, miniPc(), { ...w.env, DK_MINIPC_KEY: missing });
     expect(await runRemote({ apps: APPS }, c)).toBe(2);

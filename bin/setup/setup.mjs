@@ -292,9 +292,11 @@ export async function runSetup(opts, io) {
     if (notSet.length) say(`not set here (the answers say variables: false): ${notSet.join(', ')}`);
   }
 
-  // the downloaded key files: deleted only after a yes
+  // the downloaded key files: offered for deletion only when a 'lease app add' step copied that file into the profile
+  // (never in solo, where the given file is the one in use), and deleted only after a yes
   if (interactive) {
-    for (const app of apps.filter((a) => a.keyGiven)) {
+    const copied = (a) => plan.steps.some((s) => s.app === a.id && s.copiesKey === a.keyGiven);
+    for (const app of apps.filter((a) => a.keyGiven && copied(a))) {
       if (yes(await ask(`Delete the downloaded key file ${app.keyGiven} now? The copy in the profile is the one in use. [y/N]`, 'n'))) {
         try { fs.rmSync(app.keyGiven); say(`deleted ${app.keyGiven}`); } catch (e) { err(`could not delete ${app.keyGiven} (${e instanceof Error ? e.message : String(e)})`); }
       }

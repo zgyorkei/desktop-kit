@@ -50,7 +50,7 @@ export function loadCatalog(kitDir) {
   const file = path.join(kitDir, 'catalog', 'apps.json');
   let raw;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
-    throw new Error(`${file} could not be read (${e instanceof Error ? e.message : String(e)})`);
+    throw new Error(`${file} could not be read (${e instanceof Error ? e.message : String(e)})`, { cause: e });
   }
   return validateCatalog(raw);
 }
@@ -178,10 +178,10 @@ export function readManifest(folder, entry) {
   if (!fs.existsSync(file)) return null;
   let raw;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
-    throw new Error(`${file} is not valid JSON (${e instanceof Error ? e.message : String(e)})`);
+    throw new Error(`${file} is not valid JSON (${e instanceof Error ? e.message : String(e)})`, { cause: e });
   }
   try { return validateManifest(raw, entry); } catch (e) {
-    throw new Error(`${file}:\n${e instanceof Error ? e.message : String(e)}`);
+    throw new Error(`${file}:\n${e instanceof Error ? e.message : String(e)}`, { cause: e });
   }
 }
 
@@ -191,7 +191,7 @@ export async function manifestFromGit(folder, entry, run) {
     const r = await run('git', ['-C', folder, 'show', `${ref}:${MANIFEST_FILE}`], {});
     if (r.code !== 0) continue;
     try { return validateManifest(JSON.parse(r.stdout), entry); } catch (e) {
-      throw new Error(`${folder} ${ref}:${MANIFEST_FILE}:\n${e instanceof Error ? e.message : String(e)}`);
+      throw new Error(`${folder} ${ref}:${MANIFEST_FILE}:\n${e instanceof Error ? e.message : String(e)}`, { cause: e });
     }
   }
   return null;
