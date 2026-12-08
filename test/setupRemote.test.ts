@@ -66,7 +66,7 @@ function io(w: ReturnType<typeof world>, run: FakeRunner, env: Record<string, st
   const err = lines();
   const x: RemoteIo & { run: FakeRunner; outLines: typeof out; errLines: typeof err } = {
     env, out: out.push, err: err.push, run, kitDir: w.kit, node: 'C:\\here\\node.exe', home: w.home, exists: within(w.base),
-    lookup: async (h: string) => { if (h === 'minipc') return { address: '192.168.1.20' }; throw new Error('ENOTFOUND'); },
+    lookup: (h: string) => (h === 'minipc' ? Promise.resolve({ address: '192.168.1.20' }) : Promise.reject(new Error('ENOTFOUND'))),
     outLines: out, errLines: err,
   };
   return x;
@@ -267,9 +267,9 @@ describe('remote refuses', () => {
 
 describe('the pieces', () => {
   it('chooseHost: --host first, then DK_MINIPC_HOST, then DK_MINIPC_IP, with its reasons and refusals', async () => {
-    const vars = (v: Record<string, string>) => async (n: string) => v[n];
-    const resolves = async () => ({});
-    const fails = async () => { throw new Error('ENOTFOUND'); };
+    const vars = (v: Record<string, string>) => (n: string) => Promise.resolve(v[n]);
+    const resolves = () => Promise.resolve({});
+    const fails = () => Promise.reject(new Error('ENOTFOUND'));
     expect(await chooseHost({ host: 'mini2', var: vars({ DK_MINIPC_HOST: 'mini' }), lookup: resolves })).toEqual({ host: 'mini2', why: '--host; the name resolves' });
     expect(await chooseHost({ var: vars({ DK_MINIPC_IP: ' 10.0.0.5 ' }), lookup: fails })).toEqual({ host: '10.0.0.5', why: 'DK_MINIPC_IP (no DK_MINIPC_HOST)' });
     await expect(chooseHost({ var: vars({ DK_MINIPC_HOST: 'mini', DK_MINIPC_IP: 'mini.lan' }), lookup: fails })).rejects.toThrow('DK_MINIPC_IP is not an IP address');

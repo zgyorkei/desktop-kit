@@ -9,7 +9,7 @@ import {
   checkKeyFile, keyVariableOf, leaseKeyFile, looksLikeKeyMaterial, parseRegQuery, readUserVariable, repositoryOf, setupLogFile,
   setxArgs, updateTaskArgs,
 } from '../bin/setup/core.mjs';
-import type { Role } from '../bin/setup/core.mjs';
+import type { KeyCheck, Role } from '../bin/setup/core.mjs';
 import { validateManifest } from '../bin/setup/manifest.mjs';
 import { buildPlan, commandLine, describePlan, secretLine } from '../bin/setup/plan.mjs';
 import type { PlanApp, PlanInput } from '../bin/setup/plan.mjs';
@@ -228,17 +228,19 @@ describe('key files (never opened)', () => {
     mkdirSync(path.join(base, 'repo', '.git'), { recursive: true });
     const inRepo = makeFile(path.join(base, 'repo', 'config', 'key.json'));
     const check = (v: string, env: Record<string, string> = {}) => checkKeyFile(v, { env, exists });
+    // a refused key file's problem ('' when it is accepted, so a toContain then fails)
+    const problemOf = (r: KeyCheck) => (r.ok ? '' : r.problem);
     expect(check(key)).toEqual({ ok: true, path: key });
     expect(check(`"${key}"`)).toEqual({ ok: true, path: key });
     expect(check('DESKTOP_KIT_KEY_RAWE_CEEK', { DESKTOP_KIT_KEY_RAWE_CEEK: key })).toEqual({ ok: true, path: key, via: 'DESKTOP_KIT_KEY_RAWE_CEEK' });
     expect(check('')).toEqual({ ok: false, problem: 'no key file given' });
-    expect(check('{"x": 1}')).toMatchObject({ ok: false, problem: expect.stringContaining('that is not a path') });
-    expect(check('-----BEGIN PRIV' + 'ATE KEY-----')).toMatchObject({ ok: false, problem: expect.stringContaining('never the key itself') });
+    expect(problemOf(check('{"x": 1}'))).toContain('that is not a path');
+    expect(problemOf(check('-----BEGIN PRIV' + 'ATE KEY-----'))).toContain('never the key itself');
     expect(check('MISSING_VAR')).toEqual({ ok: false, problem: 'the variable MISSING_VAR is not set' });
     expect(check('KEYVAR', { KEYVAR: 'relative\\key.json' })).toEqual({ ok: false, problem: "the variable KEYVAR must hold the key file's full path, and it holds something else" });
-    expect(check('relative\\key.json')).toMatchObject({ ok: false, problem: expect.stringContaining('is not a full path') });
+    expect(problemOf(check('relative\\key.json'))).toContain('is not a full path');
     expect(check(path.join(base, 'nothing.json'))).toEqual({ ok: false, problem: `there is no file at ${path.join(base, 'nothing.json')}` });
-    expect(check(path.join(base, 'Downloads'))).toMatchObject({ ok: false, problem: expect.stringContaining('there is no file at') });
+    expect(problemOf(check(path.join(base, 'Downloads')))).toContain('there is no file at');
     expect(check(inRepo)).toEqual({ ok: false, problem: `${inRepo} is inside the git repository ${path.join(base, 'repo')}: move it outside every repository first` });
   });
 
@@ -358,7 +360,7 @@ function io(w: World, run: SetupIo['run'], env: Record<string, string> = {}): Se
   const errLines = lines();
   return {
     env: { DESKTOP_KIT_SERVICE_HOME: w.home, ...env }, out: outLines.push, err: errLines.push, run,
-    kitDir: w.kit, node: w.node, home: w.home, exists: within(w.base), waitMs: 0, health: async () => healthy,
+    kitDir: w.kit, node: w.node, home: w.home, exists: within(w.base), waitMs: 0, health: () => Promise.resolve(healthy),
     now: () => new Date('2026-12-06T10:00:00Z'), outLines, errLines,
   };
 }
@@ -392,7 +394,7 @@ describe('runSetup with an answers file', () => {
     expect(out).toContain(secretLine('RAWE_CEEK_FIRESTORE_DATABASE'));
     expect(out).toContain('Not started yet: open a NEW window (so it sees the variables) and run:');
 
-    const state = JSON.parse(readFileSync(path.join(w.home, 'setup.json'), 'utf8'));
+    const state = JSON.parse(readFileSync(path.join(w.home, 'setup.json'), 'utf8')) as { apps: Record<string, unknown> };
     expect(state).toMatchObject({ schema: 1, role: 'mini', appsFolder: w.apps, tray: false, quietHour: '04:00', kit: { folder: w.kit, track: 'tag', tag: 'v0.4.0', previousTag: 'v0.3.0' } });
     expect(state.apps['rawe-ceek']).toEqual({ folder: path.join(w.apps, 'rawe_ceek'), commit: 'c0ffee1c0ffee1' });
 
@@ -421,7 +423,7 @@ describe('runSetup with an answers file', () => {
 
   it('a failed service after the start: exit 1 with the service named', async () => {
     const w = world();
-    const x = { ...io(w, fakeRunner(gitWorld({ tag: 'v0.4.0' })), { BRICKBUDGET_CRON_SECRET: SECRET_VALUES[2] }), health: async () => failing };
+    const x = { ...io(w, fakeRunner(gitWorld({ tag: 'v0.4.0' })), { BRICKBUDGET_CRON_SECRET: SECRET_VALUES[2] }), health: () => Promise.resolve(failing) };
     expect(await runSetup({ answers: { role: 'solo', appsFolder: w.apps, apps: ['brickbudget'], variables: false } }, x)).toBe(1);
     expect(x.errLines.text()).toContain('not every service is up: failed: rawe-ceek-daily');
   });
@@ -460,11 +462,11 @@ describe('runSetup with an answers file', () => {
 describe('runSetup with questions', () => {
   const asker = (answers: string[]) => {
     const asked: string[] = [];
-    const ask = async (q: string, def?: string) => {
+    const ask = (q: string, def?: string) => {
       asked.push(q);
       const a = answers.shift();
-      if (a === undefined) throw new Error(`no answer for: ${q}`);
-      return a === '' ? (def ?? '') : a;
+      if (a === undefined) return Promise.reject(new Error(`no answer for: ${q}`));
+      return Promise.resolve(a === '' ? (def ?? '') : a);
     };
     return { ask, asked };
   };

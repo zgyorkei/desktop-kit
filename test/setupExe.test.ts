@@ -228,15 +228,15 @@ function exeWorld(o: { reply?: Reply; archives?: Record<string, Buffer | Error>;
   const given: { program: string; args: string[]; cwd: string }[] = [];
   const io = {
     out: out.push, err: err.push, run, exists: o.exists ?? within(base),
-    download: async (url: string) => {
+    download: (url: string) => {
       downloads.push(url);
       const tag = /tags\/(v[\d.]+)\.tar\.gz$/.exec(url)?.[1] ?? '';
       const a = archives[tag];
-      if (a instanceof Error) throw a;
-      if (!a) throw new Error(`${url} answered 404`);
-      return a;
+      if (a instanceof Error) return Promise.reject(a);
+      if (!a) return Promise.reject(new Error(`${url} answered 404`));
+      return Promise.resolve(a);
     },
-    handOver: async (program: string, args: string[], cwd: string) => { given.push({ program, args, cwd }); return 7; },
+    handOver: (program: string, args: string[], cwd: string) => { given.push({ program, args, cwd }); return Promise.resolve(7); },
     execPath: path.join(base, 'Downloads', 'desktop-kit-setup.exe'),
     isSea: false,
   };

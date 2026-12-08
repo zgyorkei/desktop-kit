@@ -68,7 +68,7 @@ function io(w: ReturnType<typeof setUp>, run: FakeRunner, health: () => Health |
   const err = lines();
   return {
     env: { DESKTOP_KIT_SERVICE_HOME: w.home }, out: out.push, err: err.push, run, kitDir: w.kit, node: w.node, home: w.home,
-    exists: within(w.base), waitMs: 0, health: async () => health(), now: () => new Date('2026-12-07T04:00:00Z'), outLines: out, errLines: err,
+    exists: within(w.base), waitMs: 0, health: () => Promise.resolve(health()), now: () => new Date('2026-12-07T04:00:00Z'), outLines: out, errLines: err,
   };
 }
 

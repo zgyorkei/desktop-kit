@@ -35,7 +35,7 @@ describe('the catalog', () => {
   it('carries names only: no key, no secret, no variable value', () => {
     const text = readFileSync(path.join(repoRoot, 'catalog', 'apps.json'), 'utf8');
     expect(text).not.toMatch(/[A-Z][A-Z0-9]*_(KEY|SECRET|TOKEN)\b/);
-    expect(Object.keys(JSON.parse(text))).toEqual(['schema', 'about', 'apps']);
+    expect(Object.keys(JSON.parse(text) as Record<string, unknown>)).toEqual(['schema', 'about', 'apps']);
   });
 
   it('refuses a wrong schema, an empty list, bad ids, twins, http and folder paths', () => {

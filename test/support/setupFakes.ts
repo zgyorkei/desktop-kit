@@ -17,10 +17,10 @@ export type FakeRunner = Runner & { calls: Call[] };
 /** A runner that records every call and answers with reply() (exit 0 and no output when reply gives nothing). */
 export function fakeRunner(reply: Reply = () => undefined): FakeRunner {
   const calls: Call[] = [];
-  const run = (async (program: string, args: string[], options: RunOptions = {}) => {
+  const run = ((program: string, args: string[], options: RunOptions = {}) => {
     calls.push({ program, args: [...args], options });
     const r = reply(program, args, options) ?? {};
-    return { code: r.code ?? 0, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    return Promise.resolve({ code: r.code ?? 0, stdout: r.stdout ?? '', stderr: r.stderr ?? '' });
   }) as FakeRunner;
   run.calls = calls;
   return run;
