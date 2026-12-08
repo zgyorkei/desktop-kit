@@ -11,9 +11,11 @@ export function extractTo(entries: TarEntry[], folder: string): { files: number;
 export function tagsFromLsRemote(output: string): string[];
 export function download(url: string, o?: { get?: unknown; maxBytes?: number; redirects?: number }): Promise<Buffer>;
 export function ownVersion(): Promise<string | undefined>;
+export function handOverEnv(env: Record<string, string | undefined>, git: string | undefined): Record<string, string | undefined>;
 export function main(argv: string[], io?: {
   out?: (l: string) => void; err?: (l: string) => void;
   run?: (program: string, args: string[], options?: { cwd?: string; inherit?: boolean }) => Promise<{ code: number; stdout: string; stderr: string }>;
-  handOver?: (program: string, args: string[], cwd: string) => Promise<number>; download?: (url: string) => Promise<Buffer>;
-  exists?: (p: string) => boolean; execPath?: string; isSea?: boolean;
+  handOver?: (program: string, args: string[], cwd: string, env?: Record<string, string | undefined>) => Promise<number>;
+  download?: (url: string) => Promise<Buffer>;
+  exists?: (p: string) => boolean; execPath?: string; isSea?: boolean; env?: Record<string, string | undefined>;
 }): Promise<number>;

@@ -203,13 +203,31 @@ function makeRunner() {
   });
 }
 
-/** The hand-over: the setup program in this console (its questions need the keyboard). */
-function handOver(program, args, cwd) {
+/** The hand-over: the setup program in this console (its questions need the keyboard), with env when given. */
+function handOver(program, args, cwd, env) {
   return new Promise((resolve) => {
-    const child = spawn(program, args, { cwd, shell: false, stdio: 'inherit' });
+    const child = spawn(program, args, { cwd, env, shell: false, stdio: 'inherit' });
     child.on('error', () => resolve(1));
     child.on('close', (code) => resolve(code ?? 1));
   });
+}
+
+/**
+ * The environment for the setup program: a copy of env whose PATH starts with the folder of git when git is a full
+ * path (the Git winget just installed, or one found at its winget place but not on the PATH). This process read its
+ * PATH before winget changed the machine's, so without it the setup program's bare `git` is not found and it stops
+ * with "Git is missing". The PATH key keeps its own spelling (Path on Windows); a folder already on it is not added
+ * again. Windows paths and ";" on purpose: the exe and winget are Windows only.
+ */
+export function handOverEnv(env, git) {
+  const copy = { ...env };
+  if (!git || !path.win32.isAbsolute(git)) return copy;
+  const key = Object.keys(copy).find((k) => k.toUpperCase() === 'PATH') ?? 'Path';
+  const folder = path.win32.dirname(git);
+  const parts = String(copy[key] ?? '').split(';').filter((p) => p.trim() !== '');
+  const same = (p) => p.replace(/^"|"$/g, '').replace(/[\\/]+$/, '').toLowerCase() === folder.toLowerCase();
+  if (!parts.some(same)) copy[key] = [folder, ...parts].join(';');
+  return copy;
 }
 
 /** The exe's own version: the package.json built into it (or beside the source when run by node). */
@@ -240,7 +258,7 @@ const newer = (a, b) => {
 };
 
 /**
- * main(argv, io?): io may give { out, err, run, handOver, download, exists, execPath, isSea } (the tests do).
+ * main(argv, io?): io may give { out, err, run, handOver, download, exists, execPath, isSea, env } (the tests do).
  * Resolves the exit code.
  */
 export async function main(argv, io = {}) {
@@ -344,7 +362,7 @@ export async function main(argv, io = {}) {
     }
   }
   out('handing over to the setup program');
-  return give(node, [setup, '--from-exe', ...args], folder);
+  return give(node, [setup, '--from-exe', ...args], folder, handOverEnv(io.env ?? process.env, git));
 }
 
 /** Node.js 22 or newer: on the PATH, else where winget puts it. Its full path, or undefined. */

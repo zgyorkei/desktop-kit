@@ -1,14 +1,16 @@
 // The exe's code (bin/setup-exe/bootstrap.mjs) and the release's 7-Zip guard: the tar reader on hand-built archives
 // (ustar prefix, pax and GNU long names, a global header, links, damage), the path checks, the unpacking, the tag
 // list, the HTTPS-only download with a fake https.get, and main() end to end with a recording runner and fake
-// downloads; then locate7zip's refusals (only C:\Program Files\7-Zip\7z.exe, 26.03 or newer).
+// downloads; the hand-over's PATH after winget installed Git (handOverEnv, and one real hand-over on a PATH without
+// Git); then locate7zip's refusals (only C:\Program Files\7-Zip\7z.exe, 26.03 or newer).
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  ARCHIVE, DEFAULT_FOLDER, KIT_REPO, USAGE, download, extractTo, main, readTar, safeRelative, stripTop, tagsFromLsRemote,
+  ARCHIVE, DEFAULT_FOLDER, KIT_REPO, USAGE, download, extractTo, handOverEnv, main, readTar, safeRelative, stripTop, tagsFromLsRemote,
 } from '../bin/setup-exe/bootstrap.mjs';
 import type { TarEntry } from '../bin/setup-exe/bootstrap.mjs';
 import { MIN_7ZIP, SEVEN_ZIP, atLeast, locate7zip, parse7zipVersion } from '../scripts/seven-zip.mjs';
@@ -207,7 +209,7 @@ const SHA = 'e'.repeat(40);
 const LS = [`${SHA}\trefs/tags/v0.4.0`, `${SHA}\trefs/tags/v0.5.0`, `${SHA}\trefs/tags/v0.2.0`].join('\n');
 const GIT_EXE = 'C:\\Program Files\\Git\\cmd\\git.exe';
 
-function exeWorld(o: { reply?: Reply; archives?: Record<string, Buffer | Error>; exists?: (p: string) => boolean } = {}) {
+function exeWorld(o: { reply?: Reply; archives?: Record<string, Buffer | Error>; exists?: (p: string) => boolean; env?: Env } = {}) {
   const base = tempDir();
   const node = fakeNode(base);
   const folder = path.join(base, 'kit');
@@ -226,6 +228,7 @@ function exeWorld(o: { reply?: Reply; archives?: Record<string, Buffer | Error>;
   const err = lines();
   const downloads: string[] = [];
   const given: { program: string; args: string[]; cwd: string }[] = [];
+  const envs: (Env | undefined)[] = [];
   const io = {
     out: out.push, err: err.push, run, exists: o.exists ?? within(base),
     download: (url: string) => {
@@ -236,11 +239,28 @@ function exeWorld(o: { reply?: Reply; archives?: Record<string, Buffer | Error>;
       if (!a) return Promise.reject(new Error(`${url} answered 404`));
       return Promise.resolve(a);
     },
-    handOver: (program: string, args: string[], cwd: string) => { given.push({ program, args, cwd }); return Promise.resolve(7); },
+    handOver: (program: string, args: string[], cwd: string, env?: Env) => { given.push({ program, args, cwd }); envs.push(env); return Promise.resolve(7); },
     execPath: path.join(base, 'Downloads', 'desktop-kit-setup.exe'),
     isSea: false,
+    env: o.env,
   };
-  return { base, node, folder, run, out, err, downloads, given, io };
+  return { base, node, folder, run, out, err, downloads, given, envs, io };
+}
+type Env = Record<string, string | undefined>;
+
+/** A world where git is not on the PATH and winget installs it at GIT_EXE (exists says so once it has). */
+function gitMissingWorld(env: Env) {
+  let installed = false;
+  const w = exeWorld({
+    env,
+    reply: (program, args) => {
+      if (program === 'git' && args[0] === '--version') return { code: 1 };
+      if (program === 'winget' && args[0] === 'install') { installed = true; return { code: 0 }; }
+      return undefined;
+    },
+  });
+  w.io.exists = (p) => (installed && p === GIT_EXE) || within(w.base)(p);
+  return w;
 }
 
 describe('the exe: main()', () => {
@@ -299,6 +319,53 @@ describe('the exe: main()', () => {
     expect(w.out.list).toContain(`Git: ${GIT_EXE}, Node.js: ${w.node}`);
     expect(w.run.calls.find((c) => c.args[0] === 'ls-remote')?.program).toBe(GIT_EXE);
   });
+
+  it('after winget installed Git, the hand-over gets a PATH that starts with the Git cmd folder (its key as spelled)', async () => {
+    const w = gitMissingWorld({ Path: 'C:\\Windows\\system32;C:\\Windows', SystemRoot: 'C:\\Windows' });
+    expect(await main(['--folder', w.folder], w.io)).toBe(7);
+    expect(w.given).toHaveLength(1);
+    expect(w.envs).toEqual([{ Path: 'C:\\Program Files\\Git\\cmd;C:\\Windows\\system32;C:\\Windows', SystemRoot: 'C:\\Windows' }]);
+
+    const upper = gitMissingWorld({ PATH: 'C:\\Windows' });
+    expect(await main(['--folder', upper.folder], upper.io)).toBe(7);
+    expect(upper.envs).toEqual([{ PATH: 'C:\\Program Files\\Git\\cmd;C:\\Windows' }]);
+  });
+
+  it('with git already on the PATH, the hand-over gets the environment as it is', async () => {
+    const env = { Path: 'C:\\Program Files\\Git\\cmd;C:\\Windows' };
+    const w = exeWorld({ env });
+    expect(await main(['--folder', w.folder], w.io)).toBe(7);
+    expect(w.envs).toEqual([env]);
+    expect(w.envs[0]).not.toBe(env);
+  });
+
+  it.skipIf(process.platform !== 'win32' || !existsSync(GIT_EXE))(
+    'a real hand-over on a PATH without Git, after winget installed it: the setup program finds git by its bare name',
+    async () => {
+      const w = exeWorld();
+      // the PATH this process read before the install: every folder that holds a git.exe taken out
+      const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'Path';
+      const kept = String(process.env[key] ?? '').split(';').filter((p) => p.trim() !== '' && !existsSync(path.join(p.replace(/^"|"$/g, ''), 'git.exe')));
+      const stale: Env = { ...process.env, [key]: kept.join(';') };
+      expect(spawnSync('git', ['--version'], { cwd: w.base, env: stale, shell: false, stdio: 'ignore' }).status).not.toBe(0);
+      // an existing clone whose setup program runs bare `git --version` (as setup.mjs:148 does), exit 3 when it fails
+      makeFile(path.join(w.folder, 'bin', 'desktop-kit-setup.mjs'),
+        "import { spawnSync } from 'node:child_process';\nprocess.exit(spawnSync('git', ['--version'], { shell: false, stdio: 'ignore' }).status === 0 ? 0 : 3);\n");
+      mkdirSync(path.join(w.folder, '.git'));
+      let installed = false;
+      const run = fakeRunner((program, args) => {
+        if (program === 'git' && args[0] === '--version') return { code: 1 };
+        if (program === 'winget' && args[0] === 'install') { installed = true; return { code: 0 }; }
+        if (args[0] === '-p') return { stdout: `26.1.0 ${process.execPath}\n` };
+        return undefined;
+      });
+      const exists = (p: string) => (installed && p === GIT_EXE) || within(w.base)(p);
+      expect(await main(['--folder', w.folder], { ...w.io, run, exists, env: stale, handOver: undefined })).toBe(0);
+      expect(run.calls.find((c) => c.args[0] === 'install')?.args.slice(0, 3)).toEqual(['install', '--id', 'Git.Git']);
+      expect(w.err.list).toEqual([]);
+      expect(w.out.list).toContain(`Git: ${GIT_EXE}, Node.js: ${process.execPath}`);
+    },
+  );
 
   it('refuses a folder that is there and not empty, and a missing --folder path', async () => {
     const w = exeWorld();
@@ -371,6 +438,33 @@ describe('the exe: main()', () => {
     expect(USAGE).toContain('Unsigned, by the decision of 2026-10-22: check its SHA-256 against SHA256SUMS');
     expect(USAGE).toContain(DEFAULT_FOLDER);
     expect(w.run.calls).toEqual([]);
+  });
+});
+
+describe('handOverEnv', () => {
+  const GIT_CMD = 'C:\\Program Files\\Git\\cmd';
+
+  it('puts the folder of a full git path first, keeping the key as spelled and the other variables', () => {
+    expect(handOverEnv({ Path: 'C:\\Windows', USERPROFILE: 'C:\\Users\\zoltán' }, GIT_EXE)).toEqual({ Path: `${GIT_CMD};C:\\Windows`, USERPROFILE: 'C:\\Users\\zoltán' });
+    expect(handOverEnv({ PATH: 'C:\\Windows' }, GIT_EXE)).toEqual({ PATH: `${GIT_CMD};C:\\Windows` });
+    expect(handOverEnv({ path: 'C:\\Windows' }, GIT_EXE)).toEqual({ path: `${GIT_CMD};C:\\Windows` });
+    expect(handOverEnv({ Path: 'C:\\Windows;;' }, 'D:\\tools\\git\\bin\\git.exe')).toEqual({ Path: 'D:\\tools\\git\\bin;C:\\Windows' });
+  });
+
+  it('makes a Path when there is none, and never adds the folder twice', () => {
+    expect(handOverEnv({}, GIT_EXE)).toEqual({ Path: GIT_CMD });
+    for (const there of [GIT_CMD, `${GIT_CMD}\\`, 'c:\\program files\\git\\CMD', `"${GIT_CMD}"`]) {
+      const env = { Path: `C:\\Windows;${there}` };
+      expect(handOverEnv(env, GIT_EXE)).toEqual(env);
+    }
+  });
+
+  it('leaves the environment as it is for a bare git or none, and never changes the one it was given', () => {
+    const env = { Path: 'C:\\Windows' };
+    expect(handOverEnv(env, 'git')).toEqual(env);
+    expect(handOverEnv(env, undefined)).toEqual(env);
+    expect(handOverEnv(env, GIT_EXE)).not.toBe(env);
+    expect(env).toEqual({ Path: 'C:\\Windows' });
   });
 });
 

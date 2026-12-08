@@ -436,8 +436,8 @@ of 2026-10-22 for the apps' installers), so Windows usually warns once before it
 Get-FileHash .\desktop-kit-setup.exe -Algorithm SHA256
 ```
 
-The exe, its build and the release carry no key and no secret: `test/setupNoSecret.test.ts` checks the sources, the
-catalog, the app manifests beside the kit and, once built, the exe.
+The exe, its build and the release carry no key and no secret, as `test/setupNoSecret.test.ts` checks in the sources,
+the catalog, the app manifests beside the kit and, once built, in the exe.
 
 **A machine that has the kit:**
 
