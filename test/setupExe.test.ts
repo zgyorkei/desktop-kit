@@ -343,9 +343,12 @@ describe('the exe: main()', () => {
     'a real hand-over on a PATH without Git, after winget installed it: the setup program finds git by its bare name',
     async () => {
       const w = exeWorld();
-      // the PATH this process read before the install: every folder that holds a git.exe taken out
+      // the PATH this process read before the install: every folder that holds a git.exe taken out. It is set on
+      // process.env itself (and main gets no io.env), as in the real exe, so a hand-over that passed no env would
+      // inherit it and the setup program would not find git.
       const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'Path';
-      const kept = String(process.env[key] ?? '').split(';').filter((p) => p.trim() !== '' && !existsSync(path.join(p.replace(/^"|"$/g, ''), 'git.exe')));
+      const before = process.env[key];
+      const kept = String(before ?? '').split(';').filter((p) => p.trim() !== '' && !existsSync(path.join(p.replace(/^"|"$/g, ''), 'git.exe')));
       const stale: Env = { ...process.env, [key]: kept.join(';') };
       expect(spawnSync('git', ['--version'], { cwd: w.base, env: stale, shell: false, stdio: 'ignore' }).status).not.toBe(0);
       // an existing clone whose setup program runs bare `git --version` (as setup.mjs:148 does), exit 3 when it fails
@@ -360,11 +363,20 @@ describe('the exe: main()', () => {
         return undefined;
       });
       const exists = (p: string) => (installed && p === GIT_EXE) || within(w.base)(p);
-      expect(await main(['--folder', w.folder], { ...w.io, run, exists, env: stale, handOver: undefined })).toBe(0);
+      process.env[key] = stale[key];
+      let code: number;
+      try {
+        code = await main(['--folder', w.folder], { ...w.io, run, exists, env: undefined, handOver: undefined });
+      } finally {
+        if (before === undefined) delete process.env[key];
+        else process.env[key] = before;
+      }
+      expect(code).toBe(0);
       expect(run.calls.find((c) => c.args[0] === 'install')?.args.slice(0, 3)).toEqual(['install', '--id', 'Git.Git']);
       expect(w.err.list).toEqual([]);
       expect(w.out.list).toContain(`Git: ${GIT_EXE}, Node.js: ${process.execPath}`);
     },
+    30_000,
   );
 
   it('refuses a folder that is there and not empty, and a missing --folder path', async () => {
