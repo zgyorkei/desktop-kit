@@ -30,6 +30,11 @@ A new part gets its entry in `tsup.config.ts` and in the `exports` map of
 Beside the parts, `template/` and the `desktop-kit create` command make a new app
 (below, "A new app"); they are no import of their own.
 
+Research notes sit in `docs/research/`. The one on automating the Firebase and
+Google Cloud setup of the personal apps (inventory, options, cleanup plan) is
+`docs/research/firebase-automation.html`, with the same text in
+`docs/research/firebase-automation.md`.
+
 Firebase and Playwright are peer dependencies, optional: the parts that use
 them import the app's own copy, and the parts that do not need none installed.
 
