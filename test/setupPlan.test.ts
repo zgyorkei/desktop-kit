@@ -1,7 +1,7 @@
 // The setup program's plan per role, its variable rules (setx only for plain values and key file paths, a secret only
 // checked), the key file checks, the user variable helpers, the command line and the guided setup end to end with a
 // fake runner (answers file and questions).
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { main, parseArgs } from '../bin/desktop-kit-setup.mjs';
@@ -103,6 +103,17 @@ describe('the plan per role', () => {
     expect(argv.some((a) => a.includes('app') && a.includes('add'))).toBe(false);
     expect(argv).toContainEqual(svc('tray', 'off'));
     expect(plan.warnings.some((w) => w.startsWith('solo: if a second machine is also on solo'))).toBe(true);
+  });
+
+  it('solo copies no key: the key file variable points at the file given, and no step copies a key', () => {
+    const solo = buildPlan(input('solo'));
+    expect(solo.steps.some((s) => s.copiesKey !== undefined)).toBe(false);
+    expect(solo.steps.filter((s) => s.program === 'setx' && s.args[0] === 'RAWE_CEEK_FIREBASE_KEY_FILE').map((s) => s.args)).toEqual([['RAWE_CEEK_FIREBASE_KEY_FILE', 'C:\\keys\\rawe.json']]);
+    expect(solo.variables.find((v) => v.name === 'RAWE_CEEK_FIREBASE_KEY_FILE')).toMatchObject({ action: 'set', value: 'C:\\keys\\rawe.json' });
+    // the mini PC's 'lease app add' step copies the key into the profile, and the variable points at that copy
+    const mini = buildPlan(input('mini'));
+    expect(mini.steps.filter((s) => s.copiesKey !== undefined).map((s) => [s.app, s.copiesKey])).toEqual([['rawe-ceek', 'C:\\keys\\rawe.json']]);
+    expect(mini.variables.find((v) => v.name === 'RAWE_CEEK_FIREBASE_KEY_FILE')).toMatchObject({ action: 'set', value: leaseKeyFile(HOME, 'rawe-ceek') });
   });
 
   it('runs no shell: every step is git, npm, node, setx or schtasks.exe with its arguments', () => {
@@ -493,5 +504,29 @@ describe('runSetup with questions', () => {
     expect(out).toContain(secretLine('BRICKBUDGET_CRON_SECRET'));
     expect(out).toContain('desktop-kit-setup.mjs" finish');
     expect(JSON.parse(readFileSync(path.join(w.home, 'setup.json'), 'utf8'))).toMatchObject({ role: 'pc', tray: true, kit: { track: 'branch' } });
+  });
+
+  it('solo with a key file given: never asked to delete it, the file stays, and the key file variable points at it', async () => {
+    const w = world();
+    const run = fakeRunner(gitWorld({ tag: 'v0.4.0' }));
+    // a spare 'y' at the end: a question to delete the key would take it and delete the file
+    const answers = ['3', w.apps, 'n', '1', '', w.key, 'y', 'y'];
+    const { ask, asked } = asker(answers);
+    const x = { ...io(w, run, SECRET_ENV), ask };
+    expect(await runSetup({}, x)).toBe(0);
+    expect(x.errLines.list).toEqual([]);
+    expect(asked.at(-1)).toBe('Go ahead? [y/N]');
+    expect(asked.some((q) => q.startsWith('Delete the downloaded key file'))).toBe(false);
+    expect(answers).toEqual(['y']);
+    expect(existsSync(w.key)).toBe(true);
+    expect(readFileSync(w.key, 'utf8')).toBe(w.keyText);
+    const argv = run.calls.map((c) => c.args);
+    expect(argv).toContainEqual([path.join(w.kit, 'bin', 'desktop-kit-service.mjs'), 'lease', 'solo']);
+    expect(argv.some((a) => a.includes('app') && a.includes('add'))).toBe(false);
+    const keyVar = run.calls.filter((c) => c.program === 'setx' && c.args[0] === 'RAWE_CEEK_FIREBASE_KEY_FILE').map((c) => c.args[1]);
+    expect(keyVar).toEqual([w.key]);
+    expect(existsSync(keyVar[0])).toBe(true);
+    expect(existsSync(leaseKeyFile(w.home, 'rawe-ceek'))).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(w.home, 'setup.json'), 'utf8'))).toMatchObject({ role: 'solo', tray: false });
   });
 });

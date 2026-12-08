@@ -449,7 +449,9 @@ node bin/desktop-kit-setup.mjs
 It asks the role (`mini`: the preferred lease holder, tray off, the daily update; `pc`: the user's own PC, which takes
 the lease over while the mini PC is off and is updated only when he says so; `solo`: one machine runs every leased
 job), the apps' folder, the apps, and each leased app's key file: its full path, or the name of a variable that holds
-the path, never the key itself (`lease app add` copies it into the profile). Then it shows the plan, asks
+the path, never the key itself (`lease app add` copies it into the profile, and only then does the setup offer to
+delete the downloaded file; `solo` copies nothing, so the key file variable points at the file given, which stays where
+it is). Then it shows the plan, asks
 `Go ahead? [y/N]` and runs it. `--plan` only shows the plan, `--answers <file.json>` takes the answers from a file
 (`-` reads stdin). Plain variables and key file paths it sets itself; a secret (such as `BRICKBUDGET_CRON_SECRET`) it
 only names, and the user sets it in PowerShell:
