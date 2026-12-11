@@ -713,6 +713,19 @@ describe('a service on the tray menu', () => {
     expect(n.text.endsWith('...')).toBe(true);
   });
 
+  it('sends no balloon for an empty or blank text (the host would end on it), and the next real one still goes', async () => {
+    const { h, ctx } = await startSvc();
+    h.boot();
+    const before = h.written.length;
+    ctx.tray.notify('3 new deals', '');
+    ctx.tray.notify('3 new deals', '   ');
+    expect(h.written.length).toBe(before);
+    expect(h.messages().filter((m) => m.notify !== undefined)).toEqual([]);
+    ctx.tray.notify('3 new deals', 'Koln');
+    expect(h.written.length).toBe(before + 1);
+    expect(h.messages().at(-1)).toEqual({ notify: { app: APP, title: '3 new deals', text: 'Koln' } });
+  });
+
   it('tells the window events: the first window opens, the last one closes; stopping the service tells nobody', async () => {
     const seen: boolean[] = [];
     const { host, ctx } = await startSvc((c) => { c.tray.onWindow((open) => { seen.push(open); }); });
