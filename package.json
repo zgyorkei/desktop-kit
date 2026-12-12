@@ -101,10 +101,12 @@
   },
   "bin": {
     "desktop-kit": "bin/desktop-kit.mjs",
-    "desktop-kit-service": "bin/desktop-kit-service.mjs"
+    "desktop-kit-service": "bin/desktop-kit-service.mjs",
+    "desktop-kit-setup": "bin/desktop-kit-setup.mjs"
   },
   "files": [
     "bin",
+    "catalog",
     "dist",
     "template",
     "README.md",
@@ -116,6 +118,7 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
+    "build:setup-exe": "node scripts/build-setup-exe.mjs",
     "typecheck": "tsc --noEmit",
     "pretest": "tsup",
     "test": "vitest run",

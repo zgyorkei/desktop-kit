@@ -24,7 +24,7 @@ export interface ServiceTray {
   setEntries(entries: TrayEntry[]): void;
   /** The one handler of a click on one of this service's entries (given the entry's id); a check box is not toggled by the menu, so set the entries again. */
   onClick(cb: (id: string) => unknown): void;
-  /** A balloon from the app's icon (Windows' own notification area). */
+  /** A balloon from the app's icon (Windows' own notification area); an empty or blank text shows no balloon. */
   notify(title: string, text: string): void;
   /** A short state in the icon's tooltip ("checking wishlist prices"); undefined clears it. */
   setStatus(text: string | undefined): void;

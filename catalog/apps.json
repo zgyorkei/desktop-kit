@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "about": "The apps the setup program can install. Each app's own details (services, origins, variable names, install steps) are in its repository's desktop-kit.app.json. Names only: never a key, never a secret value.",
+  "apps": [
+    {
+      "id": "rawe-ceek",
+      "name": "Rawe Ceek",
+      "repo": "https://github.com/zgyorkei/rawe_ceek.git",
+      "folder": "rawe_ceek",
+      "summary": "racing calendars, results and standings; the data sync is leased"
+    },
+    {
+      "id": "brickbudget",
+      "name": "BrickBudget",
+      "repo": "https://github.com/zgyorkei/budget-tracker.git",
+      "folder": "budget-tracker",
+      "summary": "LEGO prices from the shops; the price check is leased"
+    },
+    {
+      "id": "smakmal",
+      "name": "SmakMal",
+      "repo": "https://github.com/zgyorkei/smakmal.git",
+      "folder": "smakmal",
+      "summary": "the recipe app's reminders (leased) and its Claude helper (own PC only)"
+    },
+    {
+      "id": "lego-tracker",
+      "name": "Brick Tracker",
+      "repo": "https://github.com/zgyorkei/lego-tracker.git",
+      "folder": "lego-tracker",
+      "summary": "the collection's backup, set lookup and prices"
+    }
+  ]
+}

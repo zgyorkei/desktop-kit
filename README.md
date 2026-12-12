@@ -403,7 +403,9 @@ From CHROME.SERVICE (the user's answer: the service runs on the mini PC and on h
 each app's lease at a time, CHROME.LEASE). A Chrome app (the web app on its Vercel site, open in Chrome) cannot scrape
 a shop or run a job at four in the morning by itself; a small Node program on the PC does that for it, and the page
 talks to it on `http://127.0.0.1:47380`. It is plain `node` running `bin/desktop-kit-service.mjs` from this
-repository: no packaged exe and no installer (the unsigned-installer rule), so nothing to sign.
+repository. The setup program (`bin/desktop-kit-setup.mjs`) puts it and the apps on a machine, and
+`desktop-kit-setup.exe`, a small unsigned bootstrapper, starts that on a machine that has nothing yet (DK.INSTALL,
+[below](#the-setup-program-and-the-exe)).
 
 - **127.0.0.1 only.** It listens on 127.0.0.1 and nothing else (`0.0.0.0`, `::`, `localhost` and a `host` in the
   settings are refused before a socket opens), checks the address it got, and answers only a `Host` of
@@ -420,6 +422,97 @@ repository: no packaged exe and no installer (the unsigned-installer rule), so n
 - **No browser of its own.** A scraper goes through `desktop-kit/scraper` (Playwright over its pipe). Nothing here
   starts a browser with a debugging port or attaches to one over CDP.
 
+### The setup program and the exe
+
+`bin/desktop-kit-setup.mjs` sets a machine up: desktop-kit, the apps chosen from `catalog/apps.json`, their services
+and origins, the lease, the tray, the Startup shortcut and, on the mini PC, the daily update. It uses Node's built-ins
+only, so it runs right after a clone, before `npm ci`. Each app's own details (its install steps, services, origins,
+variable names and lease) are in `desktop-kit.app.json` at the app's root. The catalog and the manifests carry names
+only, never a key and never a secret value.
+
+**A machine with nothing on it: the exe.** `desktop-kit-setup.exe` is a small unsigned bootstrapper (Node's single
+executable applications). It installs Git and Node.js LTS with winget when they are missing, downloads the newest
+desktop-kit tag's source from GitHub over HTTPS, unpacks it into `C:\desktop-kit` (no shell, no 7-Zip, no temp
+folder), makes that a clone, installs and builds it, and hands over to the setup program. It is unsigned (the decision
+of 2026-10-22 for the apps' installers), so Windows usually warns once before it runs. Check its SHA-256 against the
+`SHA256SUMS` of the same release first, in PowerShell in its folder:
+
+```powershell
+Get-FileHash .\desktop-kit-setup.exe -Algorithm SHA256
+```
+
+The exe, its build and the release carry no key and no secret, as `test/setupNoSecret.test.ts` checks in the sources,
+the catalog, the app manifests beside the kit and, once built, in the exe.
+
+**A machine that has the kit:**
+
+```powershell
+cd C:\desktop-kit
+node bin/desktop-kit-setup.mjs
+```
+
+It asks the role (`mini`: the preferred lease holder, tray off, the daily update; `pc`: the user's own PC, which takes
+the lease over while the mini PC is off and is updated only when he says so; `solo`: one machine runs every leased
+job), the apps' folder, the apps, and each leased app's key file: its full path, or the name of a variable that holds
+the path, never the key itself (`lease app add` copies it into the profile, and only then does the setup offer to
+delete the downloaded file; `solo` copies nothing, so the key file variable points at the file given, which stays where
+it is). Then it shows the plan, asks
+`Go ahead? [y/N]` and runs it. `--plan` only shows the plan, `--answers <file.json>` takes the answers from a file
+(`-` reads stdin). Plain variables and key file paths it sets itself; a secret (such as `BRICKBUDGET_CRON_SECRET`) it
+only names, and the user sets it in PowerShell:
+
+```powershell
+[Environment]::SetEnvironmentVariable('<NAME>', '<the value>', 'User')
+```
+
+A user variable reaches only the programs started after it, so the last step runs in a new PowerShell window. It
+checks the variables, starts the service and waits for `/health`:
+
+```powershell
+node bin/desktop-kit-setup.mjs finish
+```
+
+The choices are kept in `setup.json` in the service's profile folder, which refuses anything that looks like a key.
+
+**Updates.** `update --check` tells what is behind. `update` moves the kit to its newest tag (`--to <tag>` for
+another), fast-forwards each app (one with local changes is skipped, never reset), installs and builds again,
+restarts the service and checks `/health`. On the mini PC the setup adds a daily Task Scheduler task,
+`desktop-kit update`, at the quiet hour (04:00 unless `setup.json` says another). It runs `update --auto`: no
+questions, and when the service does not answer after the update, it rolls back to the kit tag and app commits from
+before it and starts again. The own PC has no such task: it is updated only when the user runs `update`.
+
+**The mini PC from this PC: the remote mode.** Run on the user's own PC, it sets the mini PC up over OpenSSH: Git and
+Node.js with winget when they are missing, desktop-kit cloned into `C:\desktop-kit`, each leased app's key file copied
+with scp straight from this PC into the mini PC's profile
+(`%LOCALAPPDATA%\desktop-kit\service\lease\keys\<app>.json`, where `lease app add` keeps it), the user variables each
+manifest names, set from this PC's own, and then the setup (role `mini`) and `finish` there. The keys and variables
+it sends are for the mini PC only; the own PC keeps its own. First see what it would do, in PowerShell in the kit:
+
+```powershell
+node bin/desktop-kit-setup.mjs remote --dry-run
+```
+
+- **Where and as whom.** The host is `--host`, else `DK_MINIPC_HOST`, and `DK_MINIPC_IP` when that name does not
+  resolve. The user is `DK_MINIPC_USER` (a name with a letter such as `á` works). The ssh key is `--key`, else
+  `DK_MINIPC_KEY`, else `%USERPROFILE%\.ssh\id_ed25519_minipc`. Each is read from the user's variables when the
+  process started before they were set.
+- **ssh.** Every call is `ssh -i <key> -o BatchMode=yes -o StrictHostKeyChecking=accept-new`: never `ssh-add` or an
+  agent, never `StrictHostKeyChecking=no`. A host key not yet in `known_hosts` is accepted on the first connection and
+  checked from then on; `--dry-run` says which it is. The mini PC's ssh shell must be cmd (OpenSSH's default on
+  Windows).
+- **No value in sight.** The commands sent carry names and paths only. Each value goes over ssh's stdin and is read on
+  the mini PC by `pwsh -NoProfile -NonInteractive` (Windows PowerShell when pwsh is missing), never with an
+  execution-policy bypass and with no script file on either machine. The output names the variables, never their
+  values, and the key files are copied, never opened.
+- **Options.** `--dry-run` shows the host and why, the user, the ssh key, the host key's state, the files to copy and
+  the variable names, and does nothing. `--apps a,b` chooses the apps (else the ones set up on this PC);
+  `--apps-folder <path>` is their folder on the mini PC.
+
+**Building the exe.** `npm run build:setup-exe` makes `release/desktop-kit-setup.exe` with `node --build-sea`, writes
+`release/SHA256SUMS` and, when the installed 7-Zip 26.03 or newer (`C:\Program Files\7-Zip\7z.exe`) is there, packs
+both into `release/desktop-kit-setup-<version>.zip`; an older or bundled 7-Zip is never used. There is no signing
+step, and `release/` is never committed.
+
 ### Setting it up on both machines
 
 On the user's own PC, in the repository he works in:
@@ -432,7 +525,8 @@ node bin/desktop-kit-service.mjs autostart on
 node bin/desktop-kit-service.mjs start
 ```
 
-On the mini PC, from a git tag. There is no installer: a new version is a newer tag checked out and built.
+On the mini PC, by hand from a git tag (the setup program above does the same; a new version is a newer tag checked
+out and built, which its `update` does).
 
 ```powershell
 git clone https://github.com/zgyorkei/desktop-kit.git C:\desktop-kit
@@ -703,8 +797,10 @@ export default {
   changed, each with the server's time in that field) is read whole once and then only its newer documents. First
   reads of subcollections stop starting after 10,000 reads a run (`budget`), so a big account is copied over a few
   days; the status says how many wait.
-- **A mass drop:** nobody is there to confirm one, so when more than max(3, 10%) of the account's top-level documents
-  go at once, the copy before is kept for good as `backup/before-drop-<stamp>.json` and the new one written.
+- **A mass drop:** nobody is there to confirm one, so when more than max(3, 10%) of the account's own documents
+  (those in the collections the spec names, not a queried document's subcollections) go at once, the copy before is
+  kept for good as `backup/before-drop-<stamp>.json` and the new one written, whatever the writer's own count of every
+  document says.
 - **Its status:** `GET /status` (the store, the account, the last run and the last good one, the newest daily file's
   day) and `GET /files` (the copies, newest first, with their counts); no folder of this PC is in either.
 

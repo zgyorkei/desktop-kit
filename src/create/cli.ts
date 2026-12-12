@@ -22,8 +22,12 @@ export const USAGE = [
   '  --no-kits    skips the kits step (desktop-kit and pwa-kit packed into vendor/); run npm run kits:refresh later',
 ];
 
-/** Runs one command; resolves with the exit code. */
-export async function main(argv: string[], o: CreateCliOptions = {}): Promise<number> {
+/** Runs one command; resolves with the exit code (the work is all synchronous: the promise is for the bin's `await`). */
+export function main(argv: string[], o: CreateCliOptions = {}): Promise<number> {
+  return new Promise((resolve) => resolve(run(argv, o)));
+}
+
+function run(argv: string[], o: CreateCliOptions): number {
   const out = o.out ?? ((l: string) => console.log(l));
   const err = o.err ?? ((l: string) => console.error(l));
   const [cmd, ...rest] = argv;
@@ -43,7 +47,7 @@ export async function main(argv: string[], o: CreateCliOptions = {}): Promise<nu
   let pwaKit: string | undefined;
   let kits = true;
   for (let i = 0; i < rest.length; i++) {
-    const a = rest[i]!;
+    const a = rest[i];
     const value = (): string => {
       const v = rest[++i];
       if (v === undefined || v.startsWith('--')) throw new Error(`desktop-kit create: ${a} needs a value`);

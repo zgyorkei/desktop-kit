@@ -40,7 +40,7 @@ export function assertAppName(name: unknown): asserts name is string {
 
 /** The title a person sees, from the name: "brick-tracker" gives "Brick Tracker". */
 export const titleOf = (name: string): string =>
-  name.split('-').filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(' ');
+  name.split('-').filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
 
 /** The name as an environment variable's prefix: "brick-tracker" gives "BRICK_TRACKER". */
 export const envNameOf = (name: string): string => name.toUpperCase().replace(/-/g, '_');
@@ -50,8 +50,8 @@ function tableCells(line: string): string[] {
   const cells: string[] = [];
   let cell = '';
   for (let i = 0; i < line.length; i++) {
-    const c = line[i]!;
-    if (c === '\\' && i + 1 < line.length) cell += c + line[++i]!;
+    const c = line[i];
+    if (c === '\\' && i + 1 < line.length) cell += c + line[++i];
     else if (c === '|') { cells.push(cell.trim()); cell = ''; } else cell += c;
   }
   cells.push(cell.trim());
@@ -76,8 +76,8 @@ export function portsInUse(readme: string): PortRow[] {
     if (/^#{1,2}\s/.test(line)) break;
     const cells = tableCells(line);
     if (cells.length < 4 || cells[0] !== '') continue;
-    const port = Number(cells[2]!.replace(/`/g, ''));
-    if (Number.isInteger(port) && port > 0) rows.push({ app: cells[1]!.replace(/\\([\\|])/g, '$1'), port });
+    const port = Number(cells[2].replace(/`/g, ''));
+    if (Number.isInteger(port) && port > 0) rows.push({ app: cells[1].replace(/\\([\\|])/g, '$1'), port });
   }
   return rows;
 }
