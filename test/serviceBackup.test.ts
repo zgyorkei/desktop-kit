@@ -337,6 +337,24 @@ describe('the daily backup on this PC', () => {
     expect(Object.keys(state().collections[entries])).toEqual(['e1']);
   });
 
+  it('keeps the copy before a mass drop of the account\'s own documents a large price history hides from the writer\'s count', async () => {
+    for (let s = 3; s <= 8; s++) f.put(`sets/s${s}`, { userId: UID, setNumber: `1049${s}`, status: 'planned' });
+    for (let r = 4; r <= 150; r++) f.put(`sets/s1/priceHistory/r${r}`, { date: '2026-11-10', createdAt: { ts: '2026-11-10T04:00:00Z' } });
+    const b = start();
+    at(16);
+    await tick();
+    expect(Object.keys(state().collections.sets)).toHaveLength(8);
+    // 6 of the 8 sets leave: a mass drop of the own documents, but about 6 of 160 documents, under the writer's own threshold
+    for (let s = 3; s <= 8; s++) f.delete(`sets/s${s}`);
+    at(17);
+    await tick();
+    const kept = b.status().lastDone!.keptBeforeDrop!;
+    expect(kept).toMatch(/^backup\/before-drop-\d{8}-\d{6}\.json$/);
+    expect(Object.keys((JSON.parse(fs.readFileSync(path.join(folder(), kept), 'utf8')) as SyncCopy).collections.sets)).toHaveLength(8);
+    expect(Object.keys(state().collections.sets)).toEqual(['s1', 's2']);
+    expect(log.lines.some((l) => l.includes('dropped 6 of'))).toBe(true);
+  });
+
   it('counts only the account\'s own documents for that: a set leaving with its history is no mass drop', async () => {
     for (let r = 4; r <= 30; r++) f.put(`sets/s2/priceHistory/r${r}`, { date: '2026-11-10', createdAt: { ts: '2026-11-10T04:00:00Z' } });
     const b = start();

@@ -1120,8 +1120,10 @@ export default {
   changed, each with the server's time in that field) is read whole once and then only its newer documents. First
   reads of subcollections stop starting after 10,000 reads a run (`budget`), so a big account is copied over a few
   days; the status says how many wait.
-- **A mass drop:** nobody is there to confirm one, so when more than max(3, 10%) of the account's top-level documents
-  go at once, the copy before is kept for good as `backup/before-drop-<stamp>.json` and the new one written.
+- **A mass drop:** nobody is there to confirm one, so when more than max(3, 10%) of the account's own documents
+  (those in the collections the spec names, not a queried document's subcollections) go at once, the copy before is
+  kept for good as `backup/before-drop-<stamp>.json` and the new one written, whatever the writer's own count of every
+  document says.
 - **Its status:** `GET /status` (the store, the account, the last run and the last good one, the newest daily file's
   day) and `GET /files` (the copies, newest first, with their counts); no folder of this PC is in either.
 

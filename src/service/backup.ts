@@ -199,15 +199,20 @@ export function startServiceBackup(ctx: Pick<ServiceContext, 'dataDir' | 'every'
       const own = ownCollections(spec);
       const { copy, pending } = await readCopyRest(reader, { source: { ...store, uid }, ...spec }, { previous, budget: o.budget ?? BACKUP_READ_BUDGET, now: now() });
       signal.throwIfAborted();
+      // The drop is measured on the account's own documents, before the writer sees the copy: the writer's own check
+      // counts every document, subcollections included, so a large priceHistory can hide a drop of sets from it (the
+      // copy is then written with no hold at all), and a hold of it says nothing about the own documents.
       let keptBeforeDrop: string | undefined;
-      const put = w.put(copy);
-      if (put.held) {
-        if (previous && massDrop(inCollections(previous, own), inCollections(copy, own)).hold) {
+      if (previous) {
+        const drop = massDrop(inCollections(previous, own), inCollections(copy, own));
+        if (drop.hold) {
           keptBeforeDrop = await w.saveNamed('drop', previous);
-          ctx.log.warn(`the account dropped ${put.held.removed} of ${put.held.total} documents; the copy before it is kept as ${keptBeforeDrop}`);
+          ctx.log.warn(`the account dropped ${drop.removed} of ${drop.total} documents; the copy before it is kept as ${keptBeforeDrop}`);
         }
-        w.confirmHeld();
       }
+      // The writer holds a copy that drops more than max(3, 10%) of everything it counts: nobody is here to answer, so
+      // it is confirmed (what it drops that the own documents do not show are the subcollections, which go with their parent).
+      if (w.put(copy).held) w.confirmHeld();
       await w.flush();
       const st = w.status();
       if (st.error) throw new Error(st.error);
