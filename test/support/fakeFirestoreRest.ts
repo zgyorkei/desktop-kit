@@ -30,6 +30,18 @@ const cmpTs = (a: [number, number], b: [number, number]) => a[0] - b[0] || a[1] 
 const scalar = (v: Rest | undefined): unknown =>
   v === undefined ? undefined : 'stringValue' in v ? v.stringValue : 'integerValue' in v ? Number(v.integerValue) : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue : v;
 
+/** A response whose body fails to read: HTML in place of JSON, or a stream that errors after its first bytes. */
+function unreadableAnswer({ kind, status = 200 }: { kind: 'not-json' | 'reset'; status?: number }): Response {
+  if (kind === 'not-json') return new Response('<html><body>Bad gateway</body></html>', { status, headers: { 'Content-Type': 'text/html' } });
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"documents":[{"name":'));
+      controller.error(new TypeError('terminated', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) }));
+    },
+  });
+  return new Response(stream, { status, headers: { 'Content-Type': 'application/json' } });
+}
+
 interface FieldFilter { field: { fieldPath: string }; op: string; value: Rest }
 interface Order { field: { fieldPath: string } }
 
@@ -38,6 +50,11 @@ export class FakeFirestoreRest {
   readonly requests: Array<{ method: string; url: string; body?: unknown; auth?: string }> = [];
   /** Answers every request with this, while set (status and Firestore's error body). */
   failWith: { status: number; error: { status: string; message: string } } | null = null;
+  /**
+   * Answers the requests whose URL matches `url` with a body that cannot be read, while set: a page that is not JSON
+   * ('not-json', a proxy's page) or a read that breaks off while it streams ('reset'). The status is 200 unless given.
+   */
+  unreadable: { url: RegExp; kind: 'not-json' | 'reset'; status?: number } | null = null;
 
   put(path: string, data: Record<string, unknown>): void {
     this.docs.set(path, Object.fromEntries(Object.entries(data).map(([k, v]) => [k, rest(v)])));
@@ -57,13 +74,9 @@ export class FakeFirestoreRest {
     return { name: `${DB}/documents/${path}`, fields: this.docs.get(path), createTime: '2026-11-01T00:00:00Z', updateTime: '2026-11-01T00:00:00Z' };
   }
 
-  /** fetch, as the reader calls it: the answer is made at once, and a throw while making it rejects the promise. */
-  readonly fetch: typeof fetch = (input, init) =>
-    new Promise<Response>((resolve) => {
-      resolve(this.answer(input, init));
-    });
+  readonly fetch: typeof fetch = (input, init) => Promise.resolve(this.answer(input, init));
 
-  private answer(input: RequestInfo | URL, init?: RequestInit): Response {
+  private answer(input: Parameters<typeof fetch>[0], init: RequestInit | undefined): Response {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
@@ -71,6 +84,8 @@ export class FakeFirestoreRest {
     this.requests.push({ method, url, ...(body ? { body } : {}), ...(auth ? { auth } : {}) });
     const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
     if (this.failWith) return json(this.failWith.status, { error: { code: this.failWith.status, ...this.failWith.error } });
+    const broken = this.unreadable;
+    if (broken && broken.url.test(url)) return unreadableAnswer(broken);
     if (!url.startsWith(BASE)) return json(404, { error: { code: 404, status: 'NOT_FOUND', message: 'The database (default) does not exist for project other' } });
     const [rawPath, search] = url.slice(BASE.length).replace(/^\//, '').split('?');
     const at = decodeURIComponent(rawPath ?? '');
@@ -84,7 +99,8 @@ export class FakeFirestoreRest {
         startAt?: { values: Rest[]; before: boolean };
         limit?: number;
       };
-      const coll = parent ? `${parent}/${q.from[0].collectionId}` : q.from[0].collectionId;
+      const collectionId = q.from[0].collectionId;
+      const coll = parent ? `${parent}/${collectionId}` : collectionId;
       const filters = q.where?.fieldFilter ? [q.where.fieldFilter] : (q.where?.compositeFilter?.filters ?? []).map((f) => f.fieldFilter);
       const matches = (fields: Record<string, Rest>) =>
         filters.every((f) => {

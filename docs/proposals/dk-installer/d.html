@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DK.INSTALL.DESIGN D: the service's own page</title>
+<style>
+  :root { --bg:#1d2321; --card:#252d2a; --line:#3a4540; --fg:#e4e8e3; --dim:#aab5ae; --head:#b9d3a8; --acc:#7fa86a; --warn:#c9b98a; --code:#121614; --codefg:#dfe8d8; --bad:#d08a7a; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f3f5f1; --card:#fff; --line:#cfd8cc; --fg:#1f2a24; --dim:#56655c; --head:#3d6b2c; --acc:#4c8a36; --warn:#8a6d1a; --code:#eef2ea; --codefg:#1f2a24; --bad:#a3392a; } }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--fg); margin: 0; padding: 22px 40px 60px; line-height: 1.5; max-width: 1080px; }
+  nav { font-size: 12.5px; color: var(--dim); margin-bottom: 8px; }
+  nav a { color: var(--head); text-decoration: none; margin-right: 12px; }
+  nav a:hover { text-decoration: underline; }
+  nav a.here { color: var(--fg); font-weight: 600; }
+  h1 { font-size: 22px; margin: 4px 0 6px; }
+  h2 { font-size: 16.5px; margin: 28px 0 8px; color: var(--head); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  h3 { font-size: 14px; margin: 16px 0 4px; color: var(--head); }
+  p { margin: 6px 0; }
+  p.lead { color: var(--dim); font-size: 14.5px; }
+  code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.8px; }
+  pre { background: var(--code); color: var(--codefg); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; margin: 6px 0; overflow-x: auto; font: 12.8px/1.45 Consolas, "Cascadia Mono", monospace; }
+  pre.screen { background: #0c0f0e; color: #cfe6c8; border-color: #2c3733; }
+  pre.screen b { color: #f0e2a0; font-weight: 600; }
+  pre.screen i { color: #8fa89a; font-style: normal; }
+  table { border-collapse: collapse; margin: 8px 0; font-size: 13px; width: 100%; }
+  td, th { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { color: var(--head); font-weight: 600; background: var(--card); }
+  .glance td:first-child { width: 190px; color: var(--head); font-weight: 600; }
+  .where { font-size: 12.5px; color: var(--dim); margin: 2px 0 0; }
+  .note { font-size: 13px; color: var(--warn); }
+  .weak { border-left: 3px solid var(--bad); padding: 2px 12px; background: var(--card); margin: 8px 0; font-size: 13.5px; }
+  .good { border-left: 3px solid var(--acc); padding: 2px 12px; background: var(--card); margin: 8px 0; font-size: 13.5px; }
+  ul, ol { margin: 6px 0; padding-left: 22px; }
+  li { margin: 3px 0; }
+  .tag { display: inline-block; font-size: 11.5px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; color: var(--dim); margin-left: 6px; }
+  /* the mock of the browser window: fixed colours, it is another program's page */
+  .win { border: 1px solid #6b776f; border-radius: 8px; overflow: hidden; margin: 10px 0; background: #f6f7f5; color: #1f2a24; font-size: 12.5px; box-shadow: 0 2px 10px #0006; }
+  .win .bar { background: #dfe3dd; padding: 6px 10px; display: flex; gap: 10px; align-items: center; }
+  .win .dots { color: #8a948d; letter-spacing: 3px; }
+  .win .addr { flex: 1; background: #fff; border: 1px solid #b9c2b6; border-radius: 12px; padding: 2px 12px; font: 12px Consolas, "Cascadia Mono", monospace; color: #333; }
+  .win .pg { padding: 6px 16px 14px; }
+  .win .top { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 8px 0 2px; }
+  .win .top b { font-size: 16px; }
+  .win h5 { margin: 12px 0 4px; font-size: 13.5px; color: #2f5a22; }
+  .win table { font-size: 12px; margin: 4px 0; background: #fff; }
+  .win td, .win th { border: 1px solid #d3d9d0; padding: 3px 7px; }
+  .win th { background: #eef2ea; color: #2f5a22; }
+  .win .mbtn { display: inline-block; border: 1px solid #6c8f5b; background: #e6f0df; border-radius: 4px; padding: 0 9px; margin-right: 4px; font-size: 11.5px; white-space: nowrap; }
+  .win .mbtn.dim { border-color: #bbb; background: #eee; color: #888; }
+  .win .pill { display: inline-block; border-radius: 9px; padding: 0 8px; font-size: 11px; border: 1px solid; white-space: nowrap; }
+  .win .pill.ok { color: #2f6b1f; border-color: #7fa86a; background: #eaf5e4; }
+  .win .pill.warn { color: #8a6d1a; border-color: #c9b98a; background: #faf3dc; }
+  .win .pill.miss { color: #a3392a; border-color: #d9a79d; background: #fbe9e5; }
+  .win .box { border: 1px solid #b9c2b6; background: #fff; padding: 0 8px; font: 11.5px Consolas, "Cascadia Mono", monospace; display: inline-block; min-width: 250px; }
+  .win .log { background: #121614; color: #cfe6c8; font: 11.5px/1.4 Consolas, "Cascadia Mono", monospace; padding: 6px 10px; white-space: pre; overflow-x: auto; border-radius: 4px; margin: 4px 0; }
+  .win .radio { display: block; margin: 1px 0; }
+  .toast { width: 400px; max-width: 100%; background: #2b2b2b; color: #fff; font: 12.5px "Segoe UI", sans-serif; padding: 12px 14px; border-radius: 8px; margin: 8px 0; border: 1px solid #555; box-shadow: 0 2px 10px #0006; }
+  .toast b { display: block; font-size: 13px; margin-bottom: 3px; }
+  .toast .src { color: #aaa; font-size: 11.5px; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<nav><a href="index.html">Index and the pick</a><a href="a.html">A. Guided node setup</a><a href="b.html">B. setup.cmd</a><a href="c.html">C. Unsigned exe</a><a class="here" href="d.html">D. The service's own page</a></nav>
+
+<h1>D. The service's own page <span class="tag">http://127.0.0.1:47380/setup</span></h1>
+<p class="lead">No new program on the PC: the service that already runs gets a setup page and a small update helper. Once the service is up (stage 1), <code>node bin/desktop-kit-service.mjs setup</code> opens a page in your browser, on that PC. Each app is a row with buttons (Install, Update, switch off). The lease role is a choice, each key is a path box. It is design A's engine with a mouse in front of it, and the only design that stays useful after the first day: a fifth app, a changed role and a newer tag are all done in the same place.</p>
+
+<table class="glance">
+<tr><td>You run on a fresh mini PC</td><td>Stage 1 first (the README's lines, or design B's file cut down to its first four steps), then one command: <code>node C:\desktop-kit\bin\desktop-kit-service.mjs setup</code>. The rest is clicks and path boxes in the browser <i>on that PC</i> (its own screen, or an RDP session).</td></tr>
+<tr><td>Needs first</td><td>Git, Node.js 22 or newer, and desktop-kit cloned at a tag and built. D cannot do this part: the page is served by the service it would be installing.</td></tr>
+<tr><td>New code</td><td>The setup routes in the service, the page's script and style as two plain files, the action runner (the same one design A needs, behind an API instead of prompts), <code>bin/desktop-kit-update.mjs</code> (the helper), the daily tag check. About 1200 to 1800 lines (my guess, not measured), plus a manifest in each app.</td></tr>
+<tr><td>The unsigned rule</td><td>The README's "no packaged exe and no installer" stands: nothing is packaged, nothing to sign. What does not stand is a different README rule: <code>/control</code> answers no page. See section 6.</td></tr>
+<tr><td>Asks for keys</td><td>A path box per key file. A secret value is never typed into the page: there is no field for one.</td></tr>
+<tr><td>Updates</td><td>A daily tag check on each PC, a badge on the page and a tray balloon where the tray is on, and an Update button that starts a detached helper.</td></tr>
+</table>
+
+<h2>1. What you run on a fresh mini PC</h2>
+<h3>Stage 1: get the service running at all</h3>
+<p>The README's lines, as they are today (in PowerShell; the winget packages may show their own administrator prompt):</p>
+<pre>winget install --id Git.Git -e
+winget install --id OpenJS.NodeJS.LTS -e</pre>
+<p class="where">Then a new window, so Git and Node are on its PATH. The newest tag is <code>v0.2.0</code> today.</p>
+<pre>git clone https://github.com/zgyorkei/desktop-kit.git C:\desktop-kit
+git -C C:\desktop-kit checkout v0.2.0
+cd C:\desktop-kit
+npm ci
+npm run build</pre>
+<p class="where">Or design B's <code>setup.cmd base</code>, which is those steps (winget, Git, Node, clone, tag, build) and stops. D does not choose between them: it starts where either ends.</p>
+
+<h3>Stage 2: the page</h3>
+<pre>node C:\desktop-kit\bin\desktop-kit-service.mjs setup</pre>
+<p class="where"><code>setup</code> starts the service in the background if it is not running (autostart is still off), opens a setup window for 30 minutes, makes a one-time token, and has Windows open your default browser at the address below. It also prints the address, in case no browser opens.</p>
+<pre class="screen">desktop-kit service v0.2.0   MINI-PC   running (started just now)
+Setup is open for 30 minutes, for this PC only.
+
+Opening your browser at:
+  <b>http://127.0.0.1:47380/setup#t=Qm3xV9...</b>   <i>(one use, valid 10 minutes)</i>
+
+No browser here? Paste that address into one on this PC.
+`setup close` ends the window early.</pre>
+<p class="where">A mini PC with no screen: open an RDP session to it and use the browser there. The service listens on 127.0.0.1 only (the README's first rule), so no other PC can open this page, and D adds no way to.</p>
+
+<h3>What the browser window looks like (mini PC, after the first app)</h3>
+<div class="win">
+<div class="bar"><span class="dots">&bull;&bull;&bull;</span><div class="addr">http://127.0.0.1:47380/setup</div></div>
+<div class="pg">
+<div class="top"><b>desktop-kit setup</b><span>MINI-PC</span><span>kit v0.2.0</span><span class="pill warn">v0.3.0 is available</span></div>
+
+<h5>1. This machine</h5>
+<span class="radio">(&bull;) the mini PC: holds the leases, preferred</span>
+<span class="radio">( ) my own PC: takes over while the mini PC is off</span>
+<span class="radio">( ) one machine: solo, it always holds every lease</span>
+<div style="margin-top:4px">Folder for the apps <span class="box" style="min-width:90px">C:\</span> &nbsp; [ ] tray icons (the mini PC has no use for them)</div>
+
+<h5>2. Apps</h5>
+<table>
+<tr><th>App</th><th>Folder</th><th>State</th><th>Services</th><th></th></tr>
+<tr><td>Rawe Ceek</td><td>C:\rawe_ceek</td><td><span class="pill ok">installed</span> up to date</td><td>rawe-ceek-daily <span class="pill ok">on</span> &nbsp; rawe-ceek-local <span class="pill warn">on, no key</span></td><td><span class="mbtn">Update</span><span class="mbtn dim">Switch off</span></td></tr>
+<tr><td>BrickBudget</td><td>C:\budget-tracker</td><td><span class="pill miss">not installed</span></td><td>bt-shops, bt-prices, bt-tray, bt-magazines</td><td><span class="mbtn">Install</span></td></tr>
+<tr><td>SmakMal</td><td>C:\smakmal</td><td><span class="pill miss">not installed</span></td><td>sm-reminders <i>(sm-claude: not on a mini PC)</i></td><td><span class="mbtn">Install</span></td></tr>
+<tr><td>Brick Tracker</td><td>C:\lego-tracker</td><td><span class="pill miss">not installed</span></td><td>backup, lookup, prices</td><td><span class="mbtn">Install</span></td></tr>
+</table>
+
+<h5>3. Variables <span style="font-weight:normal;color:#56655c">(names and states only: no value is ever shown)</span></h5>
+<table>
+<tr><th>Name</th><th>For</th><th>State</th><th></th></tr>
+<tr><td>RAWE_CEEK_LOCAL_KEY</td><td>rawe-ceek-local</td><td><span class="pill miss">missing</span> secret: you set it</td><td><span class="mbtn">Copy the line to run</span></td></tr>
+<tr><td>RAWE_CEEK_FIREBASE_KEY_FILE</td><td>rawe-ceek-daily</td><td><span class="pill ok">set</span></td><td></td></tr>
+<tr><td>BRICKBUDGET_CRON_SECRET</td><td>bt-prices</td><td><span class="pill warn">set in Windows, not seen by the running service</span></td><td><span class="mbtn">How to restart</span></td></tr>
+</table>
+
+<h5>4. Lease keys <span style="font-weight:normal;color:#56655c">(a path, not the key)</span></h5>
+<table>
+<tr><th>App</th><th>Key file</th><th>Lease now</th></tr>
+<tr><td>rawe-ceek</td><td><span class="box">D:\keys\rawe-ceek.json</span> <span class="mbtn">Add</span></td><td><span class="pill ok">holder: MINI-PC (this PC)</span></td></tr>
+<tr><td>brickbudget</td><td><span class="box"></span> <span class="mbtn dim">Add</span></td><td>no key yet</td></tr>
+</table>
+
+<h5>Activity</h5>
+<div class="log">14:02:11  rawe_ceek     git clone https://github.com/zgyorkei/rawe_ceek.git C:\rawe_ceek ... ok
+14:02:19  rawe_ceek     services add C:\rawe_ceek\service\rawe-ceek-daily.mjs --on ... ok
+14:02:20  rawe_ceek     services add C:\rawe_ceek\service\rawe-ceek-local.mjs --on ... ok
+14:02:21  rawe_ceek     origins add https://rawe-ceek.vercel.app ... ok
+14:02:31  lease         lease app add rawe-ceek D:\keys\rawe-ceek.json ... ok</div>
+<div style="margin-top:8px"><span class="mbtn">Stop the service, then start it from a new window</span><span class="mbtn">Done: close the setup window</span></div>
+</div>
+</div>
+<p class="where">Every button shows the commands it will run first (the plan), and a click runs them, one at a time, with the output streaming into Activity. The page is plain HTML with one script file of its own; it loads nothing from outside.</p>
+
+<h3>The balloon, on a PC where the tray is on</h3>
+<div class="toast"><div class="src">desktop-kit service</div><b>A newer version is available</b>v0.3.0 is out (this PC runs v0.2.0). Open the setup page to update.</div>
+<p class="where">It is a balloon through the tray the service already has (<code>ctx.tray</code>), sent once per new tag. Where the tray is off (the mini PC), the notice is the badge on this page and a line in <code>status</code>; nothing is mailed or pushed anywhere.</p>
+
+<h2>2. What it does, in order</h2>
+<ol>
+<li><b>Open.</b> <code>setup</code> asks the running service (with the CLI token from <code>control.json</code>, as <code>stop</code> and <code>reload</code> do) to open the window, then opens the browser. The service makes a 32-byte random token, keeps only its hash in memory, and the address carries it after a <code>#</code>.</li>
+<li><b>Exchange.</b> The page's script reads the token from the address, removes it from the address bar, and posts it once. The service answers with a session id that lives only in the page's memory. A reload of the page loses it: run <code>setup</code> again for a new link.</li>
+<li><b>Look.</b> The page asks for the state (checkouts, services, variables as names and states, lease, newest tag) and draws the four blocks. The state is read from the service's own settings and the real checkouts, not from a file of its own.</li>
+<li><b>Do.</b> Install on a row is the same sequence as design A's: clone (or reuse a checkout already there and fast-forward it), the manifest's install lines, <code>services add &lt;module&gt; --on</code> for each service, <code>origins add</code>. Role and keys call <code>lease firestore</code>, <code>lease app add</code>, <code>lease preferred on</code>. Plain variables are set with Windows' own <code>setx</code>.</li>
+<li><b>Restart.</b> A variable set with <code>setx</code> is seen only by processes started afterwards, and the running service started before. The page says so and does not pretend: it stops the service and shows the one line to run in a <i>new</i> window, with a Copy button. After the next sign-in the Startup shortcut does it by itself. Untested idea: restart through the autostart shortcut with <code>explorer.exe</code>, so that Explorer's refreshed environment is used, which would make the button one click.</li>
+<li><b>Done.</b> The window closes on Done, on <code>setup close</code>, after 30 minutes without a request, or when the service stops. Then <code>/setup</code> answers 404.</li>
+</ol>
+
+<h2>3. Which apps and services it sets up</h2>
+<table>
+<tr><th>App</th><th>Repo (github.com/zgyorkei)</th><th>Lease id</th><th>Service modules</th><th>Site origin</th><th>Install lines</th></tr>
+<tr><td>Rawe Ceek</td><td>rawe_ceek</td><td>rawe-ceek</td><td>rawe-ceek-daily (leased), rawe-ceek-local (local)</td><td>https://rawe-ceek.vercel.app</td><td>none beyond the checkout</td></tr>
+<tr><td>BrickBudget</td><td>budget-tracker</td><td>brickbudget</td><td>bt-shops, bt-prices, bt-tray, bt-magazines</td><td>https://brickbudget.gykovacszoltan.hu</td><td>none</td></tr>
+<tr><td>SmakMal</td><td>smakmal</td><td>smakmal</td><td>sm-reminders (leased); sm-claude (local, your PC only)</td><td>its Vercel address, asked in a box</td><td>sm-claude: <code>npm install</code>, <code>npm run build:service</code></td></tr>
+<tr><td>Brick Tracker</td><td>lego-tracker</td><td>lego-tracker</td><td>backup, lookup, prices</td><td>https://lego.gykovacszoltan.hu</td><td><code>npm ci</code>, <code>npm --prefix service ci</code></td></tr>
+</table>
+<p class="where">The page lists the apps from a short catalog in desktop-kit (a name and a repository address each), because an app that is not cloned yet has no manifest to read. Each row's services, variables and install lines come from the app's manifest after the clone (the index shows one), or from desktop-kit as well if you choose that in the questions.</p>
+
+<h2>4. How it asks for keys</h2>
+<ul>
+<li><b>Key files</b> (the lease keys, <code>RAWE_CEEK_FIREBASE_KEY_FILE</code>, <code>BRICK_TRACKER_FIRESTORE_KEY_FILE</code>): a text box that takes a pasted path ("Copy as path" in Explorer, quotes accepted). A browser never reveals the full path of a file it picks, so there is no file chooser, only the box. The page sends the <i>path</i>. The service checks that the file exists and is outside every repository, and <code>lease app add</code> reads it and copies it into the profile, as the README says today. The page never sees the file's content.</li>
+<li><b>Secret values</b> (<code>RAWE_CEEK_LOCAL_KEY</code>, the two cron secrets, <code>GEMINI_API_KEY</code>): there is no field for one, so none can arrive. A row shows the state only, and "Copy the line to run" puts <code>[Environment]::SetEnvironmentVariable('NAME', '&lt;the value&gt;', 'User')</code>, with the placeholder, on the clipboard for you to paste into your own window.</li>
+<li><b>How a state is known.</b> The service checks whether the name exists in its own environment (the value is not read into anything), and <code>reg query HKCU\Environment /v NAME</code> for its exit code only. Together they give: set, missing, or set in Windows but not seen by the running service.</li>
+<li><b>After the keys are in,</b> the page offers to delete each downloaded key file (the README says to). Nothing is deleted without the click.</li>
+</ul>
+
+<h2>5. The lease and the preferred machine</h2>
+<ul>
+<li>The role choice at the top decides it, as in A. <b>Mini PC:</b> <code>lease firestore</code>, a key box per app, <code>lease preferred on</code>, tray off. <b>Your own PC:</b> the same without <code>preferred</code>, tray on. <b>Solo:</b> <code>lease solo</code>, with a red note that two machines on solo both run every daily job.</li>
+<li>The lease column is live, from <code>/health</code>: holder, standby, or no key. This is the one design where you see, in one place and after the fact, which machine holds which app.</li>
+<li><b>Moving your own PC off <code>solo</code>:</b> pick "my own PC" after the mini PC has its keys in. The expected answer in the column is standby, held by MINI-PC. <code>holder</code> there means the mini PC is not on the shared lease yet, and the page says so.</li>
+<li>An app with no key keeps its leased services at <code>unconfigured</code>, and its row says so in words; "done" is never shown for it.</li>
+</ul>
+
+<h2>6. The security design, and the README's <code>/control</code> rule</h2>
+<p>This is the part that costs D something the other three do not pay: a route that clones repositories, runs <code>npm ci</code> and sets user variables is something a web page must never be able to reach. The README's line about <code>/control</code> (CLI only, POST only, the token from <code>control.json</code>, refuse any request from a page) stays exactly as it is. D adds one new route family, <code>/setup/api/*</code>, and that family is the <b>only exception</b>: it answers a page, but only the service's own page, only while a setup window is open, and only with a session from the one-time token. The page never receives the control token. The README sentence would read "refuse any request from a page, except the setup page's own calls to <code>/setup/api</code>".</p>
+<table>
+<tr><th>What could go wrong</th><th>What the design does</th></tr>
+<tr><td>A web page you visit calls <code>/setup/api</code> from your own browser (CSRF)</td><td>Every call needs the session id in a custom header, so a cross-origin page needs a preflight, and <code>/setup/*</code> sends no CORS headers at all (stricter than the rest of the service). It needs <code>Origin</code> equal to the service's own address and <code>Sec-Fetch-Site: same-origin</code>. Every change is POST with a JSON body. No cookie is used, so the browser attaches nothing by itself.</td></tr>
+<tr><td>DNS rebinding</td><td>The existing <code>Host</code> check (127.0.0.1:port or localhost:port only) runs before any route.</td></tr>
+<tr><td>Someone reads the token</td><td>It sits after the <code>#</code>, which a browser never sends to a server, so it is in no request line, no log and no <code>Referer</code> (<code>Referrer-Policy: no-referrer</code> anyway). It is valid once and for 10 minutes, and the session lives in memory only. A program that can read your browser or <code>control.json</code> already has your rights, as it does for <code>/control</code> today.</td></tr>
+<tr><td>Another user on the same PC</td><td>127.0.0.1 is machine-wide, so another sign-in could reach the port. Without the token it gets only the empty page shell, and the window is closed by default.</td></tr>
+<tr><td>The page asks the service to run any command</td><td>There is no command line in the API. A request names an action and its parameters, and each is checked: repository addresses only from the catalog, folders only under the chosen root, variable names only from the manifests, key paths outside every repository. Each step is a program with an argument list, never a shell string.</td></tr>
+<tr><td>A manifest is code (install lines run <code>npm ci</code>, whose scripts run)</td><td>The page shows the commands before each Install and runs nothing without the click. It is the same trust you give <code>npm ci</code> in the app's own README, for four repositories that are yours.</td></tr>
+<tr><td>A secret passes through the page</td><td>No field takes one, the API refuses any property it does not know, rows show names and states, and the log goes through the kit's existing redaction.</td></tr>
+<tr><td>The page is left open</td><td>30 minutes without a request, Done, <code>setup close</code> or a service stop closes the window and drops the session.</td></tr>
+</table>
+<p class="where">Served with <code>Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'</code>, <code>Cache-Control: no-store</code> and <code>X-Content-Type-Options: nosniff</code>; the script and the style are separate files so that no inline code is needed.</p>
+
+<h2>7. Updating to a newer tag</h2>
+<ul>
+<li><b>The check.</b> Once a day, at a minute outside the daily jobs' hours (not 04:00 to 05:30), the service runs <code>git ls-remote --tags</code> on the kit's origin with your own Git (any sign-in is Git's) and compares the newest tag with the checked-out one. It keeps the answer in <code>update.json</code> in the profile: a tag and a time, no secret. It runs on both PCs.</li>
+<li><b>The notice.</b> The badge at the top of the page, a line in <code>status</code>, and a balloon where the tray is on. Nothing updates by itself: the daily check only looks.</li>
+<li><b>The update.</b> Update shows the plan (<code>stop</code>, fetch the tags, check out the tag, <code>npm ci</code>, build, <code>start</code>, then each app's <code>git pull --ff-only</code> and install lines if a lockfile changed), and a click starts <code>bin/desktop-kit-update.mjs</code> as a detached child with an argument list. It is a file in the repository, not one written at run time. It imports only node built-ins, all at the top, so the checkout replacing it while it runs does no harm (design B's batch file cannot promise that).</li>
+<li><b>If it fails.</b> The helper checks the previous tag out again, runs <code>npm ci</code> and the build, and starts the service. It writes <code>update-result.json</code> (ok, or the failing step and the last 40 lines, redacted), which the page shows when it comes back.</li>
+<li><b>Going back.</b> The page remembers the previous tag and offers "Go back to v0.2.0".</li>
+<li><b>Your own PC.</b> It runs from the checkout where you work. The helper refuses a checkout with local changes, or one that is not on <code>main</code> or a tag, and says why; you update that one by hand, as today. The mini PC is the machine this is for.</li>
+</ul>
+
+<h2>8. How it stands with "no packaged exe and no installer"</h2>
+<div class="good">The README's sentence stands: no exe, no package, nothing to sign, the service is still plain node from a clone. The setup page is part of the service, not an installer. The rule that does change is the <code>/control</code> one in section 6, and that one is a rule about the service's security, not about packaging.</div>
+
+<h2>9. The hard rules, one by one</h2>
+<table>
+<tr><th>Rule</th><th>In this design</th></tr>
+<tr><td>A secret only from a user variable or a key file path</td><td>Key-file paths only, handed to <code>lease app add</code>; no field takes a secret value; a secret row shows a state only.</td></tr>
+<tr><td>No DPAPI, Credential Manager, keytar, another program's secrets</td><td>None used. <code>reg query</code> is run for its exit code and the value is dropped. Git's own sign-in is Git's.</td></tr>
+<tr><td>No <code>-ExecutionPolicy Bypass</code></td><td>The service starts no PowerShell for this. <code>setx</code>, <code>reg</code>, <code>git</code>, <code>npm</code> and node are plain programs.</td></tr>
+<tr><td>No script written to %TEMP% and run</td><td>No script file is written. The update helper is a file in the repository, run with node and an argument list.</td></tr>
+<tr><td>7-Zip 26.03 or newer only for packaging</td><td>Nothing is packaged.</td></tr>
+<tr><td>No browser with a debugging port</td><td>Windows opens your default browser at the address, with no flags. The page's tests use Playwright's own launch over a pipe, never a debugging port.</td></tr>
+</table>
+
+<h2>10. What it costs, and what is weak</h2>
+<div class="good"><b>Strong:</b> the friendliest of the four after day one: a mouse, live state, the lease holder in one place, add-an-app and update without remembering a command, and a plan before every action. It shares its engine with A, so what is tested for one is tested for both.</div>
+<div class="weak"><b>Weak, first:</b> it is the largest new attack surface of the four. A, B and C open no port; D adds a route that can clone, build and set variables. The list in section 6 is real, but a mistake in one check turns into "a web page runs commands on your PC". It needs the most careful tests (a hostile-page test, a rebinding test), and a review of its own before it is trusted.</div>
+<div class="weak"><b>Weak, second:</b> it does not solve the empty PC. Stage 1 is the hard part of a fresh mini PC, and D leaves it to the README's lines or to design B's first four steps. On a PC where the service already runs, it is the best; on a PC where nothing runs, it is not there yet.</div>
+<div class="weak"><b>Weak, third:</b> a variable set from the page is not seen by the service that is running, and the page can only say so (the restart line in a new window, or the next sign-in). A mini PC with no screen means RDP to use the page at all, and its update notice is seen only when you look.</div>
+<p class="where">Size: large (routes, the page, the action runner shared with A, the helper, the daily check, the manifests, a README rewrite of two paragraphs, and the hostile-page tests). Untested here: the explorer.exe restart idea, Windows opening the default browser on a fragment address from a background service started at sign-in (session 0 is not a problem for a user-level autostart, but it was not tried), and the helper's rollback on a failed <code>npm ci</code>.</p>
+
+<nav style="margin-top:30px"><a href="index.html">Back to the index and the pick</a></nav>
+</body>
+</html>

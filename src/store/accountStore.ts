@@ -13,7 +13,7 @@ import { localDay, readJsonFile, rotateDailyBackup, writeFileAtomic, writeFileAt
 // The app's reducer decides what changes; this keeps it on disk and tells the page. It writes after a quiet second,
 // one write at a time, yesterday's file backed up before the day's first write; it never replaces a copy that shows
 // something with one that shows nothing unless the app says the user emptied it; changes are coalesced into one
-// 'change' event. Never imports Electron, so it is tested under plain Node; nothing logs (the app gets `warn`).
+// 'change' event. Plain Node, tested as it is; nothing logs (the app gets `warn`).
 
 /** A Google account's id (the ID token's sub): digits only, so it is safe as a folder name. */
 export const isGoogleSub = (sub: unknown): sub is string => typeof sub === 'string' && /^[0-9]{1,64}$/.test(sub);

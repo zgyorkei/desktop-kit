@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DK.INSTALL.DESIGN C: a small unsigned exe</title>
+<style>
+  :root { --bg:#1d2321; --card:#252d2a; --line:#3a4540; --fg:#e4e8e3; --dim:#aab5ae; --head:#b9d3a8; --acc:#7fa86a; --warn:#c9b98a; --code:#121614; --codefg:#dfe8d8; --bad:#d08a7a; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f3f5f1; --card:#fff; --line:#cfd8cc; --fg:#1f2a24; --dim:#56655c; --head:#3d6b2c; --acc:#4c8a36; --warn:#8a6d1a; --code:#eef2ea; --codefg:#1f2a24; --bad:#a3392a; } }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--fg); margin: 0; padding: 22px 40px 60px; line-height: 1.5; max-width: 1080px; }
+  nav { font-size: 12.5px; color: var(--dim); margin-bottom: 8px; }
+  nav a { color: var(--head); text-decoration: none; margin-right: 12px; }
+  nav a:hover { text-decoration: underline; }
+  nav a.here { color: var(--fg); font-weight: 600; }
+  h1 { font-size: 22px; margin: 4px 0 6px; }
+  h2 { font-size: 16.5px; margin: 28px 0 8px; color: var(--head); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  h3 { font-size: 14px; margin: 16px 0 4px; color: var(--head); }
+  p { margin: 6px 0; }
+  p.lead { color: var(--dim); font-size: 14.5px; }
+  code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.8px; }
+  pre { background: var(--code); color: var(--codefg); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; margin: 6px 0; overflow-x: auto; font: 12.8px/1.45 Consolas, "Cascadia Mono", monospace; }
+  pre.screen { background: #0c0f0e; color: #cfe6c8; border-color: #2c3733; }
+  pre.screen b { color: #f0e2a0; font-weight: 600; }
+  pre.screen i { color: #8fa89a; font-style: normal; }
+  table { border-collapse: collapse; margin: 8px 0; font-size: 13px; width: 100%; }
+  td, th { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { color: var(--head); font-weight: 600; background: var(--card); }
+  .glance td:first-child { width: 190px; color: var(--head); font-weight: 600; }
+  .where { font-size: 12.5px; color: var(--dim); margin: 2px 0 0; }
+  .note { font-size: 13px; color: var(--warn); }
+  .weak { border-left: 3px solid var(--bad); padding: 2px 12px; background: var(--card); margin: 8px 0; font-size: 13.5px; }
+  .good { border-left: 3px solid var(--acc); padding: 2px 12px; background: var(--card); margin: 8px 0; font-size: 13.5px; }
+  ul, ol { margin: 6px 0; padding-left: 22px; }
+  li { margin: 3px 0; }
+  .tag { display: inline-block; font-size: 11.5px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; color: var(--dim); margin-left: 6px; }
+  .dlg { width: 440px; max-width: 100%; background: #1b3a5c; color: #fff; font-family: "Segoe UI", sans-serif; font-size: 13px; padding: 16px 18px; border-radius: 2px; margin: 8px 0; }
+  .dlg h4 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }
+  .dlg .btns { text-align: right; margin-top: 14px; }
+  .dlg .btn { display: inline-block; border: 1px solid #fff8; padding: 3px 14px; margin-left: 8px; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<nav><a href="index.html">Index and the pick</a><a href="a.html">A. Guided node setup</a><a href="b.html">B. setup.cmd</a><a class="here" href="c.html">C. Unsigned exe</a><a href="d.html">D. The service's own page</a></nav>
+
+<h1>C. A small unsigned exe <span class="tag">desktop-kit-setup.exe</span></h1>
+<p class="lead">One file to double-click on an empty PC: no clone and no Git or Node first. The exe is a bootstrapper: it does the stage the user picked for the SKB installer (check winget, install Git and Node.js), fetches desktop-kit at the newest tag, builds it, and then hands over to design A's setup program inside the clone for the apps, the keys and the lease. Nothing of the setup logic is frozen into the exe, so it rarely has to change.</p>
+
+<table class="glance">
+<tr><td>You run on a fresh mini PC</td><td>Download or copy <code>desktop-kit-setup.exe</code>, compare its SHA-256, double-click it (1 file; the questions come in its console window).</td></tr>
+<tr><td>Needs first</td><td>Nothing but Windows with winget. The exe installs Git and Node.js itself.</td></tr>
+<tr><td>New code</td><td>Design A's setup program (this design builds it too) plus a bootstrapper script of roughly 150 lines, built into a Node single-executable (SEA) by a new <code>npm run build:setup-exe</code>. About 80 MB because it is <code>node.exe</code> plus the script (my estimate; not built here).</td></tr>
+<tr><td>The unsigned rule</td><td><b>Breaks the README's sentence</b> "no packaged exe and no installer". It does follow the user's decision of 2026-10-22 (the apps' installers are unsigned), with the Windows consequences below.</td></tr>
+<tr><td>Asks for keys</td><td>As A: key file paths only, in the console window, or <code>--key</code> or an answers file.</td></tr>
+<tr><td>Updates</td><td>The exe's <code>update</code> word runs the clone's own setup (A's <code>update</code>). A new exe is not needed for a new tag.</td></tr>
+</table>
+
+<h2>1. What you run on a fresh mini PC</h2>
+<p>Get the exe from the tag's release page on GitHub, or copy it from a USB stick. A copy from the stick carries no web-origin mark; a browser download does. Then, in PowerShell, next to the file, compare the hash with the one printed on the release page (<code>SHA256SUMS</code>):</p>
+<pre>Get-FileHash .\desktop-kit-setup.exe -Algorithm SHA256</pre>
+<p>Then double-click it (or run it from a window, which keeps the output on screen after it ends):</p>
+<pre>.\desktop-kit-setup.exe</pre>
+<p class="where">What Windows shows the first time, roughly: the exe has no publisher, so SmartScreen warns. "More info", then "Run anyway".</p>
+<div class="dlg"><h4>Windows protected your PC</h4>Microsoft Defender SmartScreen prevented an unrecognized app from starting. Running this app might put your PC at risk.<br><br>App: desktop-kit-setup.exe<br>Publisher: Unknown publisher<div class="btns"><span class="btn">Run anyway</span><span class="btn">Don't run</span></div></div>
+
+<h3>What the window looks like (mini PC)</h3>
+<pre class="screen">desktop-kit-setup 0.2.0   (bootstraps desktop-kit v0.2.0, newest tag v0.2.0)
+
+<b>Base</b>
+  winget ........ found 1.9.25200
+  Git ........... missing, installing with winget   <i>(Windows may ask for administrator rights)</i>
+  Node.js ....... missing, installing with winget
+  desktop-kit ... downloading the v0.2.0 source archive from github.com/zgyorkei/desktop-kit
+                  folder [C:\desktop-kit]:
+                  npm ci ... ok     npm run build ... ok
+
+<b>Hand over</b>
+  Running   node C:\desktop-kit\bin\desktop-kit-setup.mjs --from-exe
+
+  <i>(from here the screens of design A: this PC's role, the apps, the variables,
+   the key file paths, the plan, "Go ahead? [y/N]")</i>
+
+  ...
+  Set the four missing variables (the lines are above), open a NEW window and run
+  desktop-kit-setup.exe finish        <i>(or: node C:\desktop-kit\bin\desktop-kit-setup.mjs finish)</i></pre>
+
+<h2>2. What it does, in order</h2>
+<ol>
+<li><b>Base (the exe's own part).</b> <code>winget</code> present? <code>winget install --id Git.Git -e</code> and <code>winget install --id OpenJS.NodeJS.LTS -e</code> where Git or Node 22 is missing. Then desktop-kit's tag as a source archive over HTTPS (the README already says the tarball needs no git and no SSH key), unpacked with Node's own code, never a shell and never 7-Zip. <code>npm ci</code>, <code>npm run build</code>. It runs the new programs by their full paths, because its own PATH is stale.</li>
+<li><b>Hand over</b> to <code>bin/desktop-kit-setup.mjs --from-exe</code> in the unpacked folder. That is design A's program: the same questions, plan, steps and <code>finish</code>. Because the program at the tag is the one that sets up that tag, the exe and the apps never fall out of step. (A tarball has no <code>.git</code>, so the setup turns the folder into a clone with <code>git init</code> and <code>git fetch</code> of the tag, as its first step, so that A's <code>update</code> works afterwards.)</li>
+<li><b>Finish and verify,</b> as in A: the service is started from a new window so that it sees the variables.</li>
+</ol>
+
+<h2>3. Which apps and services it sets up</h2>
+<p>The same as A and B, read from the manifests by A's program:</p>
+<table>
+<tr><th>App</th><th>Repo (github.com/zgyorkei)</th><th>Lease id</th><th>Service modules</th><th>Site origin</th></tr>
+<tr><td>Rawe Ceek</td><td>rawe_ceek</td><td>rawe-ceek</td><td>rawe-ceek-daily (leased), rawe-ceek-local (local)</td><td>https://rawe-ceek.vercel.app</td></tr>
+<tr><td>BrickBudget</td><td>budget-tracker</td><td>brickbudget</td><td>bt-shops, bt-prices, bt-tray, bt-magazines</td><td>https://brickbudget.gykovacszoltan.hu</td></tr>
+<tr><td>SmakMal</td><td>smakmal</td><td>smakmal</td><td>sm-reminders (leased); sm-claude (local, your PC only)</td><td>its Vercel address, asked</td></tr>
+<tr><td>Brick Tracker</td><td>lego-tracker</td><td>lego-tracker</td><td>backup, lookup, prices</td><td>https://lego.gykovacszoltan.hu</td></tr>
+</table>
+
+<h2>4. How it asks for keys</h2>
+<ul>
+<li>The same as A: a path per key file, in the console window (drag the file in, or "Copy as path"); the program never opens the key, it hands the path to <code>lease app add</code>.</li>
+<li>Secret values are never asked. A console prompt in an exe could hide typed text, which batch cannot, but the rule is that a secret comes only from a variable you set yourself, so this design does not take one either. The exe checks the names exist and prints the lines to run.</li>
+<li>The exe takes no key as a command-line argument either: a path or a name of a variable that holds a path, nothing else, because arguments land in the process list.</li>
+</ul>
+
+<h2>5. The lease and the preferred machine</h2>
+<p>As A: the role question (mini PC, own PC, solo) sets <code>lease firestore</code> or <code>solo</code>, one <code>lease app add</code> per app, <code>preferred on</code> on the mini PC only, <code>tray off</code> there, and the last screen shows each app's role (<code>standby</code> held by MINI-PC is the right answer on your own PC). The exe adds nothing here; it is the way in.</p>
+
+<h2>6. Updating to a newer tag</h2>
+<pre>C:\desktop-kit\desktop-kit-setup.exe update
+node C:\desktop-kit\bin\desktop-kit-setup.mjs update --check</pre>
+<ul>
+<li>The exe copies itself into the kit folder on first run (a plain file copy, so it is findable). Its <code>update</code> word starts A's <code>update</code> with the clone's node, so the real work, its plan screen and <code>--check</code> are A's.</li>
+<li>A <b>new exe</b> is needed only if the bootstrap itself changes (winget's package ids, the archive URL). The exe then says "this exe is older than the setup in the clone: get the one from the tag's release page".</li>
+<li>The exe does not update itself and no feed is run: that would be a second unsigned download that replaces a program, which the README's update module handles with care for the apps and which is more than a bootstrapper should do.</li>
+</ul>
+
+<h2>7. How it stands with "no packaged exe and no installer"</h2>
+<div class="weak">It is the one design that contradicts the README's sentence, so the README's "The local service" opening would be rewritten to say: a setup exe exists, it is unsigned by the user's decision of 2026-10-22, and the service itself is still plain node.</div>
+<p>What the unsigned exe means in practice, so the user can weigh it:</p>
+<ul>
+<li><b>SmartScreen</b> warns once per download ("Unknown publisher"), as drawn above. A copy from a USB stick does not trigger it.</li>
+<li><b>Defender's heuristics</b> are touchier about a fresh unsigned exe that installs software and starts <code>npm</code> than about a text file. A false positive is plausible and not testable from here.</li>
+<li><b>A managed or locked-down PC</b> (AppLocker, Windows Defender Application Control, a work laptop) can refuse it outright. The mini PC is presumably the user's own; his own PC and any future work machine are not.</li>
+<li><b>Integrity</b> is a SHA-256 on a web page and GitHub's HTTPS: no signature, nothing a PC can check by itself.</li>
+</ul>
+
+<h2>8. The hard rules, one by one</h2>
+<table>
+<tr><th>Rule</th><th>In this design</th></tr>
+<tr><td>A secret only from a user variable or a key file path</td><td>Key-file paths only; secrets only checked for existence; no key on the command line.</td></tr>
+<tr><td>No DPAPI, Credential Manager, keytar, another program's secrets</td><td>None used by the exe or by A's program. Git's own sign-in is Git's.</td></tr>
+<tr><td>No <code>-ExecutionPolicy Bypass</code></td><td>The exe starts no PowerShell. Winget, git, npm, setx are plain programs.</td></tr>
+<tr><td>No script written to %TEMP% and run</td><td>The exe unpacks the source archive into the folder you chose (default <code>C:\desktop-kit</code>), never into %TEMP%. A Node SEA runs from memory and extracts nothing. (A 7-Zip self-extractor was <i>not</i> chosen for this reason: it unpacks into %TEMP% by default.)</td></tr>
+<tr><td>7-Zip 26.03 or newer only for packaging</td><td>The release step packs <code>desktop-kit-setup.exe</code> and <code>SHA256SUMS</code> only with <code>C:\Program Files\7-Zip\7z.exe</code>, through the kit's existing version guard (<code>src/packaging/sevenZip.ts</code>). The SEA build itself needs no 7-Zip.</td></tr>
+<tr><td>No browser with a debugging port</td><td>No browser is started.</td></tr>
+</table>
+<p class="where">Signing: the kit's packaging already drops a signing variable "with a line saying so". The new build script would do the same.</p>
+
+<h2>9. What it costs, and what is weak</h2>
+<div class="good"><b>Strong:</b> the shortest fresh-PC story: one file, no Git, no Node, no PATH fiddling, no batch quoting traps, a real program with real error handling and tests. It composes with A: nothing in the setup is frozen in the exe.</div>
+<div class="weak"><b>Weak:</b> the contradiction with the README, the SmartScreen and Defender friction above, an 80 MB file for a 150-line job, and a build and release step that does not exist today (SEA with <code>postject</code> on Node 22, or <code>node --build-sea</code> on a newer Node; neither has been tried here). The exe is the least inspectable of the four: nobody reads a binary before running it.</div>
+<p class="where">Size: large (A's program, the bootstrapper, the SEA build, the release asset and hash step, the README rewrite). Variant kept for the comment box: the same bootstrapper written in Go, 6 to 9 MB, as the SKB installer's bootstrapper is drawn, at the price of a second language and a second copy of the bootstrap logic.</p>
+
+<nav style="margin-top:30px"><a href="index.html">Back to the index and the pick</a></nav>
+</body>
+</html>

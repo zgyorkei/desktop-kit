@@ -23,7 +23,7 @@ export class DriveError extends Error {
   }
 }
 
-/** An access token for drive.appdata; `refresh` asks for a new one (the old one was refused). desktop-kit/google-signin's GoogleSession.accessToken is one. */
+/** An access token for drive.appdata; `refresh` asks for a new one (the old one was refused). */
 export type TokenSource = (opts: { refresh: boolean }) => Promise<string>;
 
 export interface DriveClient {

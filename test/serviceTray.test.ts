@@ -7,14 +7,14 @@ import {
   DEFAULT_MENU, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, addOrigin, asciiJson, checkEntries, defineService,
   loadOpenApp, loadSettings, memoryLogger, parseSettings, powershellPath, readTrayState, removeTrayApp, setTrayApp, setTrayOn,
   startServiceHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, updateSettings, type AutostartControl,
-  type ServiceContext, type ServiceHost, type ServiceHostOptions, type TrayAppState, type TrayAutostart, type TrayChild, type TrayEntry,
-  type TrayView,
+  type ServiceContext, type ServiceHost, type ServiceHostOptions, type TrayAppState, type TrayChild, type TrayEntry, type TrayView,
 } from '../src/service/index.ts';
 import { main } from '../src/service/cli.ts';
 
 // CHROME.TRAY: the tray of the local service, the user's pick A (an icon per app, always while the service runs; a
-// left click opens the app, the menu: Open, quick actions, changes waiting, Pause timed jobs, Hide; no Quit). The
-// PowerShell host and pwa-kit's openApp are fakes here: no icon is drawn and no browser is started.
+// left click opens the app, the default menu: Open, quick actions, services' entries, changes waiting, Pause timed
+// jobs, Hide; no Quit unless the app reports its own menu with one, CHROME.LT.TRAY-MENU). The PowerShell host and
+// pwa-kit's openApp are fakes here: no icon is drawn and no browser is started.
 
 const APP = 'lego-tracker';
 const APP_ID = 'abcdefghijklmnopabcdefghijklmnop';
@@ -104,16 +104,17 @@ async function startTray(home: string, o: Partial<ServiceHostOptions> = {}) {
 function fakeAutostart(on = false) {
   const sets: boolean[] = [];
   let fail = false;
-  const auto: TrayAutostart = {
-    on: () => on,
+  const auto: AutostartControl = {
+    get: () => on,
     set: (next) => { if (fail) throw new Error('powershell.exe is not there'); sets.push(next); on = next; },
   };
   return { auto, sets, failing: () => { fail = true; } };
 }
 
-async function startTrayWith(home: string, autostart: TrayAutostart) {
+/** The host's own autostart is the tray's Start with Windows (the service's start at sign-in, shared with ctx.tray.autostart). */
+async function startTrayWith(home: string, autostart: AutostartControl) {
   const f = fakes();
-  const { host, log } = await startHost(home, { tray: { spawn: f.spawn, openApp: f.openApp, platform: 'win32', restartDelayMs: 10, autostart } });
+  const { host, log } = await startHost(home, { autostart, tray: { spawn: f.spawn, openApp: f.openApp, platform: 'win32', restartDelayMs: 10 } });
   return { host, log, f };
 }
 
@@ -215,6 +216,18 @@ describe('the tray view', () => {
     expect(trayMenu('X', state()).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide']);
     expect(DEFAULT_MENU).not.toContain('quit');
     expect(DEFAULT_MENU).not.toContain('autostart');
+  });
+
+  it('shows the services\' entries only where an app\'s own menu names `services`', () => {
+    const entries = { 'bt-tray': [{ id: 'check', text: 'Check' }] };
+    const named = trayMenu('Brick Tracker', state({ menu: ['open', '-', 'services', '-', 'quit'] }), entries);
+    expect(named.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'svc:bt-tray:check', '-', 'quit']);
+    // named twice, placed once; a custom menu without it shows none (its README note)
+    const twice = trayMenu('Brick Tracker', state({ menu: ['services', 'open', 'services'] }), entries);
+    expect(twice.map((i) => (i.sep ? '-' : i.id))).toEqual(['svc:bt-tray:check', 'open']);
+    const none = trayMenu('Brick Tracker', state({ menu: ['open', 'quit'] }), entries);
+    expect(none.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', 'quit']);
+    expect(DEFAULT_MENU).toContain('services');
   });
 
   it('puts the services\' entries between the quick actions and Changes waiting, ids svc:<service>:<id>, a check box with its state', () => {
@@ -582,7 +595,7 @@ describe('the tray in the service', () => {
     expect(a.sets.length).toBe(before);
   });
 
-  it('asks the app\'s windows to close on Quit and hides its icon until the app opens again; the service runs on', async () => {
+  it('asks the app\'s windows to close on Quit, then quits it as ServiceTray.quit does: the icon stays with "(quit)", the jobs are held, Open or a window ends it', async () => {
     const home = trayHome('Brick Tracker');
     const { host, f } = await startTrayWith(home, fakeAutostart().auto);
     const h = f.spawned[0];
@@ -593,16 +606,27 @@ describe('the tray in the service', () => {
     h.say(`{"app":"${APP}","click":"quit"}`);
     await until(() => page.text().includes('data: {"id":"quit"}'), 'the quit event');
     expect(page.text()).toContain('event: action');
-    expect(h.last()?.visible).toBe(false);
-    expect(host.tray.status().apps[APP]).toMatchObject({ quit: true });
+    expect(host.tray.status().apps[APP]).toMatchObject({ quit: true, hidden: false });
+    expect(host.tray.quit(APP)).toBe(true);
+    expect(host.tray.held(APP)).toBe(true);
+    expect(h.last()).toMatchObject({ visible: true, tip: 'Brick Tracker: 0 new (none) (quit)' });
     expect(f.opened).toEqual([]);
-    // the window closes: still no icon; the app opens again: the icon is back
+    expect(readTrayState(home)[APP]).toMatchObject({ quit: true });
+    // the window closes: still quit, the icon still there; Open from the tray ends it
     page.close();
     await until(() => !host.tray.status().apps[APP].open, 'the page to go');
-    expect(h.last()?.visible).toBe(false);
+    expect(h.last()?.visible).toBe(true);
+    expect(host.tray.status().apps[APP].quit).toBe(true);
+    h.say(`{"app":"${APP}","click":"open"}`);
+    await until(() => f.opened.length === 1, 'the app to open');
+    expect(host.tray.status().apps[APP].quit).toBe(false);
+    expect(host.tray.held(APP)).toBe(false);
+    expect(h.last()?.tip).toBe('Brick Tracker: 0 new (none)');
+    // quit again, with no window open: a window of the app opening ends it too
+    h.say(`{"app":"${APP}","click":"quit"}`);
+    await until(() => host.tray.status().apps[APP].quit, 'the app to be quit');
     const again = await events(host.port);
     await until(() => host.tray.status().apps[APP].open, 'the page to connect again');
-    expect(h.last()?.visible).toBe(true);
     expect(host.tray.status().apps[APP].quit).toBe(false);
     again.close();
     // an app whose menu has no Quit is not quit by a stray click
@@ -610,6 +634,23 @@ describe('the tray in the service', () => {
     h.say(`{"app":"${APP}","click":"quit"}`);
     await wait(30);
     expect(host.tray.status().apps[APP].quit).toBe(false);
+  });
+
+  it('puts the services\' entries on an app\'s own menu where it names `services`, none while the app is quit', async () => {
+    const home = trayHome('Brick Tracker');
+    updateSettings(home, (s) => { s.services['bt-tray'] = { on: true }; });
+    const def = defineService({ name: 'bt-tray', app: APP, kind: 'local', start: (c) => { c.tray.setEntries([{ id: 'check', text: 'Check wishlist prices now' }]); } });
+    const f = fakes();
+    const { host } = await startHost(home, { definitions: [def], autostart: fakeAutostart().auto, tray: { spawn: f.spawn, openApp: f.openApp, platform: 'win32', restartDelayMs: 10 } });
+    const h = f.spawned[0];
+    h.boot();
+    const ids = () => (h.last()?.menu ?? []).map((i) => (i.sep ? '-' : i.id));
+    await until(() => ids().includes('svc:bt-tray:check'), 'the service\'s entry');
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: ['open', '-', 'services', '-', 'autostart', 'quit'] }), { origin: VERCEL });
+    expect(ids()).toEqual(['open', '-', 'svc:bt-tray:check', '-', 'autostart', 'quit']);
+    h.say(`{"app":"${APP}","click":"quit"}`);
+    await until(() => host.tray.status().apps[APP].quit, 'the app to be quit');
+    expect(ids()).toEqual(['open', '-', 'autostart', 'quit']);
   });
 
   it('ends the host and the pages\' streams when the service stops', async () => {
@@ -713,17 +754,40 @@ describe('a service on the tray menu', () => {
     expect(n.text.endsWith('...')).toBe(true);
   });
 
-  it('sends no balloon for an empty or blank text (the host would end on it), and the next real one still goes', async () => {
-    const { h, ctx } = await startSvc();
+  // Skinner, blocking: NotifyIcon.ShowBalloonTip throws on an empty text, the tick's catch ends the host's thread, every app's icon goes
+  // and one of TRAY_RESTARTS is used up. A blank text sends no balloon, and the host script skips one as a second guard.
+  it('sends no balloon for an empty or blank text, keeps the host running, and still sends a normal one', async () => {
+    const { h, f, ctx, log } = await startSvc();
     h.boot();
-    const before = h.written.length;
-    ctx.tray.notify('3 new deals', '');
-    ctx.tray.notify('3 new deals', '   ');
-    expect(h.written.length).toBe(before);
-    expect(h.messages().filter((m) => m.notify !== undefined)).toEqual([]);
-    ctx.tray.notify('3 new deals', 'Koln');
-    expect(h.written.length).toBe(before + 1);
-    expect(h.messages().at(-1)).toEqual({ notify: { app: APP, title: '3 new deals', text: 'Koln' } });
+    const sent = h.written.length;
+    ctx.tray.notify('BrickBudget', '');
+    ctx.tray.notify('BrickBudget', '   ');
+    ctx.tray.notify('BrickBudget', ' \t\r\n ');
+    ctx.tray.notify('', '');
+    expect(h.written.length).toBe(sent);
+    expect(h.messages().some((m) => m.notify !== undefined)).toBe(false);
+    expect(log.lines.some((l) => /no balloon sent: its text is empty/.test(l))).toBe(true);
+    // the host is not ended, killed or started again
+    await wait(60);
+    expect(h.ended).toBe(false);
+    expect(h.killed).toBe(false);
+    expect(h.exited).toBe(false);
+    expect(f.spawned.length).toBe(1);
+    // a normal balloon still goes out, and so does one whose text has spaces around it
+    ctx.tray.notify('BrickBudget', 'Prices checked');
+    expect(h.messages().at(-1)).toEqual({ notify: { app: APP, title: 'BrickBudget', text: 'Prices checked' } });
+    ctx.tray.notify('BrickBudget', '  padded  ');
+    expect(h.messages().at(-1)).toEqual({ notify: { app: APP, title: 'BrickBudget', text: 'padded' } });
+    expect(h.written.length).toBe(sent + 2);
+  });
+
+  it('skips a blank balloon in the host script too, so a bad line never ends the host thread', () => {
+    const balloon = TRAY_SCRIPT.match(/function Balloon\(\$j\) \{.*?ShowBalloonTip\(/)?.[0] ?? '';
+    expect(balloon).toContain('[string]::IsNullOrWhiteSpace([string]$j.text)');
+    // the guard comes before the call that throws
+    expect(balloon.indexOf('IsNullOrWhiteSpace')).toBeGreaterThan(0);
+    expect(balloon.indexOf('IsNullOrWhiteSpace')).toBeLessThan(balloon.indexOf('ShowBalloonTip'));
+    expect(balloon).toMatch(/IsNullOrWhiteSpace\(\[string\]\$j\.text\)\) \{ return \}/);
   });
 
   it('tells the window events: the first window opens, the last one closes; stopping the service tells nobody', async () => {

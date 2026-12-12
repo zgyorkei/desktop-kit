@@ -28,7 +28,7 @@ export {
 export {
   docPathOf, fieldsToPlain, firestoreReader, latestTime, leaseFirestoreOf, readCopyRest, restToPlain, timestampParts, timestampText,
   type CopyQuery, type CopyQueryOptions, type CopyRead, type FilterValue, type FirestoreReader, type FirestoreReaderOptions,
-  type ReadCopyOptions, type ReadDoc, type RestCopySpec, type SubcollectionSpec,
+  type LeaseFirestoreOptions, type ReadCopyOptions, type ReadDoc, type RestCopySpec, type SubcollectionSpec,
 } from './firestore-copy';
 export {
   BACKUP_AT, BACKUP_CHECK_MS, BACKUP_KEPT, BACKUP_NOT_SET_UP, BACKUP_NO_ACCOUNT, BACKUP_READ_BUDGET, BACKUP_RETRY_MS,
@@ -51,8 +51,7 @@ export {
 export { SHORTCUT_FILE, SHORTCUT_PS, autostartShortcut, hostAutostart, startupFolder, type Shortcut } from './autostart';
 export {
   DEFAULT_MENU, MENU_MAX, MENU_TOKEN, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, Tray, asciiJson, checkEntries, loadOpenApp,
-  powershellPath, readTrayState, spawnTrayHost, startupShortcut, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip,
-  trayView,
-  type TrayAction, type TrayAppState, type TrayAppStatus, type TrayAutostart, type TrayChild, type TrayLauncher, type TrayMenuItem, type TrayOptions,
-  type TrayReport, type TraySpawn, type TrayView,
+  powershellPath, readTrayState, spawnTrayHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView,
+  type TrayAction, type TrayAppState, type TrayAppStatus, type TrayChild, type TrayLauncher, type TrayMenuItem, type TrayOptions, type TrayReport,
+  type TraySpawn, type TrayView,
 } from './tray';

@@ -203,13 +203,14 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   let port = 0;
   let stopping = false;
   // started once the server listens (a host that fails to start leaves no tray behind)
-  const tray = new Tray({ ...(o.tray || {}), home, log: log.child('tray') });
-  const trayOn = o.tray !== false;
-  // start at sign-in as a service can switch it: the host's own (`run` passes the Startup shortcut), none in the cases
+  // start at sign-in as a service can switch it: the host's own (`run` passes the Startup shortcut), none in the cases;
+  // the tray's own Start with Windows (CHROME.LT.TRAY-MENU) is the same switch, unless the tray options name another
   const autostart: AutostartControl = o.autostart ?? {
     get: () => false,
     set: () => { throw new Error('this host has no autostart'); },
   };
+  const tray = new Tray({ autostart, ...(o.tray || {}), home, log: log.child('tray') });
+  const trayOn = o.tray !== false;
 
   let queue: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {

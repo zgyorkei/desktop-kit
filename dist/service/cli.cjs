@@ -1,0 +1,3483 @@
+"use strict";
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// src/service/cli.ts
+var cli_exports = {};
+__export(cli_exports, {
+  leaseKeyFile: () => leaseKeyFile,
+  main: () => main
+});
+module.exports = __toCommonJS(cli_exports);
+
+// node_modules/tsup/assets/cjs_shims.js
+var getImportMetaUrl = () => typeof document === "undefined" ? new URL(`file:${__filename}`).href : document.currentScript && document.currentScript.tagName.toUpperCase() === "SCRIPT" ? document.currentScript.src : new URL("main.js", document.baseURI).href;
+var importMetaUrl = /* @__PURE__ */ getImportMetaUrl();
+
+// src/service/cli.ts
+var import_node_child_process3 = require("child_process");
+var import_node_fs8 = __toESM(require("fs"), 1);
+var import_node_http2 = __toESM(require("http"), 1);
+var import_node_path8 = __toESM(require("path"), 1);
+var import_node_url5 = require("url");
+
+// src/service/autostart.ts
+var import_node_child_process = require("child_process");
+var import_node_fs = __toESM(require("fs"), 1);
+var import_node_os = __toESM(require("os"), 1);
+var import_node_path = __toESM(require("path"), 1);
+var import_node_url = require("url");
+var SHORTCUT_FILE = "desktop-kit service.lnk";
+var serviceBin = () => import_node_path.default.join(import_node_path.default.resolve(import_node_path.default.dirname((0, import_node_url.fileURLToPath)(importMetaUrl)), "..", ".."), "bin", "desktop-kit-service.mjs");
+var startupFolder = (appData) => import_node_path.default.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
+function autostartShortcut(node, bin, appData) {
+  return {
+    file: import_node_path.default.join(startupFolder(appData), SHORTCUT_FILE),
+    target: node,
+    args: `"${bin}" start`,
+    dir: import_node_path.default.dirname(import_node_path.default.dirname(bin)),
+    windowStyle: 7,
+    description: "desktop-kit local service (desktop-kit-service start)"
+  };
+}
+var SHORTCUT_PS = [
+  "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:DKS_LINK)",
+  "$s.TargetPath = $env:DKS_NODE",
+  "$s.Arguments = $env:DKS_ARGS",
+  "$s.WorkingDirectory = $env:DKS_DIR",
+  "$s.WindowStyle = [int]$env:DKS_STYLE",
+  "$s.Description = $env:DKS_DESC",
+  "$s.Save()"
+].join("; ");
+var appDataOf = (env) => env.APPDATA || import_node_path.default.join(import_node_os.default.homedir(), "AppData", "Roaming");
+function autostartOn(bin, env = process.env, node = process.execPath) {
+  if (process.platform !== "win32") throw new Error("autostart is for Windows; elsewhere use the system's own (a systemd user unit or a login item)");
+  const s = autostartShortcut(node, bin, appDataOf(env));
+  import_node_fs.default.mkdirSync(import_node_path.default.dirname(s.file), { recursive: true });
+  (0, import_node_child_process.execFileSync)("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SHORTCUT_PS], {
+    env: { ...env, DKS_LINK: s.file, DKS_NODE: s.target, DKS_ARGS: s.args, DKS_DIR: s.dir, DKS_STYLE: String(s.windowStyle), DKS_DESC: s.description },
+    stdio: "pipe",
+    windowsHide: true
+  });
+  return s;
+}
+function autostartOff(env = process.env) {
+  const file = import_node_path.default.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
+  if (!import_node_fs.default.existsSync(file)) return false;
+  import_node_fs.default.rmSync(file, { force: true });
+  return true;
+}
+function autostartFile(env = process.env) {
+  const file = import_node_path.default.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
+  return import_node_fs.default.existsSync(file) ? file : null;
+}
+function hostAutostart(bin, env = process.env) {
+  return {
+    get: () => autostartFile(env) !== null,
+    set: (on) => {
+      if (on) autostartOn(bin, env);
+      else autostartOff(env);
+    }
+  };
+}
+
+// src/service/bind.ts
+var LOOPBACK = "127.0.0.1";
+function assertLoopbackHost(host) {
+  if (host !== LOOPBACK) {
+    throw new Error(`desktop-kit/service: refused to listen on ${JSON.stringify(host)}: the service listens on ${LOOPBACK} only`);
+  }
+}
+async function listenLoopback(server, port, host = LOOPBACK) {
+  assertLoopbackHost(host);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`desktop-kit/service: the port ${port} is not a port`);
+  await new Promise((resolve, reject) => {
+    const onError = (err) => {
+      reject(err.code === "EADDRINUSE" ? new Error(`desktop-kit/service: ${LOOPBACK}:${port} is in use (is the service already running?)`) : err);
+    };
+    server.once("error", onError);
+    server.listen({ port, host, exclusive: true }, () => {
+      server.off("error", onError);
+      resolve();
+    });
+  });
+  const a = server.address();
+  if (!a || typeof a === "string" || a.address !== LOOPBACK) {
+    await new Promise((r) => server.close(r));
+    throw new Error(`desktop-kit/service: the server came up on ${JSON.stringify(a)}, not ${LOOPBACK}; closed it`);
+  }
+  return a;
+}
+var INSPECTOR = /(^|\s)--(inspect|inspect-brk|inspect-wait|inspect-port|inspect-publish-uid)(=|\s|$)/;
+function assertNoInspector(execArgv = process.execArgv, nodeOptions = process.env.NODE_OPTIONS ?? "") {
+  const bad = [...execArgv, nodeOptions].find((a) => INSPECTOR.test(` ${a} `));
+  if (bad) throw new Error("desktop-kit/service: refused to run with a Node inspector flag (a debugging port); start it with plain node");
+}
+
+// src/service/profile.ts
+var import_node_crypto2 = require("crypto");
+var import_node_fs3 = __toESM(require("fs"), 1);
+var import_node_os2 = __toESM(require("os"), 1);
+var import_node_path3 = __toESM(require("path"), 1);
+
+// src/store/files.ts
+var import_node_crypto = require("crypto");
+var import_node_fs2 = __toESM(require("fs"), 1);
+var import_node_path2 = __toESM(require("path"), 1);
+var RETRY_CODES = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
+var RETRY_DELAYS_MS = [20, 50, 100, 200, 400, 800, 1e3];
+var isRetryable = (err) => RETRY_CODES.has(err?.code ?? "");
+var tmpName = (file) => `${file}.${(0, import_node_crypto.randomBytes)(6).toString("hex")}.tmp`;
+var sleepSync = (ms) => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+function writeFileAtomicSync(file, data) {
+  import_node_fs2.default.mkdirSync(import_node_path2.default.dirname(file), { recursive: true });
+  const tmp = tmpName(file);
+  const fd = import_node_fs2.default.openSync(tmp, "w");
+  try {
+    import_node_fs2.default.writeFileSync(fd, data);
+    import_node_fs2.default.fsyncSync(fd);
+  } finally {
+    import_node_fs2.default.closeSync(fd);
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      import_node_fs2.default.renameSync(tmp, file);
+      return;
+    } catch (err) {
+      if (!isRetryable(err) || attempt >= RETRY_DELAYS_MS.length) {
+        import_node_fs2.default.rmSync(tmp, { force: true });
+        throw err;
+      }
+      sleepSync(RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+
+// src/service/origins.ts
+var CORS_METHODS = ["GET", "HEAD", "POST"];
+var CORS_HEADERS = ["content-type", "authorization"];
+function normalizeOrigin(origin) {
+  const o = origin.trim();
+  if (o === "*" || o.toLowerCase() === "null") throw new Error(`"${o}" is not allowed: name each app's origin`);
+  let u;
+  try {
+    u = new URL(o);
+  } catch {
+    throw new Error(`${JSON.stringify(o)} is not an origin (scheme://host[:port])`);
+  }
+  if (u.username || u.password || u.search || u.hash || u.pathname !== "/" && u.pathname !== "") {
+    throw new Error(`${JSON.stringify(o)} is not an origin: no path, query or user name`);
+  }
+  if (o.replace(/\/$/, "").toLowerCase() !== u.origin.toLowerCase()) throw new Error(`${JSON.stringify(o)} is not an origin`);
+  if (u.hostname.includes("*")) throw new Error(`${JSON.stringify(o)}: wildcards are not allowed`);
+  if (u.protocol === "https:") return u.origin;
+  if (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost")) return u.origin;
+  throw new Error(`${JSON.stringify(o)} is not https (plain http only on 127.0.0.1 or localhost)`);
+}
+function isLoopbackOrigin(origin) {
+  try {
+    const u = new URL(origin);
+    return u.protocol === "http:" && u.hostname === "127.0.0.1" && u.origin === origin;
+  } catch {
+    return false;
+  }
+}
+function originAllowed(origin, allowed) {
+  if (isLoopbackOrigin(origin)) return true;
+  let canonical;
+  try {
+    canonical = new URL(origin).origin;
+  } catch {
+    return false;
+  }
+  return canonical === origin && allowed.includes(canonical);
+}
+function hostAllowed(host, port) {
+  if (!host) return false;
+  const h = host.toLowerCase();
+  return h === `127.0.0.1:${port}` || h === `localhost:${port}`;
+}
+function checkRequest(req, port, allowed) {
+  if (!hostAllowed(req.headers.host, port)) return { ok: false, status: 403, reason: "Host not allowed" };
+  const origin = req.headers.origin;
+  if (origin !== void 0) {
+    return originAllowed(origin, allowed) ? { ok: true, origin } : { ok: false, status: 403, reason: "Origin not allowed" };
+  }
+  if (req.headers["sec-fetch-site"] === "cross-site") return { ok: false, status: 403, reason: "Origin not allowed" };
+  return { ok: true };
+}
+function corsHeaders(origin) {
+  return origin ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : { Vary: "Origin" };
+}
+function preflightHeaders(req, origin) {
+  const method = String(req.headers["access-control-request-method"] ?? "").toUpperCase();
+  if (!CORS_METHODS.includes(method)) return null;
+  const asked = String(req.headers["access-control-request-headers"] ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  if (asked.some((h) => !CORS_HEADERS.includes(h))) return null;
+  const headers = {
+    ...corsHeaders(origin),
+    "Access-Control-Allow-Methods": CORS_METHODS.join(", "),
+    "Access-Control-Allow-Headers": CORS_HEADERS.join(", "),
+    "Access-Control-Max-Age": "600"
+  };
+  if (String(req.headers["access-control-request-private-network"] ?? "").toLowerCase() === "true") {
+    headers["Access-Control-Allow-Private-Network"] = "true";
+  }
+  return headers;
+}
+
+// src/service/profile.ts
+var APP_ID = /^[a-p]{32}$/;
+var COLOR = /^#[0-9a-fA-F]{6}$/;
+var ICON_FILE = /\.(ico|png)$/i;
+var DEFAULT_PORT = 47380;
+var SETTINGS_FILE = "service.json";
+var CONTROL_FILE = "control.json";
+var NAME = /^[a-z0-9][a-z0-9-]{0,47}$/;
+function assertName(name, what = "service") {
+  if (typeof name !== "string" || !NAME.test(name)) {
+    throw new Error(`desktop-kit/service: the ${what} name ${JSON.stringify(name)} is not lower case letters, digits and hyphens`);
+  }
+}
+function serviceHome(env = process.env) {
+  if (env.DESKTOP_KIT_SERVICE_HOME) return import_node_path3.default.resolve(env.DESKTOP_KIT_SERVICE_HOME);
+  if (process.platform === "win32") {
+    const local = env.LOCALAPPDATA || import_node_path3.default.join(import_node_os2.default.homedir(), "AppData", "Local");
+    return import_node_path3.default.join(local, "desktop-kit", "service");
+  }
+  return import_node_path3.default.join(env.XDG_STATE_HOME || import_node_path3.default.join(import_node_os2.default.homedir(), ".local", "state"), "desktop-kit", "service");
+}
+function repositoryOf(dir) {
+  for (let d = import_node_path3.default.resolve(dir); ; d = import_node_path3.default.dirname(d)) {
+    if (import_node_fs3.default.existsSync(import_node_path3.default.join(d, ".git"))) return d;
+    if (import_node_path3.default.dirname(d) === d) return void 0;
+  }
+}
+function assertOutsideRepository(home) {
+  const repo = repositoryOf(home);
+  if (repo) throw new Error(`desktop-kit/service: the settings folder ${home} is inside the repository ${repo}; it belongs in the user's profile`);
+}
+var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function assertPort(port) {
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535) {
+    throw new Error(`desktop-kit/service: the port ${JSON.stringify(port)} is not a whole number from 1024 to 65535`);
+  }
+}
+var PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+var DATABASE_ID = /^(\(default\)|[a-z][a-z0-9-]{2,61}[a-z0-9])$/;
+function readFirestoreLease(v, warn) {
+  if (!isObject(v)) throw new Error('desktop-kit/service: the lease setting { "firestore": ... } holds no object');
+  const apps = {};
+  for (const [app, e] of Object.entries(isObject(v.apps) ? v.apps : {})) {
+    if (!NAME.test(app) || !isObject(e)) {
+      warn(`ignored the lease entry ${JSON.stringify(app)}`);
+      continue;
+    }
+    if (typeof e.projectId !== "string" || !PROJECT_ID.test(e.projectId)) {
+      warn(`the lease of ${app} names no Firebase project id: it is never held here`);
+      continue;
+    }
+    if (typeof e.keyFile !== "string" || !import_node_path3.default.isAbsolute(e.keyFile)) {
+      warn(`the lease of ${app} names no absolute key file path: it is never held here`);
+      continue;
+    }
+    if (e.databaseId !== void 0 && (typeof e.databaseId !== "string" || !DATABASE_ID.test(e.databaseId))) {
+      warn(`the lease of ${app} names a doubtful database id: it is never held here`);
+      continue;
+    }
+    apps[app] = { projectId: e.projectId, keyFile: e.keyFile, ...typeof e.databaseId === "string" ? { databaseId: e.databaseId } : {} };
+  }
+  return { preferred: v.preferred === true, apps };
+}
+function readLease(v, warn) {
+  if (v === void 0 || v === "none") return "none";
+  if (v === "solo") return "solo";
+  if (isObject(v) && typeof v.module === "string" && import_node_path3.default.isAbsolute(v.module)) return { module: v.module };
+  if (isObject(v) && "firestore" in v) return { firestore: readFirestoreLease(v.firestore, warn) };
+  throw new Error(`desktop-kit/service: the lease setting ${JSON.stringify(v)} is not "none", "solo", { "firestore": ... } or { "module": "<absolute path>" }`);
+}
+function trayAppProblem(e) {
+  if (typeof e.appId !== "string" || !APP_ID.test(e.appId)) return "names no Chrome app id (32 letters a to p)";
+  if (e.name !== void 0 && (typeof e.name !== "string" || e.name.length > 40)) return "names a name that is not text of 40 characters at most";
+  if (e.icon !== void 0 && (typeof e.icon !== "string" || !import_node_path3.default.isAbsolute(e.icon) || !ICON_FILE.test(e.icon))) return "names an icon that is not an absolute .ico or .png path";
+  if (e.color !== void 0 && (typeof e.color !== "string" || !COLOR.test(e.color))) return "names a colour that is not #rrggbb";
+  return void 0;
+}
+function readTray(v, warn) {
+  if (v === void 0) return { on: true, apps: {} };
+  if (!isObject(v)) {
+    warn("ignored the tray setting: it is not an object, so no tray");
+    return { on: false, apps: {} };
+  }
+  const apps = {};
+  for (const [app, e] of Object.entries(isObject(v.apps) ? v.apps : {})) {
+    if (!NAME.test(app) || !isObject(e)) {
+      warn(`ignored the tray entry ${JSON.stringify(app)}`);
+      continue;
+    }
+    const entry = { ...e };
+    const problem = trayAppProblem(entry);
+    if (problem) {
+      warn(`the tray entry of ${app} ${problem}: it has no icon`);
+      continue;
+    }
+    apps[app] = {
+      appId: entry.appId,
+      ...entry.name !== void 0 ? { name: entry.name } : {},
+      ...entry.icon !== void 0 ? { icon: entry.icon } : {},
+      ...entry.color !== void 0 ? { color: entry.color } : {}
+    };
+  }
+  const tray = { on: v.on !== false, apps };
+  if (typeof v.pwaKit === "string" && import_node_path3.default.isAbsolute(v.pwaKit)) tray.pwaKit = v.pwaKit;
+  else if (v.pwaKit !== void 0) warn("ignored the tray's pwaKit folder: it is not an absolute path");
+  return tray;
+}
+var isFirestoreLease = (s) => typeof s === "object" && "firestore" in s;
+function parseSettings(raw, warn = () => {
+}) {
+  if (!isObject(raw)) throw new Error("desktop-kit/service: the settings file does not hold a JSON object");
+  if ("host" in raw && raw.host !== LOOPBACK) {
+    throw new Error(`desktop-kit/service: refused the host ${JSON.stringify(raw.host)} in the settings: the service listens on ${LOOPBACK} only`);
+  }
+  const m = raw.machine;
+  if (!isObject(m) || typeof m.id !== "string" || !m.id || typeof m.name !== "string") {
+    throw new Error("desktop-kit/service: the settings file names no machine");
+  }
+  const port = raw.port ?? DEFAULT_PORT;
+  assertPort(port);
+  const origins = [];
+  for (const o of Array.isArray(raw.origins) ? raw.origins : []) {
+    try {
+      const n = normalizeOrigin(String(o));
+      if (!origins.includes(n)) origins.push(n);
+    } catch (err) {
+      warn(`ignored the origin ${JSON.stringify(o)}: ${err.message}`);
+    }
+  }
+  const services = {};
+  for (const [name, e] of Object.entries(isObject(raw.services) ? raw.services : {})) {
+    if (!NAME.test(name) || !isObject(e)) {
+      warn(`ignored the service entry ${JSON.stringify(name)}`);
+      continue;
+    }
+    const entry = { on: e.on === true };
+    if (typeof e.module === "string" && import_node_path3.default.isAbsolute(e.module)) entry.module = e.module;
+    else if (e.module !== void 0) {
+      warn(`the service ${name} names no absolute module path: it stays off`);
+      entry.on = false;
+    }
+    if (typeof e.app === "string" && NAME.test(e.app)) entry.app = e.app;
+    if (e.kind === "leased" || e.kind === "local") entry.kind = e.kind;
+    services[name] = entry;
+  }
+  return { machine: { id: m.id, name: m.name }, port, origins, services, lease: readLease(raw.lease, warn), tray: readTray(raw.tray, warn) };
+}
+var defaultSettings = () => ({
+  machine: { id: (0, import_node_crypto2.randomUUID)(), name: import_node_os2.default.hostname() },
+  port: DEFAULT_PORT,
+  origins: [],
+  services: {},
+  lease: "none",
+  tray: { on: true, apps: {} }
+});
+var settingsFile = (home) => import_node_path3.default.join(home, SETTINGS_FILE);
+function loadSettings(home, warn) {
+  assertOutsideRepository(home);
+  const file = settingsFile(home);
+  let text2;
+  try {
+    text2 = import_node_fs3.default.readFileSync(file, "utf8");
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+    const fresh = defaultSettings();
+    saveSettings(home, fresh);
+    return fresh;
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text2.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error(`desktop-kit/service: ${file} is not valid JSON; fix or delete it (deleting it turns every service off)`);
+  }
+  return parseSettings(raw, warn);
+}
+function saveSettings(home, settings) {
+  assertOutsideRepository(home);
+  writeFileAtomicSync(settingsFile(home), `${JSON.stringify(settings, null, 2)}
+`);
+}
+function updateSettings(home, change) {
+  const s = loadSettings(home);
+  change(s);
+  saveSettings(home, s);
+  return s;
+}
+var isOn = (settings, name) => settings.services[name]?.on === true;
+function registerService(home, name, entry) {
+  assertName(name);
+  if (entry.module !== void 0 && !import_node_path3.default.isAbsolute(entry.module)) throw new Error("desktop-kit/service: a service module is given by its absolute path");
+  return updateSettings(home, (s) => {
+    const was = s.services[name];
+    s.services[name] = { ...was, ...entry, on: entry.on ?? was?.on ?? false };
+  });
+}
+function unregisterService(home, name) {
+  let had = false;
+  updateSettings(home, (s) => {
+    had = name in s.services;
+    delete s.services[name];
+  });
+  return had;
+}
+function setServiceOn(home, name, on) {
+  return updateSettings(home, (s) => {
+    const e = s.services[name];
+    if (!e) throw new Error(`desktop-kit/service: no service ${name} is registered on this machine`);
+    e.on = on;
+  });
+}
+function addOrigin(home, origin) {
+  const n = normalizeOrigin(origin);
+  updateSettings(home, (s) => {
+    if (!s.origins.includes(n)) s.origins.push(n);
+  });
+  return n;
+}
+var firestoreOf = (s) => isFirestoreLease(s.lease) ? s.lease.firestore : { preferred: false, apps: {} };
+function setFirestoreLease(home) {
+  return updateSettings(home, (s) => {
+    s.lease = { firestore: firestoreOf(s) };
+  });
+}
+function setLeaseApp(home, app, entry) {
+  assertName(app, "app");
+  if (!PROJECT_ID.test(entry.projectId)) throw new Error(`desktop-kit/service: ${JSON.stringify(entry.projectId)} is not a Google Cloud project id`);
+  if (!import_node_path3.default.isAbsolute(entry.keyFile)) throw new Error("desktop-kit/service: the key file is given by its absolute path");
+  if (entry.databaseId !== void 0 && !DATABASE_ID.test(entry.databaseId)) {
+    throw new Error(`desktop-kit/service: ${JSON.stringify(entry.databaseId)} is not a Firestore database id`);
+  }
+  return updateSettings(home, (s) => {
+    const f = firestoreOf(s);
+    f.apps[app] = { projectId: entry.projectId, keyFile: entry.keyFile, ...entry.databaseId ? { databaseId: entry.databaseId } : {} };
+    s.lease = { firestore: f };
+  });
+}
+function removeLeaseApp(home, app) {
+  let was;
+  updateSettings(home, (s) => {
+    if (!isFirestoreLease(s.lease)) return;
+    was = s.lease.firestore.apps[app];
+    delete s.lease.firestore.apps[app];
+  });
+  return was;
+}
+function setLeasePreferred(home, preferred) {
+  return updateSettings(home, (s) => {
+    if (!isFirestoreLease(s.lease)) throw new Error('desktop-kit/service: the preferred machine is a setting of the shared lease; set "lease firestore" first');
+    s.lease.firestore.preferred = preferred;
+  });
+}
+function removeOrigin(home, origin) {
+  let n;
+  try {
+    n = normalizeOrigin(origin);
+  } catch {
+    n = origin;
+  }
+  let had = false;
+  updateSettings(home, (s) => {
+    had = s.origins.includes(n);
+    s.origins = s.origins.filter((o) => o !== n);
+  });
+  return had;
+}
+var trayOf = (s) => s.tray ??= { on: true, apps: {} };
+function setTrayOn(home, on) {
+  return updateSettings(home, (s) => {
+    trayOf(s).on = on;
+  });
+}
+function setTrayApp(home, app, entry) {
+  assertName(app, "app");
+  const problem = trayAppProblem(entry);
+  if (problem) throw new Error(`desktop-kit/service: the tray entry of ${app} ${problem}`);
+  return updateSettings(home, (s) => {
+    trayOf(s).apps[app] = {
+      appId: entry.appId,
+      ...entry.name !== void 0 ? { name: entry.name } : {},
+      ...entry.icon !== void 0 ? { icon: entry.icon } : {},
+      ...entry.color !== void 0 ? { color: entry.color } : {}
+    };
+  });
+}
+function removeTrayApp(home, app) {
+  let had = false;
+  updateSettings(home, (s) => {
+    const t = trayOf(s);
+    had = app in t.apps;
+    delete t.apps[app];
+  });
+  return had;
+}
+function setTrayPwaKit(home, folder) {
+  if (folder !== void 0 && !import_node_path3.default.isAbsolute(folder)) throw new Error("desktop-kit/service: the pwa-kit folder is given by its absolute path");
+  return updateSettings(home, (s) => {
+    const t = trayOf(s);
+    if (folder === void 0) delete t.pwaKit;
+    else t.pwaKit = folder;
+  });
+}
+
+// src/service/define.ts
+function assertDefinition(d) {
+  if (typeof d !== "object" || d === null) throw new Error("desktop-kit/service: a service definition is an object");
+  const def = d;
+  assertName(def.name);
+  assertName(def.app, "app");
+  if (def.kind !== "leased" && def.kind !== "local") {
+    throw new Error(`desktop-kit/service: the service ${def.name} declares the kind ${JSON.stringify(def.kind)}, not "leased" or "local"`);
+  }
+  if (typeof def.start !== "function") throw new Error(`desktop-kit/service: the service ${def.name} has no start()`);
+}
+function definitionOf(mod) {
+  const m = mod;
+  const d = m?.default ?? m?.service;
+  assertDefinition(d);
+  return d;
+}
+var HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
+function assertTimeOfDay(at) {
+  if (!HHMM.test(at)) throw new Error(`desktop-kit/service: ${JSON.stringify(at)} is not a time of day as HH:MM`);
+}
+function localDay(at) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`;
+}
+function dueDay(now, at, lastDay) {
+  assertTimeOfDay(at);
+  const [h, m] = at.split(":").map(Number);
+  const today = localDay(now);
+  if (lastDay === today) return null;
+  return now.getHours() * 60 + now.getMinutes() >= h * 60 + m ? today : null;
+}
+
+// src/service/host.ts
+var import_node_crypto4 = require("crypto");
+var import_node_fs7 = __toESM(require("fs"), 1);
+var import_node_http = __toESM(require("http"), 1);
+var import_node_path7 = __toESM(require("path"), 1);
+var import_node_url4 = require("url");
+
+// src/service/lease.ts
+var import_node_url2 = require("url");
+
+// src/service/firestore-rest.ts
+var import_node_crypto3 = require("crypto");
+var import_node_fs4 = __toESM(require("fs"), 1);
+var import_node_path4 = __toESM(require("path"), 1);
+var TOKEN_URL = "https://oauth2.googleapis.com/token";
+var DATASTORE_SCOPE = "https://www.googleapis.com/auth/datastore";
+var FIRESTORE_URL = "https://firestore.googleapis.com/v1";
+function parseServiceAccountKey(text2) {
+  let raw;
+  try {
+    raw = JSON.parse(text2.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error("the key file is not JSON");
+  }
+  const k = raw;
+  if (typeof raw !== "object" || raw === null || k.type !== "service_account") throw new Error('the key file is not a service account key ("type": "service_account")');
+  if (typeof k.client_email !== "string" || !k.client_email.includes("@")) throw new Error("the key file names no service account (client_email)");
+  if (typeof k.private_key !== "string" || !k.private_key.includes("PRIVATE KEY")) throw new Error("the key file holds no private key");
+  return {
+    client_email: k.client_email,
+    private_key: k.private_key,
+    ...typeof k.project_id === "string" ? { project_id: k.project_id } : {}
+  };
+}
+function assertKeyFileOutsideRepository(file) {
+  if (!import_node_path4.default.isAbsolute(file)) throw new Error("the key file is given by its absolute path");
+  const repo = repositoryOf(import_node_path4.default.dirname(file));
+  if (repo) throw new Error(`the key file is inside the repository ${repo}; it belongs in the user's profile`);
+}
+function readServiceAccountKey(file) {
+  assertKeyFileOutsideRepository(file);
+  let text2;
+  try {
+    text2 = import_node_fs4.default.readFileSync(file, "utf8");
+  } catch (err) {
+    throw new Error(`the key file could not be read (${err.code ?? "error"})`, { cause: err });
+  }
+  return parseServiceAccountKey(text2);
+}
+var b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+function signedAssertion(key, nowMs, scope = DATASTORE_SCOPE) {
+  const iat = Math.floor(nowMs / 1e3);
+  const unsigned = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({ iss: key.client_email, scope, aud: TOKEN_URL, iat, exp: iat + 3600 })}`;
+  const signature = (0, import_node_crypto3.createSign)("RSA-SHA256").update(unsigned).sign(key.private_key).toString("base64url");
+  return `${unsigned}.${signature}`;
+}
+function serviceAccountToken(keyFile, o = {}) {
+  const f = o.fetch ?? fetch;
+  const now = o.now ?? Date.now;
+  const timeoutMs = o.timeoutMs ?? 15e3;
+  let cached;
+  let pending;
+  const fetchToken = async () => {
+    const t = now();
+    const assertion = signedAssertion(readServiceAccountKey(keyFile), t);
+    const res = await f(TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }).toString(),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    let body = {};
+    try {
+      body = await res.json();
+    } catch {
+    }
+    if (!res.ok || typeof body.access_token !== "string") {
+      const why = [typeof body.error === "string" ? body.error : "", typeof body.error_description === "string" ? body.error_description : ""].filter(Boolean).join(": ");
+      throw new Error(`Google refused the service account's sign-in (${res.status}${why ? ` ${why}` : ""})`);
+    }
+    const seconds = Number(body.expires_in) > 0 ? Number(body.expires_in) : 3600;
+    cached = { token: body.access_token, until: t + Math.max(60, seconds - 300) * 1e3 };
+    return body.access_token;
+  };
+  return () => {
+    if (cached && now() < cached.until) return Promise.resolve(cached.token);
+    pending ??= fetchToken().finally(() => {
+      pending = void 0;
+    });
+    return pending;
+  };
+}
+function encodeValue(v) {
+  if (v === null) return { nullValue: null };
+  if (v instanceof Date) return { timestampValue: v.toISOString() };
+  if (typeof v === "string") return { stringValue: v };
+  if (typeof v === "boolean") return { booleanValue: v };
+  if (typeof v === "number" && Number.isFinite(v)) return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  throw new Error("a value the lease cannot write to Firestore");
+}
+function decodeValue(f) {
+  if (typeof f !== "object" || f === null) return void 0;
+  const v = f;
+  if ("stringValue" in v) return String(v.stringValue);
+  if ("booleanValue" in v) return v.booleanValue === true;
+  if ("nullValue" in v) return null;
+  if ("timestampValue" in v) {
+    const t = Date.parse(String(v.timestampValue));
+    return Number.isNaN(t) ? void 0 : new Date(t);
+  }
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return Number(v.doubleValue);
+  return void 0;
+}
+var encodeFields = (data) => Object.fromEntries(Object.entries(data).map(([k, v]) => [k, encodeValue(v)]));
+function decodeFields(fields) {
+  const out = {};
+  if (typeof fields !== "object" || fields === null) return out;
+  for (const [k, f] of Object.entries(fields)) {
+    const v = decodeValue(f);
+    if (v !== void 0) out[k] = v;
+  }
+  return out;
+}
+var CREATE_CONFLICT = /* @__PURE__ */ new Set(["ALREADY_EXISTS", "FAILED_PRECONDITION", "ABORTED"]);
+var UPDATE_CONFLICT = /* @__PURE__ */ new Set(["FAILED_PRECONDITION", "ABORTED", "NOT_FOUND", "ALREADY_EXISTS"]);
+function firestoreStore(o) {
+  if (!PROJECT_ID.test(o.projectId)) throw new Error(`desktop-kit/service: ${JSON.stringify(o.projectId)} is not a Google Cloud project id`);
+  const databaseId = o.databaseId ?? "(default)";
+  if (!DATABASE_ID.test(databaseId)) throw new Error(`desktop-kit/service: ${JSON.stringify(databaseId)} is not a Firestore database id`);
+  const f = o.fetch ?? fetch;
+  const timeoutMs = o.timeoutMs ?? 15e3;
+  const db = `projects/${o.projectId}/databases/${databaseId}`;
+  const segments = (p) => p.split("/").map(encodeURIComponent).join("/");
+  const base = `${FIRESTORE_URL}/${segments(db)}/documents`;
+  const call2 = async (method, url, body) => {
+    const token = await o.token();
+    const res = await f(url, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...body === void 0 ? {} : { "Content-Type": "application/json" } },
+      ...body === void 0 ? {} : { body: JSON.stringify(body) },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    let json;
+    try {
+      json = await res.json();
+    } catch {
+      json = void 0;
+    }
+    return { status: res.status, json };
+  };
+  const failed = (what, r) => {
+    const e = r.json?.error;
+    const status = typeof e?.status === "string" ? ` ${e.status}` : "";
+    const message = typeof e?.message === "string" ? `: ${e.message}` : "";
+    return new Error(`Firestore refused the ${what} (${r.status}${status}${message})`);
+  };
+  const commit = async (p, data, currentDocument, conflicts) => {
+    const r = await call2("POST", `${base}:commit`, {
+      writes: [{ update: { name: `${db}/documents/${p}`, fields: encodeFields(data) }, currentDocument }]
+    });
+    if (r.status === 200) return true;
+    const code = r.json?.error?.status;
+    if (typeof code === "string" && conflicts.has(code)) return false;
+    throw failed("write", r);
+  };
+  return {
+    async get(p) {
+      const r = await call2("GET", `${base}/${segments(p)}`);
+      if (r.status === 404 && r.json?.error?.status === "NOT_FOUND" && !/does not exist/i.test(typeof r.json.error.message === "string" ? r.json.error.message : "")) return null;
+      const doc = r.json;
+      if (r.status !== 200 || typeof doc?.updateTime !== "string") throw failed("read", r);
+      return { data: decodeFields(doc.fields), version: doc.updateTime };
+    },
+    create: (p, data) => commit(p, data, { exists: false }, CREATE_CONFLICT),
+    update: (p, data, version) => commit(p, data, { updateTime: version }, UPDATE_CONFLICT)
+  };
+}
+
+// src/service/log.ts
+var import_node_fs5 = __toESM(require("fs"), 1);
+var import_node_path5 = __toESM(require("path"), 1);
+var SECRET_PATTERNS = [
+  // an Authorization header's value
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]"],
+  // key=value and "key": "value" for the usual secret names
+  [/\b([\w-]*(?:token|secret|password|passwd|api[_-]?key|apikey|private[_-]?key|client[_-]?secret|cookie)[\w-]*)(["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi, "$1$2[redacted]"],
+  // a JSON Web Token (a Firebase ID token is one)
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, "[redacted]"],
+  // a long run of key-like characters, letters and digits mixed (40 or more; a folder path has its separators)
+  [/(?=[A-Za-z0-9+_-]*\d)(?=[A-Za-z0-9+_-]*[A-Za-z])[A-Za-z0-9+_-]{40,}={0,2}/g, "[redacted]"]
+];
+function redact(text2) {
+  let t = text2;
+  for (const [re, by] of SECRET_PATTERNS) t = t.replace(re, by);
+  return t;
+}
+function publicMessage(err) {
+  const raw = err instanceof Error ? err.message : String(err);
+  const t = redact(raw).replace(/[A-Za-z]:\\[^\s'"]*/g, "<path>").replace(/(^|[\s'"(])\/(?:[\w.-]+\/)+[\w.-]*/g, "$1<path>").replace(/\s+/g, " ").trim();
+  return t.length > 200 ? `${t.slice(0, 197)}...` : t;
+}
+var describe = (err) => err instanceof Error ? err.stack || err.message : String(err);
+function fileLogger(file, o = {}) {
+  const maxBytes = o.maxBytes ?? 1e6;
+  const keep = o.keep ?? 3;
+  const now = o.now ?? (() => /* @__PURE__ */ new Date());
+  import_node_fs5.default.mkdirSync(import_node_path5.default.dirname(file), { recursive: true });
+  const rotate = () => {
+    let size;
+    try {
+      size = import_node_fs5.default.statSync(file).size;
+    } catch {
+      return;
+    }
+    if (size < maxBytes) return;
+    try {
+      import_node_fs5.default.rmSync(`${file}.${keep}`, { force: true });
+      for (let i = keep - 1; i >= 1; i--) if (import_node_fs5.default.existsSync(`${file}.${i}`)) import_node_fs5.default.renameSync(`${file}.${i}`, `${file}.${i + 1}`);
+      import_node_fs5.default.renameSync(file, `${file}.1`);
+    } catch {
+    }
+  };
+  const write = (level, scope, message) => {
+    const line = `${now().toISOString()} ${level}${scope ? ` [${scope}]` : ""} ${redact(message)}`;
+    try {
+      rotate();
+      import_node_fs5.default.appendFileSync(file, `${line}
+`);
+    } catch {
+    }
+    o.echo?.(line);
+  };
+  const make = (scope) => ({
+    info: (m) => write("INFO", scope, m),
+    warn: (m) => write("WARN", scope, m),
+    error: (m, err) => write("ERROR", scope, err === void 0 ? m : `${m}: ${describe(err)}`),
+    child: (s) => make(scope ? `${scope}/${s}` : s)
+  });
+  return make();
+}
+
+// src/service/lease-firestore.ts
+var LEASE_TTL_MS = 18e4;
+var LEASE_RENEW_MS = 6e4;
+var LEASE_MARGIN_MS = 15e3;
+var LEASE_RETRY_MS = 2e4;
+var HAND_BACK_TIMEOUT_MS = 6e4;
+var MAX_RUN_ATTEMPTS = 2;
+var LEASES = "leases";
+var JOBS = "jobs";
+var SEGMENT = /^(?!\.\.?$)(?!__.*__$)[A-Za-z0-9._-]{1,128}$/;
+var text = (v) => typeof v === "string" && v ? v : void 0;
+var time = (v) => v instanceof Date ? v.getTime() : void 0;
+function readLeaseDoc(d) {
+  if (!d) return { preferred: false };
+  const out = { preferred: d.preferred === true };
+  const holder = text(d.holder);
+  if (holder) out.holder = holder;
+  const name = text(d.name);
+  if (name) out.name = name;
+  const expiresAt = time(d.expiresAt);
+  if (expiresAt !== void 0) out.expiresAt = expiresAt;
+  const wantedBy = text(d.wantedBy);
+  if (wantedBy) out.wantedBy = wantedBy;
+  const wantedName = text(d.wantedName);
+  if (wantedName) out.wantedName = wantedName;
+  const wantedAt = time(d.wantedAt);
+  if (wantedAt !== void 0) out.wantedAt = wantedAt;
+  return out;
+}
+function runPath(app, job, slot) {
+  for (const s of [app, job, slot]) {
+    if (!SEGMENT.test(s)) throw new Error(`desktop-kit/service: ${JSON.stringify(s)} cannot name a job's run (letters, digits, ".", "_" and "-")`);
+  }
+  return `${JOBS}/${app}/${job}/${slot}`;
+}
+var leasePath = (app) => `${LEASES}/${app}`;
+function firestoreLease(o) {
+  const { machine, log } = o;
+  const preferred = o.preferred === true;
+  const ttl = o.ttlMs ?? LEASE_TTL_MS;
+  const renewMs = o.renewMs ?? LEASE_RENEW_MS;
+  const margin = o.marginMs ?? LEASE_MARGIN_MS;
+  const retryMs = o.retryMs ?? LEASE_RETRY_MS;
+  const handBackTimeoutMs = o.handBackTimeoutMs ?? HAND_BACK_TIMEOUT_MS;
+  const now = o.now ?? Date.now;
+  const schedule = o.schedule !== false;
+  const me = { id: machine.id, name: machine.name };
+  const apps = /* @__PURE__ */ new Map();
+  const listeners = /* @__PURE__ */ new Set();
+  const pending = /* @__PURE__ */ new Set();
+  const unconfiguredWarned = /* @__PURE__ */ new Set();
+  let closed = false;
+  const track = (p) => {
+    pending.add(p);
+    const done = () => {
+      pending.delete(p);
+    };
+    p.then(done, done);
+    return p;
+  };
+  const serial = (a, fn) => {
+    const p = a.chain.then(fn);
+    a.chain = p.then(() => void 0, () => void 0);
+    return p;
+  };
+  const entry = (app) => {
+    let a = apps.get(app);
+    if (!a) {
+      a = {
+        app,
+        wanted: false,
+        holding: false,
+        until: 0,
+        asking: false,
+        handingBack: false,
+        unreachable: false,
+        unconfigured: false,
+        warned: false,
+        chain: Promise.resolve(),
+        told: ""
+      };
+      apps.set(app, a);
+      a.told = told(a);
+    }
+    return a;
+  };
+  const storeOf = (app) => {
+    let store;
+    try {
+      store = o.storeFor(app);
+    } catch (err) {
+      if (!unconfiguredWarned.has(app)) log.error(`the lease of ${app} has a store that could not be set up; its leased services never start here`, err);
+      unconfiguredWarned.add(app);
+      return void 0;
+    }
+    if (!store && !unconfiguredWarned.has(app)) {
+      unconfiguredWarned.add(app);
+      log.warn(`the lease of ${app} has no Firebase project set on this machine (desktop-kit-service lease app add); its leased services never start here`);
+    }
+    return store;
+  };
+  const holdsNow = (a) => !closed && a.wanted && a.holding && !a.handingBack && now() < a.until;
+  const live = (d, t) => d?.holder !== void 0 && d.expiresAt !== void 0 && t < d.expiresAt + margin;
+  const askOf = (d, t) => d.wantedBy && d.wantedBy !== me.id && d.wantedAt !== void 0 && t < d.wantedAt + ttl ? { by: d.wantedBy, name: d.wantedName ?? "", at: d.wantedAt } : null;
+  const roleOf = (a) => {
+    if (!a.wanted || closed) return "off";
+    if (a.unconfigured) return "unconfigured";
+    if (a.handingBack) return "handing-back";
+    if (holdsNow(a)) return "holder";
+    if (a.unreachable) return "unreachable";
+    if (a.asking) return "asking";
+    return "standby";
+  };
+  const stateOf = (a) => {
+    const role = roleOf(a);
+    if (holdsNow(a)) return { holds: true, holder: { ...me }, ...a.expiresAt !== void 0 ? { expiresAt: a.expiresAt } : {}, role };
+    const d = a.seen;
+    if (d?.holder && live(d, now())) {
+      return { holds: false, holder: { id: d.holder, name: d.name ?? "" }, ...d.expiresAt !== void 0 ? { expiresAt: d.expiresAt } : {}, role };
+    }
+    return { holds: false, role };
+  };
+  function told(a) {
+    const s = stateOf(a);
+    return `${s.holds}|${s.role}|${s.holder?.id ?? ""}`;
+  }
+  const emit = (app) => Promise.allSettled([...listeners].map((l) => {
+    try {
+      return Promise.resolve(l(app));
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  }));
+  const tellIfChanged = (a) => {
+    const s = told(a);
+    if (s === a.told) return;
+    a.told = s;
+    void emit(a.app);
+  };
+  const leaseData = (holder, holderPreferred, expiresAt, ask, t) => ({
+    holder: holder?.id ?? null,
+    name: holder?.name ?? null,
+    preferred: holder ? holderPreferred : false,
+    expiresAt: expiresAt === null ? null : new Date(expiresAt),
+    writtenAt: new Date(t),
+    wantedBy: ask?.by ?? null,
+    wantedName: ask ? ask.name : null,
+    wantedAt: ask ? new Date(ask.at) : null
+  });
+  const hold = (a, expiresAt, data) => {
+    a.holding = true;
+    a.expiresAt = expiresAt;
+    a.until = expiresAt - margin;
+    a.asking = false;
+    a.seen = readLeaseDoc(data);
+  };
+  const reachable = (a) => {
+    if (a.unreachable) log.info(`the lease of ${a.app} can be reached again`);
+    a.unreachable = false;
+    a.warned = false;
+  };
+  const unreachable = (a, err) => {
+    a.unreachable = true;
+    if (a.warned) return;
+    a.warned = true;
+    const then = a.holding && now() < a.until ? `its leased services stop at ${new Date(a.until).toISOString()} unless it can be renewed by then` : "its leased services do not start here";
+    log.warn(`the lease of ${a.app} could not be reached (${publicMessage(err)}); ${then}`);
+  };
+  const letGo = async (a) => {
+    const store = storeOf(a.app);
+    if (!store) return false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const doc = await store.get(leasePath(a.app));
+      if (!doc) return false;
+      const d = readLeaseDoc(doc.data);
+      const t = now();
+      const mine = d.holder === me.id;
+      if (!mine && d.wantedBy !== me.id) {
+        a.seen = d;
+        return false;
+      }
+      const data = mine ? leaseData(null, false, null, askOf(d, t), t) : leaseData(d.holder ? { id: d.holder, name: d.name ?? "" } : null, d.preferred, d.expiresAt ?? null, null, t);
+      if (await store.update(leasePath(a.app), data, doc.version)) {
+        a.seen = readLeaseDoc(data);
+        return mine;
+      }
+    }
+    return false;
+  };
+  const within = (p, ms, what) => new Promise((resolve) => {
+    const t = setTimeout(() => {
+      log.warn(`${what} took longer than ${ms} ms; going on`);
+      resolve();
+    }, ms);
+    t.unref?.();
+    p.then(() => {
+      clearTimeout(t);
+      resolve();
+    }, () => {
+      clearTimeout(t);
+      resolve();
+    });
+  });
+  const handBack = async (a, ask) => {
+    log.info(`handing the lease of ${a.app} to ${ask.name || "the preferred machine"}, which asked for it: its leased services stop here first`);
+    a.told = told(a);
+    await within(emit(a.app), handBackTimeoutMs, `stopping the leased services of ${a.app}`);
+    try {
+      if (await serial(a, () => letGo(a))) log.info(`handed the lease of ${a.app} over`);
+    } catch (err) {
+      log.warn(`the lease of ${a.app} could not be handed over (${publicMessage(err)}); the hold runs out by itself`);
+    } finally {
+      a.holding = false;
+      a.handingBack = false;
+      after(a);
+    }
+  };
+  const look = async (a) => {
+    if (closed || a.handingBack) return void 0;
+    const store = storeOf(a.app);
+    if (!store) {
+      a.unconfigured = true;
+      a.holding = false;
+      a.asking = false;
+      return void 0;
+    }
+    a.unconfigured = false;
+    const p = leasePath(a.app);
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const doc = await store.get(p);
+        const t = now();
+        const d = readLeaseDoc(doc?.data);
+        a.seen = d;
+        reachable(a);
+        if (closed || !a.wanted || a.handingBack) return void 0;
+        const ask = askOf(d, t);
+        if (doc && d.holder === me.id) {
+          if (!preferred && ask) {
+            a.handingBack = true;
+            a.asking = false;
+            return () => handBack(a, ask);
+          }
+          const expiresAt = t + ttl;
+          const data = leaseData(me, preferred, expiresAt, ask, t);
+          if (await store.update(p, data, doc.version)) {
+            if (!a.holding) log.info(`holds the lease of ${a.app} again`);
+            hold(a, expiresAt, data);
+            return void 0;
+          }
+          continue;
+        }
+        if (a.holding) {
+          a.holding = false;
+          log.warn(`the lease of ${a.app} is held by ${d.name || "another machine"} now; its leased services stop here`);
+        }
+        if (!live(d, t)) {
+          a.asking = false;
+          if (!preferred && ask) return void 0;
+          const expiresAt = t + ttl;
+          const data = leaseData(me, preferred, expiresAt, ask, t);
+          if (doc ? await store.update(p, data, doc.version) : await store.create(p, data)) {
+            hold(a, expiresAt, data);
+            log.info(`took the lease of ${a.app}`);
+            return void 0;
+          }
+          continue;
+        }
+        if (!preferred || d.preferred || !doc) {
+          a.asking = false;
+          return void 0;
+        }
+        const askedLately = d.wantedBy === me.id && d.wantedAt !== void 0 && t < d.wantedAt + renewMs;
+        if (!askedLately) {
+          const data = { ...doc.data, wantedBy: me.id, wantedName: me.name, wantedAt: new Date(t) };
+          if (!await store.update(p, data, doc.version)) continue;
+          a.seen = readLeaseDoc(data);
+          if (!a.asking) log.info(`asked ${d.name || "the holder"} to hand the lease of ${a.app} over`);
+        }
+        a.asking = true;
+        return void 0;
+      }
+      return void 0;
+    } catch (err) {
+      unreachable(a, err);
+      return void 0;
+    }
+  };
+  const next = (a) => {
+    if (a.unreachable || a.asking) return retryMs;
+    if (a.holding) return renewMs;
+    const d = a.seen;
+    if (d?.holder && d.expiresAt !== void 0) return Math.max(50, Math.min(renewMs, d.expiresAt + margin - now() + 10));
+    return renewMs;
+  };
+  function after(a) {
+    clearTimeout(a.expiry);
+    a.expiry = void 0;
+    if (schedule && holdsNow(a)) {
+      a.expiry = setTimeout(() => {
+        a.expiry = void 0;
+        tellIfChanged(a);
+      }, Math.max(0, a.until - now()) + 5);
+      a.expiry.unref?.();
+    }
+    tellIfChanged(a);
+    clearTimeout(a.timer);
+    a.timer = void 0;
+    if (!schedule || closed || !a.wanted || a.handingBack) return;
+    a.timer = setTimeout(() => {
+      a.timer = void 0;
+      void run(a);
+    }, next(a));
+    a.timer.unref?.();
+  }
+  const run = (a) => track((async () => {
+    let followUp;
+    try {
+      followUp = await serial(a, () => look(a));
+    } finally {
+      if (!followUp) after(a);
+    }
+    if (followUp) await followUp();
+  })());
+  const lease = {
+    mode: "firestore",
+    preferred,
+    state: (app) => {
+      const a = apps.get(app);
+      return a ? stateOf(a) : { holds: false, role: "off" };
+    },
+    want: (app) => {
+      if (closed) return;
+      const a = entry(app);
+      if (a.wanted) return;
+      a.wanted = true;
+      if (schedule) void run(a);
+    },
+    release: (app) => {
+      const a = apps.get(app);
+      if (!a || !a.wanted) return Promise.resolve();
+      a.wanted = false;
+      a.asking = false;
+      clearTimeout(a.timer);
+      a.timer = void 0;
+      clearTimeout(a.expiry);
+      a.expiry = void 0;
+      const had = a.holding || a.seen?.holder === me.id || a.seen?.wantedBy === me.id;
+      a.holding = false;
+      tellIfChanged(a);
+      if (!had) return Promise.resolve();
+      return track(serial(a, async () => {
+        if (a.wanted) return;
+        a.holding = false;
+        try {
+          if (await letGo(a)) log.info(`let the lease of ${app} go`);
+        } catch (err) {
+          log.warn(`the lease of ${app} could not be let go (${publicMessage(err)}); the hold runs out by itself`);
+        }
+      }));
+    },
+    claimRun: async (app, job, slot) => {
+      const a = apps.get(app);
+      if (!a || !holdsNow(a)) return false;
+      const store = storeOf(app);
+      if (!store) return false;
+      const p = runPath(app, job, slot);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const doc = await store.get(p);
+        const t = now();
+        const attempts = typeof doc?.data.attempts === "number" ? doc.data.attempts : 0;
+        const running = { state: "running", holder: me.id, name: me.name, attempts: attempts + 1, startedAt: new Date(t), finishedAt: null };
+        if (!doc) {
+          if (await store.create(p, running)) return true;
+          continue;
+        }
+        if (doc.data.state !== "failed" || attempts >= MAX_RUN_ATTEMPTS) return false;
+        if (await store.update(p, running, doc.version)) return true;
+      }
+      return false;
+    },
+    finishRun: async (app, job, slot, ok) => {
+      const store = storeOf(app);
+      if (!store) return;
+      const p = runPath(app, job, slot);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const doc = await store.get(p);
+        if (!doc || doc.data.holder !== me.id || doc.data.state !== "running") return;
+        if (await store.update(p, { ...doc.data, state: ok ? "done" : "failed", finishedAt: new Date(now()) }, doc.version)) return;
+      }
+    },
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    check: (app) => run(entry(app)),
+    settled: async () => {
+      for (let i = 0; i < 100 && pending.size > 0; i++) await Promise.allSettled([...pending]);
+    },
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      const held = [];
+      for (const a of apps.values()) {
+        clearTimeout(a.timer);
+        clearTimeout(a.expiry);
+        a.timer = void 0;
+        a.expiry = void 0;
+        if (a.holding || a.handingBack || a.asking) {
+          held.push(serial(a, () => letGo(a)).catch((err) => {
+            log.warn(`the lease of ${a.app} could not be let go (${publicMessage(err)}); the hold runs out by itself`);
+          }));
+        }
+        a.holding = false;
+        a.asking = false;
+      }
+      await Promise.allSettled(held);
+      listeners.clear();
+    }
+  };
+  return lease;
+}
+function createFirestoreLease(c, overrides = {}) {
+  const stores = /* @__PURE__ */ new Map();
+  return firestoreLease({
+    machine: c.machine,
+    log: c.log,
+    preferred: c.setting.preferred,
+    storeFor: (app) => {
+      const known = stores.get(app);
+      if (known) return known;
+      const e = c.setting.apps[app];
+      if (!e) return void 0;
+      const store = firestoreStore({
+        projectId: e.projectId,
+        ...e.databaseId ? { databaseId: e.databaseId } : {},
+        token: serviceAccountToken(e.keyFile, { ...c.fetch ? { fetch: c.fetch } : {} }),
+        ...c.fetch ? { fetch: c.fetch } : {}
+      });
+      stores.set(app, store);
+      return store;
+    },
+    ...overrides
+  });
+}
+
+// src/service/lease.ts
+function noLease() {
+  return {
+    mode: "none",
+    state: () => ({ holds: false }),
+    want: () => {
+    },
+    release: async () => {
+    },
+    claimRun: () => Promise.resolve(false),
+    onChange: () => () => {
+    },
+    close: async () => {
+    }
+  };
+}
+function soloLease(machine) {
+  return {
+    mode: "solo",
+    state: () => ({ holds: true, holder: { id: machine.id, name: machine.name }, role: "holder" }),
+    want: () => {
+    },
+    release: async () => {
+    },
+    claimRun: () => Promise.resolve(true),
+    onChange: () => () => {
+    },
+    close: async () => {
+    }
+  };
+}
+function failClosed(lease, log) {
+  return {
+    get mode() {
+      return lease.mode;
+    },
+    get preferred() {
+      try {
+        return lease.preferred === true ? true : void 0;
+      } catch {
+        return void 0;
+      }
+    },
+    state: (app) => {
+      try {
+        const s = lease.state(app);
+        return { holds: s?.holds === true, holder: s?.holder, expiresAt: s?.expiresAt, ...s?.role ? { role: s.role } : {} };
+      } catch (err) {
+        log.error(`the lease of ${app} could not be read; treated as not held`, err);
+        return { holds: false };
+      }
+    },
+    want: (app) => {
+      try {
+        lease.want(app);
+      } catch (err) {
+        log.error(`the lease of ${app} could not be asked for`, err);
+      }
+    },
+    release: async (app) => {
+      try {
+        await lease.release(app);
+      } catch (err) {
+        log.error(`the lease of ${app} could not be let go`, err);
+      }
+    },
+    claimRun: async (app, job, slot) => await lease.claimRun(app, job, slot) === true,
+    finishRun: async (app, job, slot, ok) => {
+      try {
+        await lease.finishRun?.(app, job, slot, ok);
+      } catch (err) {
+        log.error(`the end of the run ${job} ${slot} could not be written`, err);
+      }
+    },
+    onChange: (listener) => lease.onChange(listener),
+    close: async () => {
+      try {
+        await lease.close();
+      } catch (err) {
+        log.error("the lease did not close cleanly", err);
+      }
+    }
+  };
+}
+async function leaseFromSetting(setting, context) {
+  if (setting === "none") return noLease();
+  if (setting === "solo") return soloLease(context.machine);
+  if (isFirestoreLease(setting)) {
+    try {
+      return createFirestoreLease({ ...context, setting: setting.firestore });
+    } catch (err) {
+      context.log.error("the shared lease did not start; no leased service runs", err);
+      return noLease();
+    }
+  }
+  try {
+    const mod = await import((0, import_node_url2.pathToFileURL)(setting.module).href);
+    const create = mod.createLease ?? mod.default;
+    if (typeof create !== "function") throw new Error("the module exports no createLease");
+    return await create(context);
+  } catch (err) {
+    context.log.error("the lease module did not load; no leased service runs", err);
+    return noLease();
+  }
+}
+
+// src/service/tray.ts
+var import_node_child_process2 = require("child_process");
+var import_node_fs6 = __toESM(require("fs"), 1);
+var import_node_path6 = __toESM(require("path"), 1);
+var import_node_readline = __toESM(require("readline"), 1);
+var import_node_url3 = require("url");
+var TRAY_STATE_FILE = "tray.json";
+var TIP_MAX = 63;
+var MAX_ACTIONS = 8;
+var PING_MS = 25e3;
+var TRAY_RESTARTS = 3;
+var TRAY_STABLE_MS = 10 * 6e4;
+var TRAY_RESTART_DELAY_MS = 2e3;
+var ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
+var TITLE_MAX = 60;
+var STATUS_MAX = 120;
+var MENU_MAX = 16;
+var MENU_TOKEN = /^(?:open|actions|services|pending|pause|autostart|hide|quit|-|action:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})$/;
+var DEFAULT_MENU = ["open", "-", "actions", "-", "services", "-", "pending", "pause", "-", "hide"];
+var emptyTrayState = () => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, quit: false });
+var whole = (n) => typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+var trayCount = (s) => whole(s.page) + Object.values(s.services).reduce((a, n) => a + whole(n), 0);
+var trayLabel = (count) => count < 1 ? "" : count > 99 ? "99+" : String(Math.floor(count));
+var cut = (text2, max) => text2.length <= max ? text2 : `${text2.slice(0, max - 3)}...`;
+var trayStatusText = (text2) => text2.replace(new RegExp("\\p{Cc}+", "gu"), " ").replace(/\s+/g, " ").trim().slice(0, STATUS_MAX);
+function trayTip(name, s, status) {
+  const n = trayCount(s);
+  const pending = whole(s.pending);
+  const line = s.status ? s.status : `${n} new${n ? "" : " (none)"}`;
+  return cut(
+    `${name}: ${line}${pending ? `, ${pending} changes waiting` : ""}${s.paused ? " (timed jobs paused)" : ""}${s.quit ? " (quit)" : ""}${status && !s.quit ? ` - ${status}` : ""}`,
+    TIP_MAX
+  );
+}
+var menuText = (text2) => cut(text2, TITLE_MAX).replace(/&/g, "&&");
+var SERVICE_ENTRY_MAX = 12;
+function trayMenu(name, s, entries = {}, autostart = false) {
+  const pending = whole(s.pending);
+  const items = [];
+  const placed = /* @__PURE__ */ new Set();
+  const add = (item) => {
+    if (placed.has(item.id)) return;
+    placed.add(item.id);
+    items.push(item);
+  };
+  const action = (a) => {
+    add({ id: `action:${a.id}`, text: menuText(a.title) });
+  };
+  for (const entry of s.menu?.length ? s.menu : DEFAULT_MENU) {
+    if (entry === "-") items.push({ sep: true });
+    else if (entry === "open") add({ id: "open", text: menuText(`Open ${name}`), bold: true });
+    else if (entry === "actions") s.actions.forEach(action);
+    else if (entry.startsWith("action:")) {
+      const a = s.actions.find((x) => `action:${x.id}` === entry);
+      if (a) action(a);
+    } else if (entry === "services") {
+      if (placed.has("services")) continue;
+      placed.add("services");
+      if (s.quit) continue;
+      for (const service of Object.keys(entries).sort()) {
+        for (const e of entries[service] ?? []) {
+          if ("sep" in e) {
+            items.push({ sep: true });
+            continue;
+          }
+          items.push({ id: `svc:${service}:${e.id}`, text: menuText(e.text), ...e.checked !== void 0 ? { checked: e.checked } : {}, ...e.disabled ? { disabled: true } : {} });
+        }
+      }
+    } else if (entry === "pending") add({ id: "pending", text: `Changes waiting for the desktop: ${pending}`, disabled: !pending });
+    else if (entry === "pause") add({ id: "pause", text: "Pause timed jobs", checked: s.paused });
+    else if (entry === "autostart") add({ id: "autostart", text: "Start with Windows", checked: autostart });
+    else if (entry === "hide") add({ id: "hide", text: "Hide this icon until next close" });
+    else if (entry === "quit") add({ id: "quit", text: "Quit" });
+  }
+  return items.filter((item, i) => !item.sep || i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep));
+}
+var trayName = (app, conf) => conf.name?.trim() || app;
+function trayView(app, conf, s, hidden, entries = {}, status, autostart = false) {
+  const name = trayName(app, conf);
+  return {
+    app,
+    tip: trayTip(name, s, status),
+    label: trayLabel(trayCount(s)),
+    visible: !hidden,
+    ...conf.icon ? { icon: conf.icon } : {},
+    ...conf.color ? { color: conf.color } : {},
+    letter: (name.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase(),
+    menu: trayMenu(name, s, entries, autostart)
+  };
+}
+function asciiJson(v) {
+  return JSON.stringify(v).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+function readAction(a) {
+  if (typeof a !== "object" || a === null) return void 0;
+  const { id, title, url } = a;
+  if (typeof id !== "string" || !ACTION_ID.test(id) || typeof title !== "string" || !title.trim() || typeof url !== "string") return void 0;
+  try {
+    new URL(url);
+  } catch {
+    return void 0;
+  }
+  return { id, title: title.trim().slice(0, TITLE_MAX), url };
+}
+function readAppState(raw) {
+  const s = emptyTrayState();
+  if (typeof raw !== "object" || raw === null) return s;
+  const r = raw;
+  s.page = whole(r.page);
+  s.pending = whole(r.pending);
+  s.paused = r.paused === true;
+  s.quit = r.quit === true;
+  if (typeof r.services === "object" && r.services !== null) {
+    for (const [k, v] of Object.entries(r.services)) if (whole(v)) s.services[k] = whole(v);
+  }
+  if (Array.isArray(r.actions)) s.actions = r.actions.map(readAction).filter((a) => !!a).slice(0, MAX_ACTIONS);
+  if (typeof r.status === "string" && trayStatusText(r.status)) s.status = trayStatusText(r.status);
+  if (Array.isArray(r.menu)) {
+    const menu = r.menu.filter((t) => typeof t === "string" && MENU_TOKEN.test(t)).slice(0, MENU_MAX);
+    if (menu.length) s.menu = menu;
+  }
+  return s;
+}
+var isMenu = (m) => Array.isArray(m) && m.length <= MENU_MAX && m.every((t) => typeof t === "string" && MENU_TOKEN.test(t));
+function readTrayState(home) {
+  const out = {};
+  try {
+    const raw = JSON.parse(import_node_fs6.default.readFileSync(import_node_path6.default.join(home, TRAY_STATE_FILE), "utf8"));
+    for (const [app, s] of Object.entries(typeof raw.apps === "object" && raw.apps !== null ? raw.apps : {})) out[app] = readAppState(s);
+  } catch {
+  }
+  return out;
+}
+var TRAY_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "Add-Type -AssemblyName System.Windows.Forms",
+  "Add-Type -AssemblyName System.Drawing",
+  "Add-Type -AssemblyName UIAutomationClient",
+  "Add-Type -AssemblyName UIAutomationTypes",
+  "$r = New-Object System.IO.StreamReader([Console]::OpenStandardInput())",
+  "function Send($o) { try { [Console]::Out.WriteLine(($o | ConvertTo-Json -Compress)); [Console]::Out.Flush() } catch { } }",
+  "function Hex($v, $d) { if (-not $v) { return $d }; try { return [System.Drawing.ColorTranslator]::FromHtml([string]$v) } catch { return $d } }",
+  "function Pill($g, $b, $x, $y, $w, $h) { $g.FillEllipse($b, [float]$x, [float]$y, [float]$h, [float]$h); $g.FillEllipse($b, [float]($x + $w - $h), [float]$y, [float]$h, [float]$h); if ($w -gt $h) { $g.FillRectangle($b, [float]($x + $h / 2), [float]$y, [float]($w - $h), [float]$h) } }",
+  "function Center($g, $t, $f, $b, $x, $y, $w, $h) { $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = [System.Drawing.StringAlignment]::Center; $sf.LineAlignment = [System.Drawing.StringAlignment]::Center; $g.DrawString([string]$t, $f, $b, (New-Object System.Drawing.RectangleF([float]$x, [float]$y, [float]$w, [float]$h)), $sf); $sf.Dispose() }",
+  "function Face($j) { $k = [string]$j.app + '|' + [string]$j.label + '|' + [string]$j.icon + '|' + [string]$j.color + '|' + [string]$j.letter; if ($s.faces.ContainsKey($k)) { return $s.faces[$k] }; $b = New-Object System.Drawing.Bitmap(32, 32); $g = [System.Drawing.Graphics]::FromImage($b); $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias; $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias; $done = $false; if ($j.icon) { try { $p = [string]$j.icon; if ($p.ToLower().EndsWith('.ico')) { $ico = New-Object System.Drawing.Icon($p, 32, 32); $img = $ico.ToBitmap(); $ico.Dispose() } else { $img = [System.Drawing.Image]::FromFile($p) }; $g.DrawImage($img, 0, 0, 32, 32); $img.Dispose(); $done = $true } catch { } }; if (-not $done) { $tb = New-Object System.Drawing.SolidBrush((Hex $j.color ([System.Drawing.Color]::FromArgb(58, 90, 64)))); Pill $g $tb 1 1 30 30; $tb.Dispose(); $f = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); Center $g $j.letter $f ([System.Drawing.Brushes]::White) 0 1 32 32; $f.Dispose() }; if ($j.label) { $f = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); $tw = [int][Math]::Ceiling($g.MeasureString([string]$j.label, $f, 64, [System.Drawing.StringFormat]::GenericTypographic).Width); $w = [Math]::Min(32, [Math]::Max(19, $tw + 8)); $x = 32 - $w; Pill $g ([System.Drawing.Brushes]::White) $x 0 $w 19; $red = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(232, 17, 35)); Pill $g $red ($x + 1) 1 ($w - 2) 17; $red.Dispose(); Center $g $j.label $f ([System.Drawing.Brushes]::White) $x 0 $w 19; $f.Dispose() }; $g.Dispose(); $ic = [System.Drawing.Icon]::FromHandle($b.GetHicon()); $b.Dispose(); $s.faces[$k] = $ic; return $ic }",
+  "function SetMenu($e, $a, $items) { $old = $e.ni.ContextMenuStrip; $m = New-Object System.Windows.Forms.ContextMenuStrip; foreach ($it in @($items)) { if ($it.sep) { [void]$m.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); continue }; $i = New-Object System.Windows.Forms.ToolStripMenuItem([string]$it.text); $i.Tag = $a + '|' + [string]$it.id; if ($it.bold) { $i.Font = New-Object System.Drawing.Font($i.Font, [System.Drawing.FontStyle]::Bold) }; if ($it.disabled) { $i.Enabled = $false }; if ($it.checked) { $i.Checked = $true }; $i.Add_Click({ param($o, $ev) $t = [string]$o.Tag; $n = $t.IndexOf('|'); Send @{ app = $t.Substring(0, $n); click = $t.Substring($n + 1) } }); [void]$m.Items.Add($i) }; $e.ni.ContextMenuStrip = $m; if ($old) { $old.Dispose() } }",
+  "function SetIcon($j) { $a = [string]$j.app; $e = $s.icons[$a]; if (-not $e) { $ni = New-Object System.Windows.Forms.NotifyIcon; $ni.Tag = $a; $ni.Add_MouseClick({ param($o, $ev) if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Send @{ app = [string]$o.Tag; click = 'open' } } }); $e = @{ ni = $ni; menu = '' }; $s.icons[$a] = $e }; $e.ni.Icon = (Face $j); $e.ni.Text = [string]$j.tip; $mk = ConvertTo-Json -InputObject @($j.menu) -Compress -Depth 4; if ($mk -ne $e.menu) { SetMenu $e $a $j.menu; $e.menu = $mk }; $e.ni.Visible = [bool]$j.visible }",
+  "function DropIcon($a) { $e = $s.icons[$a]; if ($e) { $e.ni.Visible = $false; $e.ni.Dispose(); $s.icons.Remove($a) } }",
+  "function Balloon($j) { $e = $s.icons[[string]$j.app]; if ([string]::IsNullOrWhiteSpace([string]$j.text)) { return }; if ($e -and $e.ni.Visible) { $e.ni.ShowBalloonTip(6000, [string]$j.title, [string]$j.text, [System.Windows.Forms.ToolTipIcon]::Info) } }",
+  "function ShellCheck() { try { $A = [System.Windows.Automation.AutomationElement]; $e = $A::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Shell_TrayWnd'))); if ($e -eq $null) { return }; $h = [int]$e.Current.NativeWindowHandle; if ($s.tw -and $h -ne $s.tw) { foreach ($x in @($s.icons.Values)) { if ($x.ni.Visible) { $x.ni.Visible = $false; $x.ni.Visible = $true } }; Send @{ readded = $true } }; $s.tw = $h } catch { } }",
+  "[Console]::Out.WriteLine('ready')",
+  "[Console]::Out.Flush()",
+  "$init = $r.ReadLine() | ConvertFrom-Json",
+  "$s = @{ bp = [System.Diagnostics.Process]::GetProcessById([int]$init.pid); icons = @{}; faces = @{} }",
+  "$ctx = New-Object System.Windows.Forms.ApplicationContext",
+  "$tm = New-Object System.Windows.Forms.Timer",
+  "$tm.Interval = 250",
+  "$s.t = $r.ReadLineAsync()",
+  "$tm.Add_Tick({ try { if ($s.bp.HasExited) { $ctx.ExitThread(); return }; while ($s.t.IsCompleted) { $l = $s.t.Result; if ($l -eq $null) { $ctx.ExitThread(); return }; $s.t = $r.ReadLineAsync(); $j = $l | ConvertFrom-Json; if ($j.set) { SetIcon $j.set }; if ($j.remove) { DropIcon ([string]$j.remove) }; if ($j.notify) { Balloon $j.notify }; if ($j.exit) { $ctx.ExitThread(); return } } } catch { Send @{ error = [string]$_.Exception.Message }; $ctx.ExitThread() } })",
+  "$shw = New-Object System.Windows.Forms.Timer",
+  "$shw.Interval = 5000",
+  "$shw.Add_Tick({ ShellCheck })",
+  "$tm.Start()",
+  "ShellCheck",
+  "$shw.Start()",
+  "Send @{ up = $true }",
+  "[System.Windows.Forms.Application]::Run($ctx)",
+  "$tm.Stop()",
+  "$shw.Stop()",
+  "foreach ($x in @($s.icons.Values)) { $x.ni.Visible = $false; $x.ni.Dispose() }",
+  "[Environment]::Exit(0)"
+].join("; ");
+var powershellPath = (env = process.env) => import_node_path6.default.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+var trayArgs = () => ["-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", "-"];
+var ENV_KEEP = /* @__PURE__ */ new Set([
+  "SYSTEMROOT",
+  "WINDIR",
+  "SYSTEMDRIVE",
+  "TEMP",
+  "TMP",
+  "USERPROFILE",
+  "USERNAME",
+  "USERDOMAIN",
+  "COMPUTERNAME",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "PROGRAMW6432",
+  "PROGRAMDATA",
+  "COMMONPROGRAMFILES",
+  "PROCESSOR_ARCHITECTURE",
+  "NUMBER_OF_PROCESSORS",
+  "OS"
+]);
+function trayEnv(env = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (v !== void 0 && ENV_KEEP.has(k.toUpperCase())) out[k] = v;
+  return out;
+}
+function spawnTrayHost() {
+  const p = (0, import_node_child_process2.spawn)(powershellPath(), trayArgs(), { env: trayEnv(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const lines = [];
+  const exits = [];
+  let err = "";
+  let ended = false;
+  let exitCode = null;
+  const detail = () => err.trim().slice(-400) || void 0;
+  const exit = (code) => {
+    if (ended) return;
+    ended = true;
+    exitCode = code;
+    for (const cb of exits) cb(code, detail());
+  };
+  import_node_readline.default.createInterface({ input: p.stdout }).on("line", (l) => {
+    for (const cb of lines) cb(l.trim());
+  });
+  p.stderr.on("data", (d) => {
+    err = (err + d.toString()).slice(-2e3);
+  });
+  p.on("exit", (code) => exit(code));
+  p.on("error", (e) => {
+    err += e.message;
+    exit(null);
+  });
+  p.stdin.on("error", () => void 0);
+  p.stdin.write(`${TRAY_SCRIPT}
+`);
+  return {
+    write: (l) => {
+      if (!p.stdin.destroyed && p.stdin.writable) p.stdin.write(`${l}
+`);
+    },
+    end: () => {
+      if (!p.stdin.destroyed) p.stdin.end();
+    },
+    kill: () => {
+      p.kill();
+    },
+    onLine: (cb) => {
+      lines.push(cb);
+    },
+    onExit: (cb) => {
+      if (ended) cb(exitCode, detail());
+      else exits.push(cb);
+    }
+  };
+}
+async function loadOpenApp(pwaKit, importModule) {
+  const specs = ["pwa-kit/browser"];
+  if (pwaKit) {
+    const file = import_node_path6.default.join(pwaKit, "dist", "browser", "index.js");
+    specs.push((0, import_node_url3.pathToFileURL)(file).href, file);
+  }
+  for (const spec of specs) {
+    try {
+      const m = await importModule(spec);
+      const openApp = m?.openApp;
+      if (typeof openApp === "function") return (o) => openApp(o);
+    } catch {
+    }
+  }
+  return void 0;
+}
+function checkEntries(entries) {
+  if (!Array.isArray(entries) || entries.length > SERVICE_ENTRY_MAX) {
+    throw new Error(`desktop-kit/service: a service's tray entries are a list of ${SERVICE_ENTRY_MAX} at most`);
+  }
+  const seen = /* @__PURE__ */ new Set();
+  return entries.map((e) => {
+    if (typeof e !== "object" || e === null) throw new Error("desktop-kit/service: a tray entry is an object");
+    if ("sep" in e) return { sep: true };
+    if (typeof e.id !== "string" || !ACTION_ID.test(e.id)) {
+      throw new Error(`desktop-kit/service: the tray entry id ${JSON.stringify(e.id)} is not letters, digits, "_", "." and "-" (40 at most)`);
+    }
+    if (seen.has(e.id)) throw new Error(`desktop-kit/service: two tray entries have the id ${e.id}`);
+    seen.add(e.id);
+    if (typeof e.text !== "string" || !e.text.trim()) throw new Error(`desktop-kit/service: the tray entry ${e.id} has no text`);
+    return { id: e.id, text: e.text.trim(), ...e.checked !== void 0 ? { checked: e.checked === true } : {}, ...e.disabled ? { disabled: true } : {} };
+  });
+}
+var Tray = class {
+  constructor(o) {
+    this.o = o;
+    this.state = readTrayState(o.home);
+    this.platform = o.platform ?? process.platform;
+  }
+  o;
+  setting = { on: false, apps: {} };
+  state;
+  /** app -> service -> what the service has on the menu */
+  svc = /* @__PURE__ */ new Map();
+  hidden = /* @__PURE__ */ new Set();
+  autostart;
+  streams = /* @__PURE__ */ new Map();
+  child;
+  up = false;
+  sent = /* @__PURE__ */ new Map();
+  restarts = 0;
+  startedAt = 0;
+  restartTimer;
+  gaveUp = false;
+  stopped = false;
+  warnedPlatform = false;
+  warnedLauncher = false;
+  launcher;
+  platform;
+  /** Takes the tray setting (at the start and on each reload): the host starts, follows or ends with it. */
+  configure(setting) {
+    const next = setting ?? { on: false, apps: {} };
+    if (next.pwaKit !== this.setting.pwaKit) this.launcher = void 0;
+    const before = this.setting;
+    this.setting = next;
+    for (const app of Object.keys(before.apps)) {
+      if (!this.enabled(app)) {
+        this.sent.delete(app);
+        if (this.up) this.child?.write(asciiJson({ remove: app }));
+        this.closeStreams(app);
+      }
+    }
+    if (!this.shouldRun()) {
+      this.endHost();
+      return;
+    }
+    if (!this.child && !this.restartTimer) {
+      this.gaveUp = false;
+      this.restarts = 0;
+      this.startHost();
+      return;
+    }
+    this.renderAll();
+  }
+  /** Whether the tray has an icon for this app (the switch on, the app named in the setting). */
+  enabled(app) {
+    return this.setting.on && Object.prototype.hasOwnProperty.call(this.setting.apps, app);
+  }
+  /** The menu's Pause timed jobs: the host skips the app's every() and daily() runs while it is checked. */
+  paused(app) {
+    return this.enabled(app) && this.state[app]?.paused === true;
+  }
+  /** The app is quit on this PC (ServiceTray.quit). */
+  quit(app) {
+    return this.enabled(app) && this.state[app]?.quit === true;
+  }
+  /** The app's timed jobs are held back: paused from the menu, or the app is quit. */
+  held(app) {
+    return this.paused(app) || this.quit(app);
+  }
+  /** A service's part of its app's tray (ServiceContext.tray); `release` ends it when the service stops. */
+  forService(app, service, autostart) {
+    let apps = this.svc.get(app);
+    if (!apps) {
+      apps = /* @__PURE__ */ new Map();
+      this.svc.set(app, apps);
+    }
+    const b = { entries: [], windows: [], dead: false };
+    apps.set(service, b);
+    return {
+      setEntries: (entries) => {
+        const list = checkEntries(entries);
+        if (b.dead) return;
+        b.entries = list;
+        this.render(app);
+      },
+      onClick: (cb) => {
+        if (!b.dead) b.click = cb;
+      },
+      notify: (title, text2) => {
+        if (!b.dead) this.notify(app, title, text2);
+      },
+      setStatus: (text2) => {
+        if (b.dead) return;
+        b.status = text2?.trim() || void 0;
+        this.render(app);
+      },
+      windowOpen: () => this.open(app),
+      onWindow: (cb) => {
+        if (!b.dead) b.windows.push(cb);
+      },
+      quit: () => {
+        if (!b.dead) this.quitApp(app, service);
+      },
+      autostart
+    };
+  }
+  /** The service stopped: its entries, status, click and window handlers go. */
+  release(app, service) {
+    const b = this.svc.get(app)?.get(service);
+    if (!b) return;
+    b.dead = true;
+    this.svc.get(app)?.delete(service);
+    this.render(app);
+  }
+  /** A balloon from the app's icon: only while the host draws it (Windows, the icon shown). */
+  notify(app, title, text2) {
+    const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
+    if (!conf || !this.up || !this.child) return;
+    const body = cut(String(text2).trim(), 255);
+    if (!body) {
+      this.o.log.warn(`${app}: no balloon sent: its text is empty`);
+      return;
+    }
+    const line = asciiJson({ notify: { app, title: cut(String(title).trim() || trayName(app, conf), TIP_MAX), text: body } });
+    this.child.write(line);
+  }
+  /** A service's share of its app's count (ServiceContext.setCount). */
+  setCount(app, service, n) {
+    if (!this.enabled(app)) return;
+    this.change(app, (s) => {
+      if (whole(n)) s.services[service] = whole(n);
+      else delete s.services[service];
+    });
+  }
+  addCount(app, service, n) {
+    if (!this.enabled(app)) return;
+    this.setCount(app, service, whole(this.appState(app).services[service]) + Math.floor(Number.isFinite(n) ? n : 0));
+  }
+  /** A page's report. Returns an error for a body that is not a report; actions not of the page's origin are dropped. */
+  report(app, body, origin) {
+    if (typeof body !== "object" || body === null || Array.isArray(body)) return { error: "The body is not a JSON object" };
+    const b = body;
+    for (const k of ["count", "pending"]) {
+      if (b[k] !== void 0 && (typeof b[k] !== "number" || !Number.isFinite(b[k]) || b[k] < 0)) return { error: `${k} is not a number of 0 or more` };
+    }
+    if (b.actions !== void 0 && !Array.isArray(b.actions)) return { error: "actions is not a list" };
+    if (b.status !== void 0 && typeof b.status !== "string") return { error: "status is not a text" };
+    if (b.menu !== void 0 && !isMenu(b.menu)) return { error: `menu is not a list of up to ${MENU_MAX} menu entries` };
+    const actions = Array.isArray(b.actions) ? b.actions.map(readAction).filter((a) => !!a && sameOrigin(a.url, origin)).slice(0, MAX_ACTIONS) : void 0;
+    this.change(app, (s) => {
+      if (b.count !== void 0) {
+        s.page = whole(b.count);
+        s.services = {};
+      }
+      if (b.pending !== void 0) s.pending = whole(b.pending);
+      if (actions) s.actions = actions;
+      if (typeof b.status === "string") {
+        const status = trayStatusText(b.status);
+        if (status) s.status = status;
+        else delete s.status;
+      }
+      if (isMenu(b.menu)) {
+        if (b.menu.length) s.menu = [...b.menu];
+        else delete s.menu;
+      }
+    });
+    return { ok: true };
+  }
+  /**
+   * GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next
+   * close"; its start clears Quit.
+   */
+  connect(app, req, res, headers) {
+    res.writeHead(200, {
+      ...headers,
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      Connection: "keep-alive"
+    });
+    res.write(": open\n\n");
+    let set = this.streams.get(app);
+    if (!set) {
+      set = /* @__PURE__ */ new Set();
+      this.streams.set(app, set);
+    }
+    set.add(res);
+    this.unquit(app, "a window opened");
+    if (set.size === 1) this.tellWindows(app, true);
+    const ping = setInterval(() => {
+      res.write(": ping\n\n");
+    }, PING_MS);
+    let closed = false;
+    const done = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(ping);
+      const s = this.streams.get(app);
+      s?.delete(res);
+      if (s && s.size === 0) {
+        this.streams.delete(app);
+        if (this.hidden.delete(app)) this.render(app);
+        this.tellWindows(app, false);
+      }
+    };
+    req.on("close", done);
+    res.on("close", done);
+  }
+  /** Whether a page of the app has its stream open. */
+  open(app) {
+    return (this.streams.get(app)?.size ?? 0) > 0;
+  }
+  /** A click on the icon (`open`) or on a menu entry. */
+  async click(app, id) {
+    const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
+    if (!conf) return;
+    if (id.startsWith("svc:")) {
+      await this.serviceClick(app, id.slice("svc:".length));
+      return;
+    }
+    if (id === "open" || id === "pending" || id.startsWith("action:")) this.unquit(app, "opened from the tray");
+    if (id === "open" || id === "pending") {
+      await this.launch(app, conf);
+      return;
+    }
+    if (id === "pause") {
+      this.change(app, (s) => {
+        s.paused = !s.paused;
+      });
+      this.o.log.info(`${app}: timed jobs ${this.paused(app) ? "paused" : "running again"}`);
+      return;
+    }
+    if (id === "hide") {
+      this.hidden.add(app);
+      this.render(app);
+      return;
+    }
+    if (id === "autostart") {
+      if (!this.appState(app).menu?.includes("autostart")) return;
+      try {
+        const on = !this.autostartIsOn();
+        await this.startup().set(on);
+        this.o.log.info(`start with Windows ${on ? "on" : "off"} (the service's start at sign-in)`);
+      } catch (err) {
+        this.o.log.error("could not change Start with Windows", err);
+      }
+      this.renderAll();
+      return;
+    }
+    if (id === "quit") {
+      if (!this.appState(app).menu?.includes("quit")) return;
+      this.send(app, { id: "quit" });
+      this.quitApp(app, "its tray menu");
+      return;
+    }
+    if (id.startsWith("action:")) {
+      const action = this.appState(app).actions.find((a) => a.id === id.slice("action:".length));
+      if (!action) return;
+      if (this.open(app)) {
+        this.send(app, { id: action.id, url: action.url });
+        await this.launch(app, conf);
+      } else {
+        await this.launch(app, conf, [`--app-launch-url-for-shortcuts-menu-item=${action.url}`]);
+      }
+    }
+  }
+  /** What `tray status` and the cases read. */
+  status() {
+    const apps = {};
+    for (const app of Object.keys(this.setting.apps)) {
+      const s = this.appState(app);
+      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, quit: s.quit, hidden: this.hidden.has(app), open: this.open(app) };
+    }
+    return { on: this.setting.on, drawing: this.up, apps };
+  }
+  /** The view of an app's icon as it is now (undefined when the tray has none for it). */
+  view(app) {
+    const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
+    if (!conf) return void 0;
+    const s = this.appState(app);
+    const entries = {};
+    const statuses = [];
+    for (const [service, b] of [...this.svc.get(app) ?? []].sort(([a], [z]) => a < z ? -1 : a > z ? 1 : 0)) {
+      if (b.entries.length) entries[service] = b.entries;
+      if (b.status) statuses.push(b.status);
+    }
+    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join("; ") || void 0, s.menu?.includes("autostart") ? this.autostartIsOn() : false);
+  }
+  async stop() {
+    this.stopped = true;
+    for (const app of [...this.streams.keys()]) this.closeStreams(app);
+    const child = this.child;
+    this.endHost();
+    if (child) {
+      await new Promise((resolve) => {
+        const t = setTimeout(() => {
+          try {
+            child.kill();
+          } catch {
+          }
+          resolve();
+        }, 3e3);
+        child.onExit(() => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+    }
+  }
+  // ---- inside ----
+  shouldRun() {
+    if (this.stopped || !this.setting.on || Object.keys(this.setting.apps).length === 0) return false;
+    if (this.platform !== "win32") {
+      if (!this.warnedPlatform) this.o.log.info(`the tray draws on Windows only; none on ${this.platform}`);
+      this.warnedPlatform = true;
+      return false;
+    }
+    return true;
+  }
+  /** A click on a service's entry (`<service>:<entry id>`); ignored while the app is quit (the entries are hidden then). */
+  async serviceClick(app, rest) {
+    if (this.quit(app)) return;
+    const i = rest.indexOf(":");
+    const service = rest.slice(0, i);
+    const entry = rest.slice(i + 1);
+    const b = i > 0 ? this.svc.get(app)?.get(service) : void 0;
+    if (!b?.click || !b.entries.some((e) => "id" in e && e.id === entry)) return;
+    try {
+      await b.click(entry);
+    } catch (err) {
+      this.o.log.error(`${service}: the tray entry ${entry} failed`, err);
+    }
+  }
+  quitApp(app, service) {
+    if (!this.enabled(app) || this.appState(app).quit) return;
+    this.change(app, (s) => {
+      s.quit = true;
+    });
+    this.o.log.info(`${app}: quit by ${service}; its timed jobs are held until it is opened from the tray or a window opens`);
+  }
+  unquit(app, why) {
+    if (!this.appState(app).quit) return;
+    this.change(app, (s) => {
+      s.quit = false;
+    });
+    this.o.log.info(`${app}: running again (${why})`);
+  }
+  tellWindows(app, open) {
+    for (const [service, b] of this.svc.get(app) ?? []) {
+      for (const cb of b.windows) {
+        try {
+          cb(open);
+        } catch (err) {
+          this.o.log.error(`${service}: its window handler failed`, err);
+        }
+      }
+    }
+  }
+  appState(app) {
+    return this.state[app] ??= emptyTrayState();
+  }
+  startup() {
+    return this.autostart ??= this.o.autostart ?? hostAutostart(serviceBin());
+  }
+  /** Whether the service starts at sign-in now (the check mark of Start with Windows). */
+  autostartIsOn() {
+    try {
+      return this.startup().get();
+    } catch {
+      return false;
+    }
+  }
+  /** An `action` event to every open page of the app. */
+  send(app, data) {
+    const event = `event: action
+data: ${JSON.stringify(data)}
+
+`;
+    for (const res of this.streams.get(app) ?? []) res.write(event);
+  }
+  change(app, fn) {
+    const s = this.appState(app);
+    const before = trayCount(s);
+    fn(s);
+    if (trayCount(s) > before) this.hidden.delete(app);
+    this.save();
+    this.render(app);
+  }
+  save() {
+    try {
+      import_node_fs6.default.mkdirSync(this.o.home, { recursive: true });
+      writeFileAtomicSync(import_node_path6.default.join(this.o.home, TRAY_STATE_FILE), `${JSON.stringify({ apps: this.state }, null, 2)}
+`);
+    } catch (err) {
+      this.o.log.error("could not keep the tray counts", err);
+    }
+  }
+  render(app) {
+    if (!this.up || !this.child) return;
+    const v = this.view(app);
+    if (!v) return;
+    const line = asciiJson({ set: v });
+    if (this.sent.get(app) === line) return;
+    this.sent.set(app, line);
+    this.child.write(line);
+  }
+  renderAll() {
+    for (const app of Object.keys(this.setting.apps)) this.render(app);
+  }
+  closeStreams(app) {
+    for (const res of this.streams.get(app) ?? []) res.end();
+    this.streams.delete(app);
+  }
+  startHost() {
+    this.restartTimer = void 0;
+    if (!this.shouldRun()) return;
+    let child;
+    try {
+      child = (this.o.spawn ?? spawnTrayHost)();
+    } catch (err) {
+      this.o.log.error("could not start the tray host", err);
+      this.gaveUp = true;
+      return;
+    }
+    this.child = child;
+    this.up = false;
+    this.sent.clear();
+    this.startedAt = Date.now();
+    child.onLine((l) => {
+      this.line(child, l);
+    });
+    child.onExit((code, detail) => {
+      this.exited(child, code, detail);
+    });
+  }
+  line(child, l) {
+    if (child !== this.child) return;
+    if (l === "ready") {
+      child.write(asciiJson({ pid: this.o.pid ?? process.pid }));
+      return;
+    }
+    let m;
+    try {
+      m = JSON.parse(l);
+    } catch {
+      return;
+    }
+    if (typeof m !== "object" || m === null) return;
+    if (m.up === true) {
+      this.up = true;
+      this.o.log.info("the tray is up");
+      this.renderAll();
+      return;
+    }
+    if (typeof m.click === "string" && typeof m.app === "string") {
+      this.click(m.app, m.click).catch((err) => {
+        this.o.log.error("a tray click failed", err);
+      });
+      return;
+    }
+    if (m.readded === true) {
+      this.o.log.info("the taskbar started again: the tray icons were added again");
+      return;
+    }
+    if (typeof m.error === "string") this.o.log.warn(`the tray host failed: ${m.error}`);
+  }
+  exited(child, code, detail) {
+    if (child !== this.child) return;
+    this.child = void 0;
+    this.up = false;
+    this.sent.clear();
+    if (!this.shouldRun()) return;
+    if (Date.now() - this.startedAt > TRAY_STABLE_MS) this.restarts = 0;
+    if (this.restarts >= TRAY_RESTARTS) {
+      this.gaveUp = true;
+      this.o.log.error(`the tray host ended (${code ?? "no code"}${detail ? `: ${detail}` : ""}) ${TRAY_RESTARTS + 1} times; no tray until the service is reloaded`);
+      return;
+    }
+    this.restarts++;
+    this.o.log.warn(`the tray host ended (${code ?? "no code"}${detail ? `: ${detail}` : ""}); started again`);
+    this.restartTimer = setTimeout(() => {
+      this.startHost();
+    }, this.o.restartDelayMs ?? TRAY_RESTART_DELAY_MS);
+  }
+  endHost() {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = void 0;
+    }
+    const child = this.child;
+    this.child = void 0;
+    this.up = false;
+    this.sent.clear();
+    if (!child) return;
+    try {
+      child.write(asciiJson({ exit: true }));
+      child.end();
+    } catch {
+    }
+  }
+  async launch(app, conf, extraArgs) {
+    let open = this.o.openApp;
+    if (!open) {
+      this.launcher ??= loadOpenApp(this.setting.pwaKit, this.o.importModule ?? ((spec) => import(spec)));
+      open = await this.launcher;
+    }
+    if (!open) {
+      if (!this.warnedLauncher) {
+        this.o.log.warn(`could not open ${app}: pwa-kit/browser does not load here (install pwa-kit next to desktop-kit, or name its folder with "tray pwa-kit <folder>"); the tray stays`);
+      }
+      this.warnedLauncher = true;
+      return;
+    }
+    try {
+      await open({ appId: conf.appId, ...extraArgs ? { extraArgs } : {} });
+    } catch (err) {
+      this.o.log.error(`could not open ${app}`, err);
+    }
+  }
+};
+function sameOrigin(url, origin) {
+  try {
+    const u = new URL(url);
+    if (origin) return u.origin === origin;
+    return u.protocol === "https:" || u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost");
+  } catch {
+    return false;
+  }
+}
+async function readJsonBody(req, max = 16 * 1024) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > max) throw Object.assign(new Error("The body is too large"), { status: 413 });
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "null");
+  } catch {
+    throw Object.assign(new Error("The body is not JSON"), { status: 400 });
+  }
+}
+
+// src/service/host.ts
+var CONTROL_HEADER = "x-desktop-kit-control";
+var active = (s) => s.state === "starting" || s.state === "running";
+function sendJson(res, status, body, extra = {}, head = false) {
+  const text2 = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    ...extra,
+    "Content-Length": String(Buffer.byteLength(text2))
+  });
+  res.end(head ? void 0 : text2);
+}
+var sameToken = (given, token) => {
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && (0, import_node_crypto4.timingSafeEqual)(a, b);
+};
+async function withTimeout(p, ms) {
+  let t;
+  try {
+    await Promise.race([Promise.resolve(p), new Promise((_, reject) => {
+      t = setTimeout(() => reject(new Error(`did not stop within ${ms} ms`)), ms);
+    })]);
+  } finally {
+    clearTimeout(t);
+  }
+}
+async function importFile(file) {
+  const { mtimeMs } = import_node_fs7.default.statSync(file);
+  return import(`${(0, import_node_url4.pathToFileURL)(file).href}?v=${Math.round(mtimeMs)}`);
+}
+async function startServiceHost(o = {}) {
+  assertNoInspector(o.execArgv, o.nodeOptions);
+  const bindHost = o.host ?? LOOPBACK;
+  assertLoopbackHost(bindHost);
+  const home = import_node_path7.default.resolve(o.home ?? serviceHome());
+  const log = o.log ?? fileLogger(import_node_path7.default.join(home, "logs", "service.log"));
+  const now = o.now ?? (() => /* @__PURE__ */ new Date());
+  const version = o.version ?? "0.0.0";
+  const stopTimeoutMs = o.stopTimeoutMs ?? 1e4;
+  const dailyCheckMs = o.dailyCheckMs ?? 3e4;
+  const leasedEveryMinMs = o.leasedEveryMinMs ?? 6e4;
+  const importModule = o.importModule ?? importFile;
+  let settings = loadSettings(home, (m) => log.warn(m));
+  const machine = settings.machine;
+  const inline = /* @__PURE__ */ new Map();
+  for (const d of o.definitions ?? []) {
+    assertDefinition(d);
+    if (inline.has(d.name)) throw new Error(`desktop-kit/service: two definitions are named ${d.name}`);
+    inline.set(d.name, d);
+  }
+  const leaseContext = { machine, log: log.child("lease"), dataDir: import_node_path7.default.join(home, "lease") };
+  let leaseSetting = JSON.stringify(settings.lease);
+  let lease = failClosed(o.lease ?? await leaseFromSetting(settings.lease, leaseContext), log);
+  let unsubscribe = () => {
+  };
+  let leasedApps = /* @__PURE__ */ new Set();
+  const slots = /* @__PURE__ */ new Map();
+  const startedAt = now();
+  const token = (0, import_node_crypto4.randomBytes)(32).toString("base64url");
+  let port = 0;
+  let stopping = false;
+  const autostart = o.autostart ?? {
+    get: () => false,
+    set: () => {
+      throw new Error("this host has no autostart");
+    }
+  };
+  const tray = new Tray({ autostart, ...o.tray || {}, home, log: log.child("tray") });
+  const trayOn = o.tray !== false;
+  let queue = Promise.resolve();
+  const enqueue = (fn) => {
+    const p = queue.then(fn);
+    queue = p.then(() => void 0, () => void 0);
+    return p;
+  };
+  const setState = (slot, state, error) => {
+    if (slot.state !== state) slot.since = now().getTime();
+    slot.state = state;
+    slot.error = error;
+    if (state !== "starting" && state !== "running") slot.note = void 0;
+  };
+  const loadDefinition = async (name) => {
+    const own = inline.get(name);
+    if (own) return own;
+    const file = settings.services[name]?.module;
+    if (!file) throw new Error(`the service ${name} has no module registered on this machine`);
+    const def = definitionOf(await importModule(file));
+    if (def.name !== name) throw new Error(`the module registered as ${name} defines the service ${def.name}`);
+    return def;
+  };
+  const context = (slot, def, signal) => {
+    const slog = log.child(def.name);
+    const dataDir = import_node_path7.default.join(home, "data", def.name);
+    import_node_fs7.default.mkdirSync(dataDir, { recursive: true });
+    const appDataDir = import_node_path7.default.join(home, "apps", def.app);
+    import_node_fs7.default.mkdirSync(appDataDir, { recursive: true });
+    const dailyFile = import_node_path7.default.join(dataDir, ".daily.json");
+    const track = (t) => {
+      slot.timers.add(t);
+      return t;
+    };
+    const leased = def.kind === "leased";
+    const jobNames = /* @__PURE__ */ new Set();
+    const nameJob = (given, fallback) => {
+      let jobName = given ?? fallback;
+      if (!NAME.test(jobName)) throw new Error(`desktop-kit/service: the job name ${JSON.stringify(jobName)} is not lower case letters, digits and hyphens`);
+      if (jobNames.has(jobName)) {
+        if (given !== void 0) throw new Error(`desktop-kit/service: ${def.name} has two jobs named ${jobName}`);
+        let i = 2;
+        while (jobNames.has(`${fallback}-${i}`)) i++;
+        jobName = `${fallback}-${i}`;
+      }
+      jobNames.add(jobName);
+      return jobName;
+    };
+    const claim = async (runJob, runSlot, warned) => {
+      try {
+        const mine = await lease.claimRun(def.app, runJob, runSlot);
+        warned.on = false;
+        return mine;
+      } catch (err) {
+        if (!warned.on) slog.warn(`${runJob} ${runSlot} could not be claimed through the lease (${publicMessage(err)}); not run, tried again later`);
+        warned.on = true;
+        return void 0;
+      }
+    };
+    const finish = async (runJob, runSlot, ok) => {
+      try {
+        await lease.finishRun?.(def.app, runJob, runSlot, ok);
+      } catch (err) {
+        slog.error(`the end of ${runJob} ${runSlot} could not be written`, err);
+      }
+    };
+    return {
+      name: def.name,
+      app: def.app,
+      kind: def.kind,
+      machine: { ...machine },
+      log: slog,
+      signal,
+      dataDir,
+      status(note) {
+        if (signal.aborted) return;
+        slot.note = typeof note === "string" && note.trim() ? publicMessage(note) : void 0;
+      },
+      appDataDir,
+      get hostUrl() {
+        return `http://${LOOPBACK}:${port}`;
+      },
+      tray: tray.forService(def.app, def.name, autostart),
+      setCount: (n) => {
+        tray.setCount(def.app, def.name, n);
+      },
+      addCount: (n) => {
+        tray.addCount(def.app, def.name, n);
+      },
+      every(ms, job, options) {
+        if (!Number.isFinite(ms) || ms < 1e3) throw new Error("desktop-kit/service: every() runs at most once a second");
+        if (leased && ms < leasedEveryMinMs) {
+          throw new Error(`desktop-kit/service: a leased service's every() runs at most once every ${leasedEveryMinMs / 1e3} s (each run is claimed through the lease)`);
+        }
+        const jobName = nameJob(options?.name, `every-${Math.round(ms)}`);
+        let busy = false;
+        if (!leased) {
+          const run = async () => {
+            if (busy || signal.aborted || tray.held(def.app)) return;
+            busy = true;
+            try {
+              await job(signal);
+            } catch (err) {
+              slog.error("a timed job failed", err);
+            } finally {
+              busy = false;
+            }
+          };
+          track(setInterval(() => {
+            void run();
+          }, ms));
+          return;
+        }
+        const runJob = `${def.name}.${jobName}`;
+        const warned = { on: false };
+        const offset = Math.min(1e3, Math.floor(ms / 20));
+        const tick = async () => {
+          if (signal.aborted) return;
+          const t = now().getTime();
+          later(Math.floor(t / ms) * ms + ms - t + offset);
+          if (busy || !lease.state(def.app).holds || tray.held(def.app)) return;
+          busy = true;
+          try {
+            const runSlot = new Date(Math.floor(t / ms) * ms).toISOString().replace(/:/g, "");
+            if (await claim(runJob, runSlot, warned) !== true) return;
+            let ok = false;
+            try {
+              await job(signal);
+              ok = true;
+            } catch (err) {
+              slog.error(`${jobName} ${runSlot} failed`, err);
+            }
+            await finish(runJob, runSlot, ok);
+          } finally {
+            busy = false;
+          }
+        };
+        const later = (delay) => {
+          const timer = setTimeout(() => {
+            slot.timers.delete(timer);
+            void tick();
+          }, delay);
+          track(timer);
+        };
+        const t0 = now().getTime();
+        later(Math.floor(t0 / ms) * ms + ms - t0 + offset);
+      },
+      daily(at, job, options) {
+        assertTimeOfDay(at);
+        const jobName = nameJob(options?.name, `daily-${at.replace(":", "")}`);
+        const runJob = `${def.name}.${jobName}`;
+        const warned = { on: false };
+        let busy = false;
+        const check = async () => {
+          if (busy || signal.aborted) return;
+          let last = {};
+          try {
+            last = JSON.parse(import_node_fs7.default.readFileSync(dailyFile, "utf8"));
+          } catch {
+          }
+          const day = dueDay(now(), at, last[jobName]);
+          if (!day || tray.held(def.app)) return;
+          busy = true;
+          try {
+            if (leased) {
+              if (!lease.state(def.app).holds) return;
+              const mine = await claim(runJob, day, warned);
+              if (mine === void 0) return;
+              if (!mine) {
+                slog.info(`${jobName} for ${day} is run by another machine`);
+                last[jobName] = day;
+                writeFileAtomicSync(dailyFile, JSON.stringify(last));
+                return;
+              }
+            }
+            last[jobName] = day;
+            writeFileAtomicSync(dailyFile, JSON.stringify(last));
+            slog.info(`${jobName} for ${day} started`);
+            let ok = false;
+            try {
+              await job(signal);
+              ok = true;
+              slog.info(`${jobName} for ${day} done`);
+            } catch (err) {
+              slog.error(`${jobName} failed`, err);
+            }
+            if (leased) await finish(runJob, day, ok);
+          } catch (err) {
+            slog.error(`${jobName} failed`, err);
+          } finally {
+            busy = false;
+          }
+        };
+        track(setTimeout(() => {
+          void check();
+        }, Math.min(1e3, dailyCheckMs)));
+        track(setInterval(() => {
+          void check();
+        }, dailyCheckMs));
+      }
+    };
+  };
+  const startSlot = async (slot) => {
+    const def = slot.def;
+    setState(slot, "starting");
+    const abort = new AbortController();
+    slot.abort = abort;
+    try {
+      const running = await def.start(context(slot, def, abort.signal));
+      slot.running = running ?? {};
+      setState(slot, "running");
+      log.info(`started ${def.name} (${def.kind}, ${def.app})`);
+    } catch (err) {
+      abort.abort();
+      for (const t of slot.timers) clearInterval(t);
+      slot.timers.clear();
+      slot.running = void 0;
+      tray.release(def.app, def.name);
+      setState(slot, "failed", publicMessage(err));
+      log.error(`${def.name} failed to start`, err);
+    }
+  };
+  const stopSlot = async (slot, next) => {
+    if (!active(slot)) {
+      setState(slot, next);
+      return;
+    }
+    setState(slot, "stopping");
+    slot.abort?.abort();
+    for (const t of slot.timers) clearInterval(t);
+    slot.timers.clear();
+    try {
+      await withTimeout(slot.running?.stop?.(), stopTimeoutMs);
+    } catch (err) {
+      log.error(`${slot.name} did not stop cleanly`, err);
+    }
+    slot.running = void 0;
+    if (slot.def) tray.release(slot.def.app, slot.name);
+    setState(slot, next);
+    log.info(`stopped ${slot.name}${next === "waiting" ? " (the lease is held elsewhere)" : ""}`);
+  };
+  const reconcile = async () => {
+    if (stopping) return;
+    const names = /* @__PURE__ */ new Set([...Object.keys(settings.services), ...inline.keys()]);
+    for (const [name, slot] of slots) {
+      if (!names.has(name)) {
+        await stopSlot(slot, "off");
+        slots.delete(name);
+      }
+    }
+    const wanted = /* @__PURE__ */ new Set();
+    for (const name of [...names].sort()) {
+      let slot = slots.get(name);
+      if (!slot) {
+        slot = { name, state: "off", since: now().getTime(), timers: /* @__PURE__ */ new Set() };
+        slots.set(name, slot);
+      }
+      if (!isOn(settings, name)) {
+        await stopSlot(slot, "off");
+        continue;
+      }
+      if (slot.state === "failed") continue;
+      if (slot.def && slot.module !== settings.services[name]?.module && !inline.has(name)) {
+        await stopSlot(slot, "off");
+        slot.def = void 0;
+      }
+      if (!slot.def) {
+        try {
+          slot.def = await loadDefinition(name);
+          slot.module = settings.services[name]?.module;
+        } catch (err) {
+          setState(slot, "failed", publicMessage(err));
+          log.error(`${name} could not be loaded`, err);
+          continue;
+        }
+      }
+      const def = slot.def;
+      if (def.kind === "local") {
+        if (!active(slot)) await startSlot(slot);
+        continue;
+      }
+      wanted.add(def.app);
+      lease.want(def.app);
+      if (lease.state(def.app).holds) {
+        if (!active(slot)) await startSlot(slot);
+      } else {
+        await stopSlot(slot, "waiting");
+      }
+    }
+    for (const app of leasedApps) if (!wanted.has(app)) await lease.release(app);
+    leasedApps = wanted;
+  };
+  const subscribe = () => {
+    unsubscribe = lease.onChange(() => stopping ? void 0 : enqueue(reconcile).catch((err) => log.error("could not follow the lease", err)));
+  };
+  const reload = () => enqueue(async () => {
+    if (stopping) return;
+    settings = loadSettings(home, (m) => log.warn(m));
+    for (const slot of slots.values()) {
+      if (slot.state === "failed") {
+        setState(slot, "off");
+        slot.def = void 0;
+      }
+    }
+    const next = JSON.stringify(settings.lease);
+    if (!o.lease && next !== leaseSetting) {
+      for (const slot of slots.values()) if (slot.def?.kind === "leased") await stopSlot(slot, "waiting");
+      for (const app of leasedApps) await lease.release(app);
+      leasedApps = /* @__PURE__ */ new Set();
+      unsubscribe();
+      await lease.close();
+      lease = failClosed(await leaseFromSetting(settings.lease, leaseContext), log);
+      leaseSetting = next;
+      subscribe();
+      log.info(`the lease is now ${lease.mode}`);
+    }
+    if (settings.port !== port && o.port === void 0) log.warn(`the port changed to ${settings.port}: it takes effect when the service restarts`);
+    tray.configure(trayOn ? settings.tray : void 0);
+    await reconcile();
+    log.info("settings reloaded");
+  });
+  const viewLease = (s) => ({
+    holds: s.holds,
+    ...s.holder ? { holder: { id: s.holder.id, name: s.holder.name } } : {},
+    ...s.expiresAt !== void 0 ? { expiresAt: new Date(s.expiresAt).toISOString() } : {},
+    ...s.role ? { role: s.role } : {}
+  });
+  const health = (app) => {
+    const apps = {};
+    for (const a of [...leasedApps].sort()) apps[a] = viewLease(lease.state(a));
+    const services = [...slots.values()].sort((a, b) => a.name.localeCompare(b.name)).map((s) => {
+      const entry = settings.services[s.name];
+      const out = { name: s.name, state: s.state, since: new Date(s.since).toISOString() };
+      const appName = s.def?.app ?? entry?.app;
+      const kind = s.def?.kind ?? entry?.kind;
+      if (appName) out.app = appName;
+      if (kind) out.kind = kind;
+      if (s.error) out.error = s.error;
+      if (s.note) out.note = s.note;
+      return out;
+    });
+    const h = {
+      ok: true,
+      service: "desktop-kit-service",
+      version,
+      machine: { id: machine.id, name: machine.name },
+      startedAt: startedAt.toISOString(),
+      lease: { mode: lease.mode, ...lease.preferred ? { preferred: true } : {}, apps },
+      services
+    };
+    if (app) {
+      const s = viewLease(lease.state(app));
+      apps[app] = s;
+      h.app = {
+        name: app,
+        holdsLease: s.holds,
+        ...s.holder ? { holder: s.holder } : {},
+        ...s.expiresAt ? { expiresAt: s.expiresAt } : {},
+        ...s.role ? { role: s.role } : {}
+      };
+    }
+    return h;
+  };
+  const controlFile = import_node_path7.default.join(home, CONTROL_FILE);
+  let stoppedResolve;
+  const stopped = new Promise((r) => {
+    stoppedResolve = r;
+  });
+  let stopPromise;
+  const stop = () => {
+    stopPromise ??= (async () => {
+      await enqueue(async () => {
+        stopping = true;
+        unsubscribe();
+        for (const slot of slots.values()) await stopSlot(slot, "off");
+        for (const app of leasedApps) await lease.release(app);
+        leasedApps = /* @__PURE__ */ new Set();
+      });
+      await lease.close();
+      await tray.stop();
+      try {
+        const c = JSON.parse(import_node_fs7.default.readFileSync(controlFile, "utf8"));
+        if (c.token === token) import_node_fs7.default.rmSync(controlFile, { force: true });
+      } catch {
+      }
+      await new Promise((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      });
+      log.info("stopped");
+      stoppedResolve();
+    })();
+    return stopPromise;
+  };
+  const control = async (req, res, url) => {
+    if (req.headers.origin !== void 0 || req.headers["sec-fetch-site"] !== void 0 || !sameToken(req.headers[CONTROL_HEADER], token)) {
+      sendJson(res, 403, { error: "Not allowed" });
+      return;
+    }
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "Method not allowed" }, { Allow: "POST" });
+      return;
+    }
+    if (url.pathname === "/control/stop") {
+      sendJson(res, 200, { ok: true, stopping: true });
+      setImmediate(() => {
+        stop().then(() => o.onStopped?.(), (err) => log.error("could not stop", err));
+      });
+      return;
+    }
+    if (url.pathname === "/control/reload") {
+      await reload();
+      sendJson(res, 200, { ok: true, services: health().services });
+      return;
+    }
+    sendJson(res, 404, { error: "Not found" });
+  };
+  const serviceRoute = (req, res, name, rest, url, cors) => {
+    const slot = slots.get(name);
+    if (!slot) {
+      sendJson(res, 404, { error: "No such service" }, cors);
+      return;
+    }
+    if (slot.state !== "running") {
+      sendJson(res, 503, { error: "Service not running", state: slot.state }, cors);
+      return;
+    }
+    const handler = slot.running?.http;
+    if (!handler) {
+      sendJson(res, 404, { error: "Not found" }, cors);
+      return;
+    }
+    for (const [k, v] of Object.entries(cors)) res.setHeader(k, v);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    req.url = `${rest || "/"}${url.search}`;
+    let finished = false;
+    const done = (err) => {
+      if (finished) return;
+      finished = true;
+      if (res.headersSent) {
+        if (err) log.error(`${name} failed a request`, err);
+        res.end();
+        return;
+      }
+      if (err) {
+        log.error(`${name} failed a request`, err);
+        sendJson(res, 500, { error: "Server error" });
+      } else sendJson(res, 404, { error: "Not found" });
+    };
+    try {
+      const out = handler(req, res, done);
+      Promise.resolve(out).catch((err) => {
+        done(err ?? new Error("failed"));
+      });
+    } catch (err) {
+      done(err ?? new Error("failed"));
+    }
+  };
+  const trayRoute = async (req, res, app, events, origin, cors) => {
+    if (!NAME.test(app) || !tray.enabled(app)) {
+      sendJson(res, 404, { error: "No tray for this app" }, cors);
+      return;
+    }
+    if (events) {
+      if (req.method !== "GET") {
+        sendJson(res, 405, { error: "Method not allowed" }, { ...cors, Allow: "GET" });
+        return;
+      }
+      tray.connect(app, req, res, cors);
+      return;
+    }
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "Method not allowed" }, { ...cors, Allow: "POST" });
+      return;
+    }
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJson(res, err.status ?? 400, { error: err.message }, cors);
+      return;
+    }
+    const r = tray.report(app, body, origin);
+    if ("error" in r) {
+      sendJson(res, 400, r, cors);
+      return;
+    }
+    sendJson(res, 200, r, cors);
+  };
+  const handle = async (req, res) => {
+    const check = checkRequest(req, port, settings.origins);
+    if (!check.ok) {
+      sendJson(res, check.status, { error: check.reason });
+      return;
+    }
+    const url = new URL(req.url ?? "/", `http://${LOOPBACK}`);
+    const isControl = url.pathname.startsWith("/control/");
+    if (req.method === "OPTIONS") {
+      if (!check.origin) {
+        res.writeHead(204, { Allow: "GET, HEAD, POST, OPTIONS", "Content-Length": "0" });
+        res.end();
+        return;
+      }
+      const headers = isControl ? null : preflightHeaders(req, check.origin);
+      if (!headers) {
+        sendJson(res, 403, { error: "Not allowed" });
+        return;
+      }
+      res.writeHead(204, { ...headers, "Content-Length": "0" });
+      res.end();
+      return;
+    }
+    const cors = corsHeaders(check.origin);
+    if (url.pathname === "/health") {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        sendJson(res, 405, { error: "Method not allowed" }, { ...cors, Allow: "GET, HEAD" });
+        return;
+      }
+      const app = url.searchParams.get("app") ?? void 0;
+      if (app !== void 0 && !NAME.test(app)) {
+        sendJson(res, 400, { error: "Bad app name" }, cors);
+        return;
+      }
+      sendJson(res, 200, health(app), cors, req.method === "HEAD");
+      return;
+    }
+    if (isControl) {
+      await control(req, res, url);
+      return;
+    }
+    const t = /^\/tray\/([^/]+)(\/events)?$/.exec(url.pathname);
+    if (t) {
+      await trayRoute(req, res, t[1], !!t[2], check.origin, cors);
+      return;
+    }
+    const m = /^\/services\/([^/]+)(\/.*)?$/.exec(url.pathname);
+    if (m && NAME.test(m[1])) {
+      serviceRoute(req, res, m[1], m[2] ?? "/", url, cors);
+      return;
+    }
+    sendJson(res, 404, { error: "Not found" }, cors);
+  };
+  const server = import_node_http.default.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      log.error("a request failed", err);
+      if (!res.headersSent) sendJson(res, 500, { error: "Server error" });
+      else res.end();
+    });
+  });
+  server.requestTimeout = 0;
+  server.timeout = 0;
+  try {
+    port = (await listenLoopback(server, o.port ?? settings.port, bindHost)).port;
+  } catch (err) {
+    await lease.close();
+    throw err;
+  }
+  if (o.control !== false) {
+    const info = { pid: process.pid, port, token, startedAt: startedAt.toISOString(), version };
+    writeFileAtomicSync(controlFile, `${JSON.stringify(info, null, 2)}
+`);
+  }
+  tray.configure(trayOn ? settings.tray : void 0);
+  subscribe();
+  await enqueue(reconcile);
+  log.info(`listening on http://${LOOPBACK}:${port} as ${machine.name}, lease ${lease.mode}`);
+  return {
+    home,
+    get port() {
+      return port;
+    },
+    get url() {
+      return `http://${LOOPBACK}:${port}`;
+    },
+    server,
+    health,
+    stateOf: (name) => slots.get(name)?.state,
+    reload,
+    stop,
+    stopped,
+    tray
+  };
+}
+function readControl(home) {
+  try {
+    const c = JSON.parse(import_node_fs7.default.readFileSync(import_node_path7.default.join(home, CONTROL_FILE), "utf8"));
+    if (typeof c.port !== "number" || typeof c.token !== "string" || typeof c.pid !== "number") return null;
+    return c;
+  } catch {
+    return null;
+  }
+}
+
+// src/service/cli.ts
+var USAGE = `desktop-kit-service <command>
+
+  run                      the service in this window (Ctrl+C stops it)
+  start                    the service in the background; waits until it answers
+  stop                     stops the running service
+  status                   which machine, the lease, and each service's state
+  reload                   tells the running service to read its settings again
+
+  services list
+  services add <module> [--on]   registers an app's service (its module's absolute path); off unless --on
+  services on <name>             switches it on on this machine
+  services off <name>            switches it off on this machine
+  services remove <name>
+
+  origins list
+  origins add <https://app.example>     an app's own site that may call the service
+  origins remove <origin>
+
+  lease                    shows the lease setting
+  lease none | solo        none: no leased service runs here; solo: this machine always holds every lease
+  lease firestore          the shared lease: one machine at a time (the mini PC and this PC)
+  lease app add <app> [<key.json>] [--project <id>] [--database <id>]
+                           an app's Firebase project and its service account key (copied into the profile)
+  lease app remove <app>
+  lease preferred on | off this machine is the preferred holder (the mini PC)
+  lease module <file>      a lease module of your own
+
+  tray [status]            the tray switch, its apps and their counts
+  tray on | off            the tray on this machine (off on the mini PC)
+  tray app <app> <chrome app id> [--name <name>] [--icon <file.ico|png>] [--color #rrggbb]
+                           an icon for the app while the service runs; a click opens the installed app
+  tray app-remove <app>
+  tray pwa-kit <folder> | none   a built pwa-kit's folder, when desktop-kit cannot import pwa-kit
+
+  autostart on | off | status   the Startup shortcut that runs "start" at sign-in (Windows)
+  log [lines]              the end of the log file
+  where                    the settings folder
+`;
+var kitRoot = () => import_node_path8.default.resolve(import_node_path8.default.dirname((0, import_node_url5.fileURLToPath)(importMetaUrl)), "..", "..");
+var defaultBin = serviceBin;
+function kitVersion() {
+  try {
+    return JSON.parse(import_node_fs8.default.readFileSync(import_node_path8.default.join(kitRoot(), "package.json"), "utf8")).version ?? "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+function call(port, method, route, token, timeoutMs = 5e3) {
+  return new Promise((resolve) => {
+    const req = import_node_http2.default.request({ host: LOOPBACK, port, method, path: route, headers: token ? { [CONTROL_HEADER]: token } : {}, timeout: timeoutMs }, (res) => {
+      let text2 = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => {
+        text2 += c;
+      });
+      res.on("end", () => {
+        let body = text2;
+        try {
+          body = JSON.parse(text2);
+        } catch {
+        }
+        resolve({ status: res.statusCode ?? 0, body });
+      });
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(null));
+    req.end();
+  });
+}
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function healthOf(home) {
+  const control = readControl(home);
+  let port = control?.port;
+  if (port === void 0) {
+    try {
+      port = loadSettings(home).port;
+    } catch {
+      return null;
+    }
+  }
+  const r = await call(port, "GET", "/health");
+  if (!r || r.status !== 200 || r.body?.service !== "desktop-kit-service") return null;
+  return { port, health: r.body };
+}
+function describeHealth(h, port) {
+  const lines = [
+    `desktop-kit service ${h.version} on ${h.machine.name} (machine ${h.machine.id}), since ${h.startedAt}`,
+    `listening on http://${LOOPBACK}:${port}`,
+    `lease: ${h.lease.mode}${h.lease.preferred ? " (this machine is the preferred holder)" : ""}`
+  ];
+  for (const [app, l] of Object.entries(h.lease.apps)) {
+    const who = l.holds ? "held by this machine" : l.holder ? `held by ${l.holder.name}` : "not held";
+    lines.push(`  ${app}: ${who}${l.expiresAt ? ` until ${l.expiresAt}` : ""}${l.role ? ` [${l.role}]` : ""}`);
+  }
+  lines.push(h.services.length ? "services:" : "services: none registered");
+  for (const s of h.services) {
+    lines.push(`  ${s.name.padEnd(24)} ${(s.kind ?? "?").padEnd(7)} ${(s.app ?? "?").padEnd(18)} ${s.state.padEnd(8)} since ${s.since}${s.error ? `  (${s.error})` : ""}${s.note ? `  note: ${s.note}` : ""}`);
+  }
+  return lines;
+}
+async function reloadRunning(home) {
+  const control = readControl(home);
+  if (!control) return false;
+  const r = await call(control.port, "POST", "/control/reload", control.token, 3e4);
+  return r?.status === 200;
+}
+var pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+};
+async function main(argv, o = {}) {
+  const env = o.env ?? process.env;
+  const out = o.out ?? ((l) => console.log(l));
+  const err = o.err ?? ((l) => console.error(l));
+  const home = serviceHome(env);
+  const bin = o.bin ?? defaultBin();
+  const [cmd, sub, ...rest] = argv;
+  try {
+    switch (cmd) {
+      case "run": {
+        const quiet = argv.includes("--quiet");
+        const log = fileLogger(import_node_path8.default.join(home, "logs", "service.log"), { echo: quiet ? void 0 : out });
+        let resolveExit;
+        const exited = new Promise((r) => {
+          resolveExit = r;
+        });
+        const host = await startServiceHost({ home, log, version: kitVersion(), onStopped: () => resolveExit(0), autostart: hostAutostart(bin, env) });
+        const onSignal = () => {
+          host.stop().then(() => resolveExit(0), () => resolveExit(1));
+        };
+        process.once("SIGINT", onSignal);
+        process.once("SIGTERM", onSignal);
+        process.once("SIGBREAK", onSignal);
+        const code = await exited;
+        process.off("SIGINT", onSignal);
+        process.off("SIGTERM", onSignal);
+        process.off("SIGBREAK", onSignal);
+        return code;
+      }
+      case "start": {
+        const running = await healthOf(home);
+        if (running) {
+          out(`already running on ${running.health.machine.name}, port ${running.port}`);
+          return 0;
+        }
+        if (!import_node_fs8.default.existsSync(bin)) {
+          err(`desktop-kit-service: ${bin} is missing`);
+          return 1;
+        }
+        const child = (0, import_node_child_process3.spawn)(process.execPath, [bin, "run", "--quiet"], {
+          cwd: import_node_path8.default.dirname(import_node_path8.default.dirname(bin)),
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+          env
+        });
+        let exitedEarly = null;
+        child.once("exit", (code) => {
+          exitedEarly = code ?? 1;
+        });
+        child.unref();
+        for (let i = 0; i < 60; i++) {
+          await sleep(250);
+          const h = await healthOf(home);
+          if (h) {
+            for (const l of describeHealth(h.health, h.port)) out(l);
+            return 0;
+          }
+          if (exitedEarly !== null) break;
+        }
+        err(`desktop-kit-service: the service did not come up; the end of ${import_node_path8.default.join(home, "logs", "service.log")}:`);
+        for (const l of tail(import_node_path8.default.join(home, "logs", "service.log"), 15)) err(`  ${l}`);
+        return 1;
+      }
+      case "stop": {
+        const control = readControl(home);
+        if (!control) {
+          out("not running");
+          return 0;
+        }
+        await call(control.port, "POST", "/control/stop", control.token);
+        for (let i = 0; i < 60; i++) {
+          if (!await healthOf(home)) {
+            out("stopped");
+            return 0;
+          }
+          await sleep(250);
+        }
+        if (pidAlive(control.pid)) {
+          process.kill(control.pid);
+          out(`stopped (process ${control.pid} ended)`);
+          return 0;
+        }
+        err("desktop-kit-service: the service still answers");
+        return 1;
+      }
+      case "status": {
+        const h = await healthOf(home);
+        if (!h) {
+          out("not running");
+          return 3;
+        }
+        for (const l of describeHealth(h.health, h.port)) out(l);
+        return 0;
+      }
+      case "reload": {
+        if (!await reloadRunning(home)) {
+          out("not running");
+          return 3;
+        }
+        out("reloaded");
+        return 0;
+      }
+      case "services":
+        return await servicesCommand(home, sub, rest, out, err);
+      case "origins":
+        return await originsCommand(home, sub, rest, out, err);
+      case "tray":
+        return await trayCommand(home, sub, rest, out, err);
+      case "lease":
+        return await leaseCommand(home, sub, rest, out, err);
+      case "autostart": {
+        if (sub === "on") {
+          const s = autostartOn(bin, env);
+          out(`autostart on: ${s.file} runs ${s.target} ${s.args}`);
+          return 0;
+        }
+        if (sub === "off") {
+          out(autostartOff(env) ? "autostart off" : "autostart was off");
+          return 0;
+        }
+        if (sub === "status" || !sub) {
+          const f = autostartFile(env);
+          out(f ? `autostart on: ${f}` : "autostart off");
+          return 0;
+        }
+        err(USAGE);
+        return 2;
+      }
+      case "log": {
+        const n = Number(sub ?? 40);
+        for (const l of tail(import_node_path8.default.join(home, "logs", "service.log"), Number.isFinite(n) && n > 0 ? n : 40)) out(l);
+        return 0;
+      }
+      case "where":
+        out(home);
+        return 0;
+      case void 0:
+      case "help":
+      case "--help":
+      case "-h":
+        out(USAGE);
+        return 0;
+      default:
+        err(USAGE);
+        return 2;
+    }
+  } catch (e) {
+    err(`desktop-kit-service: ${e.message}`);
+    return 1;
+  }
+}
+async function servicesCommand(home, sub, rest, out, err) {
+  const after = async (what) => out(`${what}${await reloadRunning(home) ? " (the running service follows it now)" : ""}`);
+  switch (sub) {
+    case void 0:
+    case "list": {
+      const s = loadSettings(home);
+      const running = await healthOf(home);
+      const names = Object.keys(s.services).sort();
+      if (!names.length) {
+        out("no service registered on this machine");
+        return 0;
+      }
+      for (const name of names) {
+        const e = s.services[name];
+        const state = running?.health.services.find((x) => x.name === name)?.state ?? "not running";
+        out(`${name.padEnd(24)} ${(e.on ? "on" : "off").padEnd(4)} ${(e.kind ?? "?").padEnd(7)} ${(e.app ?? "?").padEnd(18)} ${state.padEnd(12)} ${e.module ?? "(in process)"}`);
+      }
+      return 0;
+    }
+    case "add": {
+      const file = rest.find((a) => !a.startsWith("--"));
+      if (!file) {
+        err("services add <module> [--on]");
+        return 2;
+      }
+      const abs = import_node_path8.default.resolve(file);
+      if (!import_node_fs8.default.existsSync(abs)) {
+        err(`desktop-kit-service: ${abs} is not there`);
+        return 1;
+      }
+      const def = definitionOf(await import((0, import_node_url5.pathToFileURL)(abs).href));
+      registerService(home, def.name, { module: abs, app: def.app, kind: def.kind, ...rest.includes("--on") ? { on: true } : {} });
+      const on = loadSettings(home).services[def.name]?.on === true;
+      await after(`registered ${def.name} (${def.kind}, ${def.app}), ${on ? "on" : "off"} on this machine`);
+      return 0;
+    }
+    case "on":
+    case "off": {
+      const name = rest[0];
+      if (!name) {
+        err(`services ${sub} <name>`);
+        return 2;
+      }
+      setServiceOn(home, name, sub === "on");
+      await after(`${name} is ${sub} on this machine`);
+      return 0;
+    }
+    case "remove": {
+      const name = rest[0];
+      if (!name) {
+        err("services remove <name>");
+        return 2;
+      }
+      if (!unregisterService(home, name)) {
+        out(`${name} was not registered`);
+        return 0;
+      }
+      await after(`removed ${name}`);
+      return 0;
+    }
+    default:
+      err(USAGE);
+      return 2;
+  }
+}
+async function originsCommand(home, sub, rest, out, err) {
+  switch (sub) {
+    case void 0:
+    case "list": {
+      const s = loadSettings(home);
+      out(s.origins.length ? s.origins.join("\n") : `no origins (pages on http://${LOOPBACK} only)`);
+      return 0;
+    }
+    case "add":
+    case "remove": {
+      const origin = rest[0];
+      if (!origin) {
+        err(`origins ${sub} <origin>`);
+        return 2;
+      }
+      const what = sub === "add" ? `added ${addOrigin(home, origin)}` : removeOrigin(home, origin) ? `removed ${origin}` : `${origin} was not in the list`;
+      out(`${what}${await reloadRunning(home) ? " (the running service follows it now)" : ""}`);
+      return 0;
+    }
+    default:
+      err(USAGE);
+      return 2;
+  }
+}
+async function trayCommand(home, sub, rest, out, err) {
+  const after = async (what) => out(`${what}${await reloadRunning(home) ? " (the running service follows it now)" : ""}`);
+  switch (sub) {
+    case void 0:
+    case "status": {
+      const s = loadSettings(home);
+      const t = s.tray ?? { on: true, apps: {} };
+      const counts = readTrayState(home);
+      const apps = Object.keys(t.apps).sort();
+      out(`tray: ${t.on ? "on" : "off"}${apps.length ? "" : " (no app named, so no icon)"}${process.platform === "win32" ? "" : ` (it draws on Windows only, not ${process.platform})`}`);
+      if (t.pwaKit) out(`pwa-kit: ${t.pwaKit}`);
+      for (const app of apps) {
+        const a = t.apps[app];
+        const c = counts[app];
+        const state = c ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ", timed jobs paused" : ""}${c.status ? ` ("${c.status}")` : ""}` : "nothing reported yet";
+        out(`  ${app.padEnd(18)} ${a.appId}  ${a.name ?? app}  ${state}`);
+      }
+      return 0;
+    }
+    case "on":
+    case "off": {
+      setTrayOn(home, sub === "on");
+      await after(`the tray is ${sub} on this machine`);
+      return 0;
+    }
+    case "app": {
+      const [app, appId] = rest;
+      if (!app || !appId || app.startsWith("--") || appId.startsWith("--")) {
+        err("tray app <app> <chrome app id> [--name <name>] [--icon <file.ico|png>] [--color #rrggbb]");
+        return 2;
+      }
+      const name = flag(rest, "--name");
+      const icon = flag(rest, "--icon");
+      const color = flag(rest, "--color");
+      setTrayApp(home, app, { appId, ...name ? { name } : {}, ...icon ? { icon: import_node_path8.default.resolve(icon) } : {}, ...color ? { color } : {} });
+      await after(`the tray shows ${app} (${appId})`);
+      return 0;
+    }
+    case "app-remove": {
+      const app = rest[0];
+      if (!app) {
+        err("tray app-remove <app>");
+        return 2;
+      }
+      if (!removeTrayApp(home, app)) {
+        out(`${app} had no tray icon`);
+        return 0;
+      }
+      await after(`removed ${app} from the tray`);
+      return 0;
+    }
+    case "pwa-kit": {
+      const folder = rest[0];
+      if (!folder) {
+        err("tray pwa-kit <folder> | none");
+        return 2;
+      }
+      if (folder === "none") {
+        setTrayPwaKit(home, void 0);
+        await after("the tray imports pwa-kit as a package");
+        return 0;
+      }
+      const abs = import_node_path8.default.resolve(folder);
+      if (!import_node_fs8.default.existsSync(import_node_path8.default.join(abs, "dist", "browser", "index.js"))) {
+        err(`desktop-kit-service: ${abs} holds no built pwa-kit (dist/browser/index.js); run its build first`);
+        return 1;
+      }
+      setTrayPwaKit(home, abs);
+      await after(`the tray opens apps through ${abs}`);
+      return 0;
+    }
+    default:
+      err(USAGE);
+      return 2;
+  }
+}
+function describeLease(lease) {
+  if (lease === "none") return ["lease: none (no leased service runs on this machine)"];
+  if (lease === "solo") return ["lease: solo (this machine always holds every app's lease)"];
+  if (!isFirestoreLease(lease)) return [`lease: the module ${lease.module}`];
+  const f = lease.firestore;
+  const apps = Object.keys(f.apps).sort();
+  return [
+    `lease: shared (Firestore), this machine ${f.preferred ? "is the preferred holder" : "is not the preferred holder"}`,
+    ...apps.length ? apps.map((a) => {
+      const e = f.apps[a];
+      return `  ${a.padEnd(18)} project ${e.projectId}${e.databaseId ? `, database ${e.databaseId}` : ""}, key ${e.keyFile}`;
+    }) : ['  no app yet: add one with "lease app add <app> <key.json>"']
+  ];
+}
+var leaseKeyFile = (home, app) => import_node_path8.default.join(home, "lease", "keys", `${app}.json`);
+function flag(args, name) {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : void 0;
+}
+function positional(args, flags) {
+  const outArgs = [];
+  for (let i = 0; i < args.length; i++) {
+    if (flags.includes(args[i])) {
+      i++;
+      continue;
+    }
+    if (!args[i].startsWith("--")) outArgs.push(args[i]);
+  }
+  return outArgs;
+}
+async function leaseCommand(home, sub, rest, out, err) {
+  const after = async (lines) => {
+    const followed = await reloadRunning(home);
+    lines.forEach((l, i) => out(i === 0 && followed ? `${l} (the running service follows it now)` : l));
+  };
+  switch (sub) {
+    case void 0:
+      for (const l of describeLease(loadSettings(home).lease)) out(l);
+      return 0;
+    case "none":
+    case "solo": {
+      const lease = sub;
+      updateSettings(home, (s) => {
+        s.lease = lease;
+      });
+      await after(describeLease(lease));
+      return 0;
+    }
+    case "module": {
+      if (!rest[0]) {
+        err("lease module <file>");
+        return 2;
+      }
+      const lease = { module: import_node_path8.default.resolve(rest[0]) };
+      updateSettings(home, (s) => {
+        s.lease = lease;
+      });
+      await after(describeLease(lease));
+      return 0;
+    }
+    case "firestore": {
+      await after(describeLease(setFirestoreLease(home).lease));
+      return 0;
+    }
+    case "preferred": {
+      const v = rest[0];
+      if (v !== "on" && v !== "off") {
+        err("lease preferred on | off");
+        return 2;
+      }
+      await after(describeLease(setLeasePreferred(home, v === "on").lease));
+      return 0;
+    }
+    case "app":
+      return await leaseAppCommand(home, rest, out, err, after);
+    default:
+      err(USAGE);
+      return 2;
+  }
+}
+async function leaseAppCommand(home, args, out, err, after) {
+  const [verb, ...rest] = args;
+  if (verb === "remove") {
+    const app2 = rest[0];
+    if (!app2) {
+      err("lease app remove <app>");
+      return 2;
+    }
+    const was = removeLeaseApp(home, app2);
+    if (!was) {
+      out(`${app2} had no shared lease set on this machine`);
+      return 0;
+    }
+    const lines = [`${app2} is out of the shared lease on this machine (its leased services no longer run here)`];
+    const own = leaseKeyFile(home, app2);
+    if (import_node_path8.default.resolve(was.keyFile) === import_node_path8.default.resolve(own) && import_node_fs8.default.existsSync(own)) {
+      import_node_fs8.default.rmSync(own, { force: true });
+      lines.push(`deleted its key copy ${own}`);
+    }
+    await after(lines);
+    return 0;
+  }
+  if (verb !== "add") {
+    err("lease app add <app> [<key.json>] [--project <id>] [--database <id>]\nlease app remove <app>");
+    return 2;
+  }
+  const [app, source] = positional(rest, ["--project", "--database"]);
+  if (!app) {
+    err("lease app add <app> [<key.json>] [--project <id>] [--database <id>]");
+    return 2;
+  }
+  assertName(app, "app");
+  const dest = leaseKeyFile(home, app);
+  let text2;
+  if (source) {
+    const from = import_node_path8.default.resolve(source);
+    try {
+      text2 = import_node_fs8.default.readFileSync(from, "utf8");
+    } catch (e) {
+      err(`desktop-kit-service: ${from} could not be read (${e.code ?? "error"})`);
+      return 1;
+    }
+  } else if (import_node_fs8.default.existsSync(dest)) {
+    text2 = import_node_fs8.default.readFileSync(dest, "utf8");
+  } else {
+    err(`desktop-kit-service: give the service account's key file: lease app add ${app} <key.json>`);
+    return 2;
+  }
+  const key = parseServiceAccountKey(text2);
+  const projectId = flag(rest, "--project") ?? key.project_id;
+  if (!projectId || !PROJECT_ID.test(projectId)) {
+    err(`desktop-kit-service: ${projectId ? `${JSON.stringify(projectId)} is not a Google Cloud project id` : "the key names no project; give it with --project <id>"}`);
+    return 2;
+  }
+  const databaseId = flag(rest, "--database");
+  if (databaseId !== void 0 && !DATABASE_ID.test(databaseId)) {
+    err(`desktop-kit-service: ${JSON.stringify(databaseId)} is not a Firestore database id`);
+    return 2;
+  }
+  assertKeyFileOutsideRepository(dest);
+  const copied = source !== void 0 && import_node_path8.default.resolve(source) !== dest;
+  if (copied) {
+    import_node_fs8.default.mkdirSync(import_node_path8.default.dirname(dest), { recursive: true });
+    import_node_fs8.default.writeFileSync(dest, text2, { mode: 384 });
+    try {
+      import_node_fs8.default.chmodSync(dest, 384);
+    } catch {
+    }
+  }
+  const s = setLeaseApp(home, app, { projectId, keyFile: dest, ...databaseId ? { databaseId } : {} });
+  await after([
+    `${app} uses the shared lease in the project ${projectId}${databaseId ? `, database ${databaseId}` : ""}, signed in as ${key.client_email}`,
+    `the key is kept at ${dest}`,
+    ...source !== void 0 && copied ? [`delete the downloaded key file now (${import_node_path8.default.resolve(source)}): the copy in the profile is the one in use`] : [],
+    ...isFirestoreLease(s.lease) && !s.lease.firestore.preferred ? ['this machine is not the preferred holder; on the mini PC run "lease preferred on"'] : []
+  ]);
+  return 0;
+}
+function tail(file, lines) {
+  try {
+    const text2 = import_node_fs8.default.readFileSync(file, "utf8");
+    return text2.split(/\r?\n/).filter(Boolean).slice(-lines);
+  } catch {
+    return [];
+  }
+}
+// Annotate the CommonJS export names for ESM import in node:
+0 && (module.exports = {
+  leaseKeyFile,
+  main
+});

@@ -5,7 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { writeFileAtomicSync } from '../store/files';
-import { autostartFile, autostartOff, autostartOn, serviceBin } from './autostart';
+import { hostAutostart, serviceBin } from './autostart';
 import type { AutostartControl, ServiceTray, TrayEntry } from './define';
 import type { Logger } from './log';
 import type { TrayApp, TraySetting } from './profile';
@@ -17,10 +17,10 @@ import type { TrayApp, TraySetting } from './profile';
 // timed jobs, Hide this icon until next close; no Quit of its own (a service may add one that calls ServiceTray.quit).
 //
 // CHROME.LT.TRAY-MENU: an app may report its own tooltip line (`status`, in place of "N new") and its own menu (`menu`,
-// the entries above in its order, plus Start with Windows, the service's own Startup shortcut shared by every app, and
-// Quit, which asks the app's windows to close and hides its icon until the app opens again; the service's work for it
-// goes on). An app that reports neither keeps the menu and tooltip above. The services' entries sit where an own menu
-// puts `services`; one that does not name it has them after its last quick action (or after Open).
+// the entries above in its order, plus Start with Windows, the service's start at sign-in shared by every app, and
+// Quit, which asks the app's windows to close and then quits the app like ServiceTray.quit does: its timed jobs are
+// held, the icon stays with "(quit)" in the tooltip, until the tray's Open or a window of the app ends it). An app that
+// reports neither keeps the menu and tooltip above.
 //
 // The icons are drawn by Windows' own signed PowerShell 5.1 (System32), hidden, with a fixed script fed on its stdin
 // (-Command -): no script file, no -EncodedCommand, no compiled code (Add-Type loads only the installed Windows Forms
@@ -46,7 +46,7 @@ export const STATUS_MAX = 120;
 export const MENU_MAX = 16;
 /**
  * An entry of an app's own menu: '-' is a separator, `actions` all its quick actions, `action:<id>` one of them,
- * `services` the entries of the app's services (ServiceTray.setEntries).
+ * `services` the entries its services set (ServiceTray.setEntries), `autostart` Start with Windows, `quit` Quit.
  */
 export const MENU_TOKEN = /^(?:open|actions|services|pending|pause|autostart|hide|quit|-|action:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})$/;
 /** The menu of an app that names none. */
@@ -68,7 +68,7 @@ export interface TrayAppState {
   paused: boolean;
   /** The app is quit on this PC (ServiceTray.quit): its timed jobs are held until the tray's Open or a window of the app ends it. */
   quit: boolean;
-  /** The app's own tooltip line, in place of "N new". */
+  /** The app's own tooltip line (CHROME.LT.TRAY-MENU), in place of "N new". */
   status?: string;
   /** The app's own menu (MENU_TOKEN entries); none: DEFAULT_MENU. */
   menu?: string[];
@@ -106,8 +106,8 @@ export const trayStatusText = (text: string): string => text.replace(/\p{Cc}+/gu
 
 /**
  * "BrickBudget: 3 new, 2 changes waiting (timed jobs paused) - checking wishlist prices", "SmakMal: 0 new (none)",
- * "BrickBudget: 0 new (none) (quit)", or with the app's own status "Brick Tracker: 57 sets in Firebase, prices 1 Dec,
- * 04:02"; 63 characters at most. `status` is a service's short state (ServiceTray.setStatus).
+ * "BrickBudget: 0 new (none) (quit)", or with the app's own status line (CHROME.LT.TRAY-MENU) "Brick Tracker: 57 sets in
+ * Firebase, prices 1 Dec, 04:02"; 63 characters at most. `status` is a service's short state (ServiceTray.setStatus).
  */
 export function trayTip(name: string, s: TrayAppState, status?: string): string {
   const n = trayCount(s);
@@ -125,13 +125,12 @@ const menuText = (text: string): string => cut(text, TITLE_MAX).replace(/&/g, '&
 export const SERVICE_ENTRY_MAX = 12;
 
 /**
- * The app's menu, in its own order or DEFAULT_MENU's (Open, the page's quick actions, the services' entries, Changes
- * waiting, Pause timed jobs, Hide); each entry once, a separator only between two entries. `entries` are the services'
- * own, by service name (ids svc:<service>:<id>; none while the app is quit).
+ * The app's menu, in its own order (`s.menu`) or DEFAULT_MENU's; each entry once, a separator only between two entries.
+ * Open, the page's quick actions, the services' entries (`services`: ids svc:<service>:<id>, by service name; none while
+ * the app is quit), Changes waiting, Pause timed jobs, Start with Windows, Hide, Quit. `entries` are the services' own,
+ * by service name; a custom menu without `services` shows none.
  */
-export function trayMenu(
-  name: string, s: TrayAppState, entries: Record<string, readonly TrayEntry[]> = {}, autostart = false,
-): TrayMenuItem[] {
+export function trayMenu(name: string, s: TrayAppState, entries: Record<string, readonly TrayEntry[]> = {}, autostart = false): TrayMenuItem[] {
   const pending = whole(s.pending);
   const items: TrayMenuItem[] = [];
   const placed = new Set<string>();
@@ -141,21 +140,22 @@ export function trayMenu(
     items.push(item);
   };
   const action = (a: TrayAction) => { add({ id: `action:${a.id}`, text: menuText(a.title) }); };
-  const services = () => {
-    if (s.quit) return;
-    for (const service of Object.keys(entries).sort()) {
-      for (const e of entries[service] ?? []) {
-        if ('sep' in e) { items.push({ sep: true }); continue; }
-        add({ id: `svc:${service}:${e.id}`, text: menuText(e.text), ...(e.checked !== undefined ? { checked: e.checked } : {}), ...(e.disabled ? { disabled: true } : {}) });
-      }
-    }
-  };
-  for (const entry of withServices(s.menu?.length ? s.menu : DEFAULT_MENU)) {
+  for (const entry of s.menu?.length ? s.menu : DEFAULT_MENU) {
     if (entry === '-') items.push({ sep: true });
     else if (entry === 'open') add({ id: 'open', text: menuText(`Open ${name}`), bold: true });
     else if (entry === 'actions') s.actions.forEach(action);
-    else if (entry === 'services') services();
     else if (entry.startsWith('action:')) { const a = s.actions.find((x) => `action:${x.id}` === entry); if (a) action(a); }
+    else if (entry === 'services') {
+      if (placed.has('services')) continue;
+      placed.add('services');
+      if (s.quit) continue;
+      for (const service of Object.keys(entries).sort()) {
+        for (const e of entries[service] ?? []) {
+          if ('sep' in e) { items.push({ sep: true }); continue; }
+          items.push({ id: `svc:${service}:${e.id}`, text: menuText(e.text), ...(e.checked !== undefined ? { checked: e.checked } : {}), ...(e.disabled ? { disabled: true } : {}) });
+        }
+      }
+    }
     else if (entry === 'pending') add({ id: 'pending', text: `Changes waiting for the desktop: ${pending}`, disabled: !pending });
     else if (entry === 'pause') add({ id: 'pause', text: 'Pause timed jobs', checked: s.paused });
     else if (entry === 'autostart') add({ id: 'autostart', text: 'Start with Windows', checked: autostart });
@@ -163,15 +163,6 @@ export function trayMenu(
     else if (entry === 'quit') add({ id: 'quit', text: 'Quit' });
   }
   return items.filter((item, i) => !item.sep || (i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep)));
-}
-
-/** An own menu that does not name `services` has them after its last quick action (or after Open), between separators. */
-function withServices(menu: readonly string[]): readonly string[] {
-  if (menu.includes('services')) return menu;
-  let at = -1;
-  menu.forEach((t, i) => { if (t === 'actions' || t.startsWith('action:')) at = i; });
-  if (at < 0) at = menu.indexOf('open');
-  return [...menu.slice(0, at + 1), '-', 'services', '-', ...menu.slice(at + 1)];
 }
 
 export const trayName = (app: string, conf: TrayApp): string => conf.name?.trim() || app;
@@ -265,7 +256,7 @@ export const TRAY_SCRIPT = [
   "function SetMenu($e, $a, $items) { $old = $e.ni.ContextMenuStrip; $m = New-Object System.Windows.Forms.ContextMenuStrip; foreach ($it in @($items)) { if ($it.sep) { [void]$m.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); continue }; $i = New-Object System.Windows.Forms.ToolStripMenuItem([string]$it.text); $i.Tag = $a + '|' + [string]$it.id; if ($it.bold) { $i.Font = New-Object System.Drawing.Font($i.Font, [System.Drawing.FontStyle]::Bold) }; if ($it.disabled) { $i.Enabled = $false }; if ($it.checked) { $i.Checked = $true }; $i.Add_Click({ param($o, $ev) $t = [string]$o.Tag; $n = $t.IndexOf('|'); Send @{ app = $t.Substring(0, $n); click = $t.Substring($n + 1) } }); [void]$m.Items.Add($i) }; $e.ni.ContextMenuStrip = $m; if ($old) { $old.Dispose() } }",
   "function SetIcon($j) { $a = [string]$j.app; $e = $s.icons[$a]; if (-not $e) { $ni = New-Object System.Windows.Forms.NotifyIcon; $ni.Tag = $a; $ni.Add_MouseClick({ param($o, $ev) if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Send @{ app = [string]$o.Tag; click = 'open' } } }); $e = @{ ni = $ni; menu = '' }; $s.icons[$a] = $e }; $e.ni.Icon = (Face $j); $e.ni.Text = [string]$j.tip; $mk = ConvertTo-Json -InputObject @($j.menu) -Compress -Depth 4; if ($mk -ne $e.menu) { SetMenu $e $a $j.menu; $e.menu = $mk }; $e.ni.Visible = [bool]$j.visible }",
   'function DropIcon($a) { $e = $s.icons[$a]; if ($e) { $e.ni.Visible = $false; $e.ni.Dispose(); $s.icons.Remove($a) } }',
-  'function Balloon($j) { $e = $s.icons[[string]$j.app]; if ($e -and $e.ni.Visible -and -not [string]::IsNullOrWhiteSpace([string]$j.text)) { $e.ni.ShowBalloonTip(6000, [string]$j.title, [string]$j.text, [System.Windows.Forms.ToolTipIcon]::Info) } }',
+  'function Balloon($j) { $e = $s.icons[[string]$j.app]; if ([string]::IsNullOrWhiteSpace([string]$j.text)) { return }; if ($e -and $e.ni.Visible) { $e.ni.ShowBalloonTip(6000, [string]$j.title, [string]$j.text, [System.Windows.Forms.ToolTipIcon]::Info) } }',
   "function ShellCheck() { try { $A = [System.Windows.Automation.AutomationElement]; $e = $A::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Shell_TrayWnd'))); if ($e -eq $null) { return }; $h = [int]$e.Current.NativeWindowHandle; if ($s.tw -and $h -ne $s.tw) { foreach ($x in @($s.icons.Values)) { if ($x.ni.Visible) { $x.ni.Visible = $false; $x.ni.Visible = $true } }; Send @{ readded = $true } }; $s.tw = $h } catch { } }",
   "[Console]::Out.WriteLine('ready')",
   '[Console]::Out.Flush()',
@@ -378,18 +369,6 @@ export async function loadOpenApp(pwaKit: string | undefined, importModule: (spe
 
 // ---- the tray -----------------------------------------------------------------------------------------------------
 
-/** The service's start at sign-in, as the menu's Start with Windows shows and sets it (a fake in the cases). */
-export interface TrayAutostart {
-  on(): boolean;
-  set(on: boolean): void;
-}
-
-/** The service's own Startup shortcut, the one `desktop-kit-service autostart on | off` writes and removes. */
-export const startupShortcut = (env: NodeJS.ProcessEnv = process.env): TrayAutostart => ({
-  on: () => autostartFile(env) !== null,
-  set: (on) => { if (on) autostartOn(serviceBin(), env); else autostartOff(env); },
-});
-
 export interface TrayOptions {
   /** The service's folder: tray.json is kept there. */
   home: string;
@@ -405,11 +384,13 @@ export interface TrayOptions {
   /** The process the host watches (it ends when that one is gone); default process.pid. */
   pid?: number;
   restartDelayMs?: number;
-  /** Default: the service's Startup shortcut (startupShortcut), read only for a menu that has Start with Windows. */
-  autostart?: TrayAutostart;
+  /**
+   * The menu's Start with Windows: the service's start at sign-in (the host's own, `ServiceContext.tray.autostart`); the
+   * host passes it. Default (a Tray built alone): the service's Startup shortcut, read only for a menu that has the entry.
+   */
+  autostart?: AutostartControl;
 }
 
-/** An app as `tray status` shows it: `quit` is the app quit by a service (ServiceTray.quit) or from its own menu's Quit. */
 export interface TrayAppStatus { count: number; pending: number; paused: boolean; quit: boolean; hidden: boolean; open: boolean }
 
 /** A page's report as it came in (POST /tray/<app>), checked by report(). An empty status clears it. */
@@ -450,9 +431,7 @@ export class Tray {
   /** app -> service -> what the service has on the menu */
   private readonly svc = new Map<string, Map<string, ServiceBits>>();
   private readonly hidden = new Set<string>();
-  /** Apps quit from their own menu's Quit: no icon until a page of the app connects again (not ServiceTray.quit). */
-  private readonly menuQuit = new Set<string>();
-  private autostart?: TrayAutostart;
+  private autostart?: AutostartControl;
   private readonly streams = new Map<string, Set<http.ServerResponse>>();
   private child?: TrayChild;
   private up = false;
@@ -542,12 +521,13 @@ export class Tray {
     this.render(app);
   }
 
-  /** A balloon from the app's icon: only while the host draws it (Windows, the icon shown); a blank text shows none. */
+  /** A balloon from the app's icon: only while the host draws it (Windows, the icon shown). */
   notify(app: string, title: string, text: string): void {
     const conf = this.enabled(app) ? this.setting.apps[app] : undefined;
     if (!conf || !this.up || !this.child) return;
+    // NotifyIcon.ShowBalloonTip throws on an empty text, and the host's tick ends its thread on a throw: no blank balloon is sent.
     const body = cut(String(text).trim(), 255);
-    if (!body) return;
+    if (!body) { this.o.log.warn(`${app}: no balloon sent: its text is empty`); return; }
     const line = asciiJson({ notify: { app, title: cut(String(title).trim() || trayName(app, conf), TIP_MAX), text: body } });
     this.child.write(line);
   }
@@ -601,7 +581,6 @@ export class Tray {
    * close"; its start clears Quit.
    */
   connect(app: string, req: http.IncomingMessage, res: http.ServerResponse, headers: Record<string, string>): void {
-    if (this.menuQuit.delete(app)) this.render(app);
     res.writeHead(200, {
       ...headers,
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -656,9 +635,9 @@ export class Tray {
     if (id === 'autostart') {
       if (!this.appState(app).menu?.includes('autostart')) return;
       try {
-        const on = !this.autostartOn();
-        this.startup().set(on);
-        this.o.log.info(`start with Windows ${on ? 'on' : 'off'} (the service's Startup shortcut)`);
+        const on = !this.autostartIsOn();
+        await this.startup().set(on);
+        this.o.log.info(`start with Windows ${on ? 'on' : 'off'} (the service's start at sign-in)`);
       } catch (err) {
         this.o.log.error('could not change Start with Windows', err);
       }
@@ -666,11 +645,10 @@ export class Tray {
       return;
     }
     if (id === 'quit') {
+      // the app's own Quit (CHROME.LT.TRAY-MENU): only for a menu that has it; its windows are asked to close, then it is quit like ServiceTray.quit
       if (!this.appState(app).menu?.includes('quit')) return;
       this.send(app, { id: 'quit' });
-      this.menuQuit.add(app);
-      this.render(app);
-      this.o.log.info(`${app}: quit from the tray (its windows asked to close; the icon is back when it opens again)`);
+      this.quitApp(app, 'its tray menu');
       return;
     }
     if (id.startsWith('action:')) {
@@ -690,10 +668,7 @@ export class Tray {
     const apps: Record<string, TrayAppStatus> = {};
     for (const app of Object.keys(this.setting.apps)) {
       const s = this.appState(app);
-      apps[app] = {
-        count: trayCount(s), pending: whole(s.pending), paused: s.paused, quit: s.quit || this.menuQuit.has(app), hidden: this.hidden.has(app),
-        open: this.open(app),
-      };
+      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, quit: s.quit, hidden: this.hidden.has(app), open: this.open(app) };
     }
     return { on: this.setting.on, drawing: this.up, apps };
   }
@@ -709,10 +684,7 @@ export class Tray {
       if (b.entries.length) entries[service] = b.entries;
       if (b.status) statuses.push(b.status);
     }
-    return trayView(
-      app, conf, s, this.hidden.has(app) || this.menuQuit.has(app), entries, statuses.join('; ') || undefined,
-      s.menu?.includes('autostart') ? this.autostartOn() : false,
-    );
+    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join('; ') || undefined, s.menu?.includes('autostart') ? this.autostartIsOn() : false);
   }
 
   async stop(): Promise<void> {
@@ -779,12 +751,13 @@ export class Tray {
     return (this.state[app] ??= emptyTrayState());
   }
 
-  private startup(): TrayAutostart {
-    return (this.autostart ??= this.o.autostart ?? startupShortcut());
+  private startup(): AutostartControl {
+    return (this.autostart ??= this.o.autostart ?? hostAutostart(serviceBin()));
   }
 
-  private autostartOn(): boolean {
-    try { return this.startup().on(); } catch { return false; }
+  /** Whether the service starts at sign-in now (the check mark of Start with Windows). */
+  private autostartIsOn(): boolean {
+    try { return this.startup().get(); } catch { return false; }
   }
 
   /** An `action` event to every open page of the app. */

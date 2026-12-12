@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { BACKUP_CHANNELS, BackupFeed, backupBridge, isFirebaseUid, type SyncCopy } from '../src/sync/index.ts';
-import { BackupWriter, handleBackupIpc, massDrop } from '../src/sync/desktop/index.ts';
+import { BackupFeed, isFirebaseUid, type SyncCopy } from '../src/sync/index.ts';
+import { BackupWriter, massDrop } from '../src/sync/desktop/index.ts';
 
-// The local backup on each PC: keyed by store and account, AccountStore's rules underneath, the mass-delete hold, the
-// named copies kept for good, and the IPC the page reaches it by.
+// The local backup on each PC: keyed by store and account, AccountStore's rules underneath, the mass-delete hold, and the
+// named copies kept for good.
 const UID = '112233445566778899';
 const STORE = { projectId: 'gen-lang-client-0703223976', databaseId: 'ai-studio-3518b938' };
 const copyOf = (n: number, over: Partial<SyncCopy> = {}): SyncCopy => ({
@@ -94,31 +94,17 @@ describe('the backup on this PC', () => {
     expect(await w.read('backup/state-..bak')).toBeNull();
   });
 
-  it('answers the page over IPC, through the bridge the preload exposes', async () => {
-    const w = writer();
-    await w.open(UID);
-    const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
-    handleBackupIpc({ handle: (c, fn) => void handlers.set(c, fn) }, w);
-    expect([...handlers.keys()].sort()).toEqual(Object.values(BACKUP_CHANNELS).sort());
-    const bridge = backupBridge((c, ...a) => Promise.resolve(handlers.get(c)!({}, ...a)));
-    expect((await bridge.put(copyOf(2))).count).toBe(2);
-    expect((await bridge.status()).account).toBe(UID);
-  });
-
-  it('keeps the page feed\'s copies when wired as the README shows, under the Firebase Auth uid', async () => {
-    // Google sign-in's Firebase uid: 28 letters and digits, not the Google sub
+  it('keeps the feed\'s copies under the Firebase Auth uid', async () => {
+    // the Firebase uid: 28 letters and digits, not the Google sub
     const FIREBASE_UID = 'Xq3vT9bLmZ0aKp7RsW2yHc5dNe1J';
     const w = writer();
-    const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
-    handleBackupIpc({ handle: (c, fn) => void handlers.set(c, fn) }, w);
-    const bridge = backupBridge((c, ...a) => Promise.resolve(handlers.get(c)!({}, ...a)));
-    // page: open this account's backup, then feed it from the listeners
-    expect((await bridge.open(FIREBASE_UID)).account).toBe(FIREBASE_UID);
+    // open this account's backup, then feed it from the listeners
+    expect((await w.open(FIREBASE_UID)).account).toBe(FIREBASE_UID);
     const statuses: Array<{ error: string | null }> = [];
     const feed = new BackupFeed({
       source: { ...STORE, uid: FIREBASE_UID },
       collections: [`users/${FIREBASE_UID}/entries`],
-      send: async (copy) => void statuses.push(await bridge.put(copy)),
+      send: async (copy) => void statuses.push(w.put(copy)),
       debounceMs: 60_000,
     });
     feed.collection(`users/${FIREBASE_UID}/entries`, { docs: [{ id: 'rent', data: () => ({ amount: 500 }) }], metadata: { fromCache: false } });

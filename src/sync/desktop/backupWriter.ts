@@ -7,7 +7,7 @@ import type { BackupEntry, BackupStatus, HeldCopy } from '../channels';
 import { isFirebaseUid, sameStore, storeFolder, type StoreId } from '../config';
 import { countCopy, emptyCopy, isSyncCopy, pathsOf, type SyncCopy } from '../copy';
 
-// The local backup on each PC (main process): a copy of the signed-in account's Firestore data, fed by the page
+// The local backup on each PC (the local service): a copy of the signed-in account's Firestore data, fed by the page
 // (BackupFeed), kept by desktop-kit/store's AccountStore. It is a backup, not a working copy: nothing reads it back but
 // an explicit restore.
 //
@@ -16,7 +16,7 @@ import { countCopy, emptyCopy, isSyncCopy, pathsOf, type SyncCopy } from '../cop
 //   <root>/<project>~<database>/<uid>/backup/before-<label>-<stamp>.json   kept for good (a restore, a migration)
 //
 // <uid> is the Firebase Auth uid: the one the feed's copies carry (source.uid) and the rules check, so the page, which
-// signs in to Firebase, opens it (`open` over the bridge); a Google sub is not that uid.
+// signs in to Firebase, opens it (`open`); a Google sub is not that uid.
 //
 // Keyed by store and account: a copy from another project, database or account is refused, never written over this
 // one. AccountStore's rules hold (atomic files, a broken file set aside, no empty copy over a full one), and a copy that

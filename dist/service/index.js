@@ -1,0 +1,3841 @@
+// src/service/bind.ts
+var LOOPBACK = "127.0.0.1";
+function assertLoopbackHost(host) {
+  if (host !== LOOPBACK) {
+    throw new Error(`desktop-kit/service: refused to listen on ${JSON.stringify(host)}: the service listens on ${LOOPBACK} only`);
+  }
+}
+async function listenLoopback(server, port, host = LOOPBACK) {
+  assertLoopbackHost(host);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`desktop-kit/service: the port ${port} is not a port`);
+  await new Promise((resolve, reject) => {
+    const onError = (err) => {
+      reject(err.code === "EADDRINUSE" ? new Error(`desktop-kit/service: ${LOOPBACK}:${port} is in use (is the service already running?)`) : err);
+    };
+    server.once("error", onError);
+    server.listen({ port, host, exclusive: true }, () => {
+      server.off("error", onError);
+      resolve();
+    });
+  });
+  const a = server.address();
+  if (!a || typeof a === "string" || a.address !== LOOPBACK) {
+    await new Promise((r) => server.close(r));
+    throw new Error(`desktop-kit/service: the server came up on ${JSON.stringify(a)}, not ${LOOPBACK}; closed it`);
+  }
+  return a;
+}
+var INSPECTOR = /(^|\s)--(inspect|inspect-brk|inspect-wait|inspect-port|inspect-publish-uid)(=|\s|$)/;
+function assertNoInspector(execArgv = process.execArgv, nodeOptions = process.env.NODE_OPTIONS ?? "") {
+  const bad = [...execArgv, nodeOptions].find((a) => INSPECTOR.test(` ${a} `));
+  if (bad) throw new Error("desktop-kit/service: refused to run with a Node inspector flag (a debugging port); start it with plain node");
+}
+
+// src/service/profile.ts
+import { randomUUID } from "crypto";
+import fs2 from "fs";
+import os from "os";
+import path2 from "path";
+
+// src/store/files.ts
+import { randomBytes } from "crypto";
+import fs from "fs";
+import path from "path";
+var RETRY_CODES = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
+var RETRY_DELAYS_MS = [20, 50, 100, 200, 400, 800, 1e3];
+var isRetryable = (err) => RETRY_CODES.has(err?.code ?? "");
+var tmpName = (file) => `${file}.${randomBytes(6).toString("hex")}.tmp`;
+var sleepSync = (ms) => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+async function writeFileAtomic(file, data) {
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  const tmp = tmpName(file);
+  const handle = await fs.promises.open(tmp, "w");
+  try {
+    await handle.writeFile(data);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.promises.rename(tmp, file);
+      return;
+    } catch (err) {
+      if (!isRetryable(err) || attempt >= RETRY_DELAYS_MS.length) {
+        await fs.promises.rm(tmp, { force: true });
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+function writeFileAtomicSync(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = tmpName(file);
+  const fd = fs.openSync(tmp, "w");
+  try {
+    fs.writeFileSync(fd, data);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(tmp, file);
+      return;
+    } catch (err) {
+      if (!isRetryable(err) || attempt >= RETRY_DELAYS_MS.length) {
+        fs.rmSync(tmp, { force: true });
+        throw err;
+      }
+      sleepSync(RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+async function readJsonFile(file, warn) {
+  let text2;
+  try {
+    text2 = await fs.promises.readFile(file, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+  try {
+    return JSON.parse(text2);
+  } catch {
+    const aside = `${file}.corrupt-${Date.now()}`;
+    await fs.promises.rename(file, aside).catch(() => {
+    });
+    warn?.(`${path.basename(file)} did not parse; kept as ${path.basename(aside)}`);
+    return null;
+  }
+}
+function localDay(at) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+}
+async function rotateDailyBackup(file, backupDir, day, keep = 7) {
+  const base = path.basename(file, path.extname(file));
+  const name = (d) => `${base}-${d}.bak`;
+  await fs.promises.mkdir(backupDir, { recursive: true });
+  const today = path.join(backupDir, name(day));
+  if (!fs.existsSync(today) && fs.existsSync(file)) await fs.promises.copyFile(file, today);
+  const pattern = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-(\\d{4}-\\d{2}-\\d{2})\\.bak$`);
+  const days = (await fs.promises.readdir(backupDir)).map((f) => f.match(pattern)?.[1]).filter((d) => !!d).sort();
+  for (const old of days.slice(0, Math.max(0, days.length - keep))) {
+    await fs.promises.rm(path.join(backupDir, name(old)), { force: true });
+  }
+  return days.length ? days[days.length - 1] : null;
+}
+
+// src/service/origins.ts
+var CORS_METHODS = ["GET", "HEAD", "POST"];
+var CORS_HEADERS = ["content-type", "authorization"];
+function normalizeOrigin(origin) {
+  const o = origin.trim();
+  if (o === "*" || o.toLowerCase() === "null") throw new Error(`"${o}" is not allowed: name each app's origin`);
+  let u;
+  try {
+    u = new URL(o);
+  } catch {
+    throw new Error(`${JSON.stringify(o)} is not an origin (scheme://host[:port])`);
+  }
+  if (u.username || u.password || u.search || u.hash || u.pathname !== "/" && u.pathname !== "") {
+    throw new Error(`${JSON.stringify(o)} is not an origin: no path, query or user name`);
+  }
+  if (o.replace(/\/$/, "").toLowerCase() !== u.origin.toLowerCase()) throw new Error(`${JSON.stringify(o)} is not an origin`);
+  if (u.hostname.includes("*")) throw new Error(`${JSON.stringify(o)}: wildcards are not allowed`);
+  if (u.protocol === "https:") return u.origin;
+  if (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost")) return u.origin;
+  throw new Error(`${JSON.stringify(o)} is not https (plain http only on 127.0.0.1 or localhost)`);
+}
+function isLoopbackOrigin(origin) {
+  try {
+    const u = new URL(origin);
+    return u.protocol === "http:" && u.hostname === "127.0.0.1" && u.origin === origin;
+  } catch {
+    return false;
+  }
+}
+function originAllowed(origin, allowed) {
+  if (isLoopbackOrigin(origin)) return true;
+  let canonical;
+  try {
+    canonical = new URL(origin).origin;
+  } catch {
+    return false;
+  }
+  return canonical === origin && allowed.includes(canonical);
+}
+function hostAllowed(host, port) {
+  if (!host) return false;
+  const h = host.toLowerCase();
+  return h === `127.0.0.1:${port}` || h === `localhost:${port}`;
+}
+function checkRequest(req, port, allowed) {
+  if (!hostAllowed(req.headers.host, port)) return { ok: false, status: 403, reason: "Host not allowed" };
+  const origin = req.headers.origin;
+  if (origin !== void 0) {
+    return originAllowed(origin, allowed) ? { ok: true, origin } : { ok: false, status: 403, reason: "Origin not allowed" };
+  }
+  if (req.headers["sec-fetch-site"] === "cross-site") return { ok: false, status: 403, reason: "Origin not allowed" };
+  return { ok: true };
+}
+function corsHeaders(origin) {
+  return origin ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : { Vary: "Origin" };
+}
+function preflightHeaders(req, origin) {
+  const method = String(req.headers["access-control-request-method"] ?? "").toUpperCase();
+  if (!CORS_METHODS.includes(method)) return null;
+  const asked = String(req.headers["access-control-request-headers"] ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  if (asked.some((h) => !CORS_HEADERS.includes(h))) return null;
+  const headers = {
+    ...corsHeaders(origin),
+    "Access-Control-Allow-Methods": CORS_METHODS.join(", "),
+    "Access-Control-Allow-Headers": CORS_HEADERS.join(", "),
+    "Access-Control-Max-Age": "600"
+  };
+  if (String(req.headers["access-control-request-private-network"] ?? "").toLowerCase() === "true") {
+    headers["Access-Control-Allow-Private-Network"] = "true";
+  }
+  return headers;
+}
+
+// src/service/profile.ts
+var APP_ID = /^[a-p]{32}$/;
+var COLOR = /^#[0-9a-fA-F]{6}$/;
+var ICON_FILE = /\.(ico|png)$/i;
+var DEFAULT_PORT = 47380;
+var SETTINGS_FILE = "service.json";
+var CONTROL_FILE = "control.json";
+var NAME = /^[a-z0-9][a-z0-9-]{0,47}$/;
+function assertName(name, what = "service") {
+  if (typeof name !== "string" || !NAME.test(name)) {
+    throw new Error(`desktop-kit/service: the ${what} name ${JSON.stringify(name)} is not lower case letters, digits and hyphens`);
+  }
+}
+function serviceHome(env = process.env) {
+  if (env.DESKTOP_KIT_SERVICE_HOME) return path2.resolve(env.DESKTOP_KIT_SERVICE_HOME);
+  if (process.platform === "win32") {
+    const local = env.LOCALAPPDATA || path2.join(os.homedir(), "AppData", "Local");
+    return path2.join(local, "desktop-kit", "service");
+  }
+  return path2.join(env.XDG_STATE_HOME || path2.join(os.homedir(), ".local", "state"), "desktop-kit", "service");
+}
+function repositoryOf(dir) {
+  for (let d = path2.resolve(dir); ; d = path2.dirname(d)) {
+    if (fs2.existsSync(path2.join(d, ".git"))) return d;
+    if (path2.dirname(d) === d) return void 0;
+  }
+}
+function assertOutsideRepository(home) {
+  const repo = repositoryOf(home);
+  if (repo) throw new Error(`desktop-kit/service: the settings folder ${home} is inside the repository ${repo}; it belongs in the user's profile`);
+}
+var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function assertPort(port) {
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535) {
+    throw new Error(`desktop-kit/service: the port ${JSON.stringify(port)} is not a whole number from 1024 to 65535`);
+  }
+}
+var PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+var DATABASE_ID = /^(\(default\)|[a-z][a-z0-9-]{2,61}[a-z0-9])$/;
+function readFirestoreLease(v, warn) {
+  if (!isObject(v)) throw new Error('desktop-kit/service: the lease setting { "firestore": ... } holds no object');
+  const apps = {};
+  for (const [app, e] of Object.entries(isObject(v.apps) ? v.apps : {})) {
+    if (!NAME.test(app) || !isObject(e)) {
+      warn(`ignored the lease entry ${JSON.stringify(app)}`);
+      continue;
+    }
+    if (typeof e.projectId !== "string" || !PROJECT_ID.test(e.projectId)) {
+      warn(`the lease of ${app} names no Firebase project id: it is never held here`);
+      continue;
+    }
+    if (typeof e.keyFile !== "string" || !path2.isAbsolute(e.keyFile)) {
+      warn(`the lease of ${app} names no absolute key file path: it is never held here`);
+      continue;
+    }
+    if (e.databaseId !== void 0 && (typeof e.databaseId !== "string" || !DATABASE_ID.test(e.databaseId))) {
+      warn(`the lease of ${app} names a doubtful database id: it is never held here`);
+      continue;
+    }
+    apps[app] = { projectId: e.projectId, keyFile: e.keyFile, ...typeof e.databaseId === "string" ? { databaseId: e.databaseId } : {} };
+  }
+  return { preferred: v.preferred === true, apps };
+}
+function readLease(v, warn) {
+  if (v === void 0 || v === "none") return "none";
+  if (v === "solo") return "solo";
+  if (isObject(v) && typeof v.module === "string" && path2.isAbsolute(v.module)) return { module: v.module };
+  if (isObject(v) && "firestore" in v) return { firestore: readFirestoreLease(v.firestore, warn) };
+  throw new Error(`desktop-kit/service: the lease setting ${JSON.stringify(v)} is not "none", "solo", { "firestore": ... } or { "module": "<absolute path>" }`);
+}
+function trayAppProblem(e) {
+  if (typeof e.appId !== "string" || !APP_ID.test(e.appId)) return "names no Chrome app id (32 letters a to p)";
+  if (e.name !== void 0 && (typeof e.name !== "string" || e.name.length > 40)) return "names a name that is not text of 40 characters at most";
+  if (e.icon !== void 0 && (typeof e.icon !== "string" || !path2.isAbsolute(e.icon) || !ICON_FILE.test(e.icon))) return "names an icon that is not an absolute .ico or .png path";
+  if (e.color !== void 0 && (typeof e.color !== "string" || !COLOR.test(e.color))) return "names a colour that is not #rrggbb";
+  return void 0;
+}
+function readTray(v, warn) {
+  if (v === void 0) return { on: true, apps: {} };
+  if (!isObject(v)) {
+    warn("ignored the tray setting: it is not an object, so no tray");
+    return { on: false, apps: {} };
+  }
+  const apps = {};
+  for (const [app, e] of Object.entries(isObject(v.apps) ? v.apps : {})) {
+    if (!NAME.test(app) || !isObject(e)) {
+      warn(`ignored the tray entry ${JSON.stringify(app)}`);
+      continue;
+    }
+    const entry = { ...e };
+    const problem = trayAppProblem(entry);
+    if (problem) {
+      warn(`the tray entry of ${app} ${problem}: it has no icon`);
+      continue;
+    }
+    apps[app] = {
+      appId: entry.appId,
+      ...entry.name !== void 0 ? { name: entry.name } : {},
+      ...entry.icon !== void 0 ? { icon: entry.icon } : {},
+      ...entry.color !== void 0 ? { color: entry.color } : {}
+    };
+  }
+  const tray = { on: v.on !== false, apps };
+  if (typeof v.pwaKit === "string" && path2.isAbsolute(v.pwaKit)) tray.pwaKit = v.pwaKit;
+  else if (v.pwaKit !== void 0) warn("ignored the tray's pwaKit folder: it is not an absolute path");
+  return tray;
+}
+var isFirestoreLease = (s) => typeof s === "object" && "firestore" in s;
+function parseSettings(raw, warn = () => {
+}) {
+  if (!isObject(raw)) throw new Error("desktop-kit/service: the settings file does not hold a JSON object");
+  if ("host" in raw && raw.host !== LOOPBACK) {
+    throw new Error(`desktop-kit/service: refused the host ${JSON.stringify(raw.host)} in the settings: the service listens on ${LOOPBACK} only`);
+  }
+  const m = raw.machine;
+  if (!isObject(m) || typeof m.id !== "string" || !m.id || typeof m.name !== "string") {
+    throw new Error("desktop-kit/service: the settings file names no machine");
+  }
+  const port = raw.port ?? DEFAULT_PORT;
+  assertPort(port);
+  const origins = [];
+  for (const o of Array.isArray(raw.origins) ? raw.origins : []) {
+    try {
+      const n = normalizeOrigin(String(o));
+      if (!origins.includes(n)) origins.push(n);
+    } catch (err) {
+      warn(`ignored the origin ${JSON.stringify(o)}: ${err.message}`);
+    }
+  }
+  const services = {};
+  for (const [name, e] of Object.entries(isObject(raw.services) ? raw.services : {})) {
+    if (!NAME.test(name) || !isObject(e)) {
+      warn(`ignored the service entry ${JSON.stringify(name)}`);
+      continue;
+    }
+    const entry = { on: e.on === true };
+    if (typeof e.module === "string" && path2.isAbsolute(e.module)) entry.module = e.module;
+    else if (e.module !== void 0) {
+      warn(`the service ${name} names no absolute module path: it stays off`);
+      entry.on = false;
+    }
+    if (typeof e.app === "string" && NAME.test(e.app)) entry.app = e.app;
+    if (e.kind === "leased" || e.kind === "local") entry.kind = e.kind;
+    services[name] = entry;
+  }
+  return { machine: { id: m.id, name: m.name }, port, origins, services, lease: readLease(raw.lease, warn), tray: readTray(raw.tray, warn) };
+}
+var defaultSettings = () => ({
+  machine: { id: randomUUID(), name: os.hostname() },
+  port: DEFAULT_PORT,
+  origins: [],
+  services: {},
+  lease: "none",
+  tray: { on: true, apps: {} }
+});
+var settingsFile = (home) => path2.join(home, SETTINGS_FILE);
+function loadSettings(home, warn) {
+  assertOutsideRepository(home);
+  const file = settingsFile(home);
+  let text2;
+  try {
+    text2 = fs2.readFileSync(file, "utf8");
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+    const fresh = defaultSettings();
+    saveSettings(home, fresh);
+    return fresh;
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text2.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error(`desktop-kit/service: ${file} is not valid JSON; fix or delete it (deleting it turns every service off)`);
+  }
+  return parseSettings(raw, warn);
+}
+function saveSettings(home, settings) {
+  assertOutsideRepository(home);
+  writeFileAtomicSync(settingsFile(home), `${JSON.stringify(settings, null, 2)}
+`);
+}
+function updateSettings(home, change) {
+  const s = loadSettings(home);
+  change(s);
+  saveSettings(home, s);
+  return s;
+}
+var isOn = (settings, name) => settings.services[name]?.on === true;
+function registerService(home, name, entry) {
+  assertName(name);
+  if (entry.module !== void 0 && !path2.isAbsolute(entry.module)) throw new Error("desktop-kit/service: a service module is given by its absolute path");
+  return updateSettings(home, (s) => {
+    const was = s.services[name];
+    s.services[name] = { ...was, ...entry, on: entry.on ?? was?.on ?? false };
+  });
+}
+function unregisterService(home, name) {
+  let had = false;
+  updateSettings(home, (s) => {
+    had = name in s.services;
+    delete s.services[name];
+  });
+  return had;
+}
+function setServiceOn(home, name, on) {
+  return updateSettings(home, (s) => {
+    const e = s.services[name];
+    if (!e) throw new Error(`desktop-kit/service: no service ${name} is registered on this machine`);
+    e.on = on;
+  });
+}
+function addOrigin(home, origin) {
+  const n = normalizeOrigin(origin);
+  updateSettings(home, (s) => {
+    if (!s.origins.includes(n)) s.origins.push(n);
+  });
+  return n;
+}
+var firestoreOf = (s) => isFirestoreLease(s.lease) ? s.lease.firestore : { preferred: false, apps: {} };
+function setFirestoreLease(home) {
+  return updateSettings(home, (s) => {
+    s.lease = { firestore: firestoreOf(s) };
+  });
+}
+function setLeaseApp(home, app, entry) {
+  assertName(app, "app");
+  if (!PROJECT_ID.test(entry.projectId)) throw new Error(`desktop-kit/service: ${JSON.stringify(entry.projectId)} is not a Google Cloud project id`);
+  if (!path2.isAbsolute(entry.keyFile)) throw new Error("desktop-kit/service: the key file is given by its absolute path");
+  if (entry.databaseId !== void 0 && !DATABASE_ID.test(entry.databaseId)) {
+    throw new Error(`desktop-kit/service: ${JSON.stringify(entry.databaseId)} is not a Firestore database id`);
+  }
+  return updateSettings(home, (s) => {
+    const f = firestoreOf(s);
+    f.apps[app] = { projectId: entry.projectId, keyFile: entry.keyFile, ...entry.databaseId ? { databaseId: entry.databaseId } : {} };
+    s.lease = { firestore: f };
+  });
+}
+function removeLeaseApp(home, app) {
+  let was;
+  updateSettings(home, (s) => {
+    if (!isFirestoreLease(s.lease)) return;
+    was = s.lease.firestore.apps[app];
+    delete s.lease.firestore.apps[app];
+  });
+  return was;
+}
+function setLeasePreferred(home, preferred) {
+  return updateSettings(home, (s) => {
+    if (!isFirestoreLease(s.lease)) throw new Error('desktop-kit/service: the preferred machine is a setting of the shared lease; set "lease firestore" first');
+    s.lease.firestore.preferred = preferred;
+  });
+}
+function removeOrigin(home, origin) {
+  let n;
+  try {
+    n = normalizeOrigin(origin);
+  } catch {
+    n = origin;
+  }
+  let had = false;
+  updateSettings(home, (s) => {
+    had = s.origins.includes(n);
+    s.origins = s.origins.filter((o) => o !== n);
+  });
+  return had;
+}
+var trayOf = (s) => s.tray ??= { on: true, apps: {} };
+function setTrayOn(home, on) {
+  return updateSettings(home, (s) => {
+    trayOf(s).on = on;
+  });
+}
+function setTrayApp(home, app, entry) {
+  assertName(app, "app");
+  const problem = trayAppProblem(entry);
+  if (problem) throw new Error(`desktop-kit/service: the tray entry of ${app} ${problem}`);
+  return updateSettings(home, (s) => {
+    trayOf(s).apps[app] = {
+      appId: entry.appId,
+      ...entry.name !== void 0 ? { name: entry.name } : {},
+      ...entry.icon !== void 0 ? { icon: entry.icon } : {},
+      ...entry.color !== void 0 ? { color: entry.color } : {}
+    };
+  });
+}
+function removeTrayApp(home, app) {
+  let had = false;
+  updateSettings(home, (s) => {
+    const t = trayOf(s);
+    had = app in t.apps;
+    delete t.apps[app];
+  });
+  return had;
+}
+function setTrayPwaKit(home, folder) {
+  if (folder !== void 0 && !path2.isAbsolute(folder)) throw new Error("desktop-kit/service: the pwa-kit folder is given by its absolute path");
+  return updateSettings(home, (s) => {
+    const t = trayOf(s);
+    if (folder === void 0) delete t.pwaKit;
+    else t.pwaKit = folder;
+  });
+}
+
+// src/service/define.ts
+function defineService(definition) {
+  assertDefinition(definition);
+  return definition;
+}
+function assertDefinition(d) {
+  if (typeof d !== "object" || d === null) throw new Error("desktop-kit/service: a service definition is an object");
+  const def = d;
+  assertName(def.name);
+  assertName(def.app, "app");
+  if (def.kind !== "leased" && def.kind !== "local") {
+    throw new Error(`desktop-kit/service: the service ${def.name} declares the kind ${JSON.stringify(def.kind)}, not "leased" or "local"`);
+  }
+  if (typeof def.start !== "function") throw new Error(`desktop-kit/service: the service ${def.name} has no start()`);
+}
+function definitionOf(mod) {
+  const m = mod;
+  const d = m?.default ?? m?.service;
+  assertDefinition(d);
+  return d;
+}
+var HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
+function assertTimeOfDay(at) {
+  if (!HHMM.test(at)) throw new Error(`desktop-kit/service: ${JSON.stringify(at)} is not a time of day as HH:MM`);
+}
+function localDay2(at) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`;
+}
+function dueDay(now, at, lastDay) {
+  assertTimeOfDay(at);
+  const [h, m] = at.split(":").map(Number);
+  const today = localDay2(now);
+  if (lastDay === today) return null;
+  return now.getHours() * 60 + now.getMinutes() >= h * 60 + m ? today : null;
+}
+
+// src/service/host.ts
+import { randomBytes as randomBytes2, timingSafeEqual } from "crypto";
+import fs7 from "fs";
+import http from "http";
+import path7 from "path";
+import { pathToFileURL as pathToFileURL3 } from "url";
+
+// src/service/lease.ts
+import { pathToFileURL } from "url";
+
+// src/service/firestore-rest.ts
+import { createSign } from "crypto";
+import fs3 from "fs";
+import path3 from "path";
+var TOKEN_URL = "https://oauth2.googleapis.com/token";
+var DATASTORE_SCOPE = "https://www.googleapis.com/auth/datastore";
+var FIRESTORE_URL = "https://firestore.googleapis.com/v1";
+function parseServiceAccountKey(text2) {
+  let raw;
+  try {
+    raw = JSON.parse(text2.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error("the key file is not JSON");
+  }
+  const k = raw;
+  if (typeof raw !== "object" || raw === null || k.type !== "service_account") throw new Error('the key file is not a service account key ("type": "service_account")');
+  if (typeof k.client_email !== "string" || !k.client_email.includes("@")) throw new Error("the key file names no service account (client_email)");
+  if (typeof k.private_key !== "string" || !k.private_key.includes("PRIVATE KEY")) throw new Error("the key file holds no private key");
+  return {
+    client_email: k.client_email,
+    private_key: k.private_key,
+    ...typeof k.project_id === "string" ? { project_id: k.project_id } : {}
+  };
+}
+function assertKeyFileOutsideRepository(file) {
+  if (!path3.isAbsolute(file)) throw new Error("the key file is given by its absolute path");
+  const repo = repositoryOf(path3.dirname(file));
+  if (repo) throw new Error(`the key file is inside the repository ${repo}; it belongs in the user's profile`);
+}
+function readServiceAccountKey(file) {
+  assertKeyFileOutsideRepository(file);
+  let text2;
+  try {
+    text2 = fs3.readFileSync(file, "utf8");
+  } catch (err) {
+    throw new Error(`the key file could not be read (${err.code ?? "error"})`, { cause: err });
+  }
+  return parseServiceAccountKey(text2);
+}
+var b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+function signedAssertion(key, nowMs, scope = DATASTORE_SCOPE) {
+  const iat = Math.floor(nowMs / 1e3);
+  const unsigned = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({ iss: key.client_email, scope, aud: TOKEN_URL, iat, exp: iat + 3600 })}`;
+  const signature = createSign("RSA-SHA256").update(unsigned).sign(key.private_key).toString("base64url");
+  return `${unsigned}.${signature}`;
+}
+function serviceAccountToken(keyFile, o = {}) {
+  const f = o.fetch ?? fetch;
+  const now = o.now ?? Date.now;
+  const timeoutMs = o.timeoutMs ?? 15e3;
+  let cached;
+  let pending;
+  const fetchToken = async () => {
+    const t = now();
+    const assertion = signedAssertion(readServiceAccountKey(keyFile), t);
+    const res = await f(TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }).toString(),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    let body = {};
+    try {
+      body = await res.json();
+    } catch {
+    }
+    if (!res.ok || typeof body.access_token !== "string") {
+      const why = [typeof body.error === "string" ? body.error : "", typeof body.error_description === "string" ? body.error_description : ""].filter(Boolean).join(": ");
+      throw new Error(`Google refused the service account's sign-in (${res.status}${why ? ` ${why}` : ""})`);
+    }
+    const seconds = Number(body.expires_in) > 0 ? Number(body.expires_in) : 3600;
+    cached = { token: body.access_token, until: t + Math.max(60, seconds - 300) * 1e3 };
+    return body.access_token;
+  };
+  return () => {
+    if (cached && now() < cached.until) return Promise.resolve(cached.token);
+    pending ??= fetchToken().finally(() => {
+      pending = void 0;
+    });
+    return pending;
+  };
+}
+function encodeValue(v) {
+  if (v === null) return { nullValue: null };
+  if (v instanceof Date) return { timestampValue: v.toISOString() };
+  if (typeof v === "string") return { stringValue: v };
+  if (typeof v === "boolean") return { booleanValue: v };
+  if (typeof v === "number" && Number.isFinite(v)) return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  throw new Error("a value the lease cannot write to Firestore");
+}
+function decodeValue(f) {
+  if (typeof f !== "object" || f === null) return void 0;
+  const v = f;
+  if ("stringValue" in v) return String(v.stringValue);
+  if ("booleanValue" in v) return v.booleanValue === true;
+  if ("nullValue" in v) return null;
+  if ("timestampValue" in v) {
+    const t = Date.parse(String(v.timestampValue));
+    return Number.isNaN(t) ? void 0 : new Date(t);
+  }
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return Number(v.doubleValue);
+  return void 0;
+}
+var encodeFields = (data) => Object.fromEntries(Object.entries(data).map(([k, v]) => [k, encodeValue(v)]));
+function decodeFields(fields) {
+  const out = {};
+  if (typeof fields !== "object" || fields === null) return out;
+  for (const [k, f] of Object.entries(fields)) {
+    const v = decodeValue(f);
+    if (v !== void 0) out[k] = v;
+  }
+  return out;
+}
+var CREATE_CONFLICT = /* @__PURE__ */ new Set(["ALREADY_EXISTS", "FAILED_PRECONDITION", "ABORTED"]);
+var UPDATE_CONFLICT = /* @__PURE__ */ new Set(["FAILED_PRECONDITION", "ABORTED", "NOT_FOUND", "ALREADY_EXISTS"]);
+function firestoreStore(o) {
+  if (!PROJECT_ID.test(o.projectId)) throw new Error(`desktop-kit/service: ${JSON.stringify(o.projectId)} is not a Google Cloud project id`);
+  const databaseId = o.databaseId ?? "(default)";
+  if (!DATABASE_ID.test(databaseId)) throw new Error(`desktop-kit/service: ${JSON.stringify(databaseId)} is not a Firestore database id`);
+  const f = o.fetch ?? fetch;
+  const timeoutMs = o.timeoutMs ?? 15e3;
+  const db = `projects/${o.projectId}/databases/${databaseId}`;
+  const segments = (p) => p.split("/").map(encodeURIComponent).join("/");
+  const base = `${FIRESTORE_URL}/${segments(db)}/documents`;
+  const call = async (method, url, body) => {
+    const token = await o.token();
+    const res = await f(url, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...body === void 0 ? {} : { "Content-Type": "application/json" } },
+      ...body === void 0 ? {} : { body: JSON.stringify(body) },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    let json;
+    try {
+      json = await res.json();
+    } catch {
+      json = void 0;
+    }
+    return { status: res.status, json };
+  };
+  const failed = (what, r) => {
+    const e = r.json?.error;
+    const status = typeof e?.status === "string" ? ` ${e.status}` : "";
+    const message = typeof e?.message === "string" ? `: ${e.message}` : "";
+    return new Error(`Firestore refused the ${what} (${r.status}${status}${message})`);
+  };
+  const commit = async (p, data, currentDocument, conflicts) => {
+    const r = await call("POST", `${base}:commit`, {
+      writes: [{ update: { name: `${db}/documents/${p}`, fields: encodeFields(data) }, currentDocument }]
+    });
+    if (r.status === 200) return true;
+    const code = r.json?.error?.status;
+    if (typeof code === "string" && conflicts.has(code)) return false;
+    throw failed("write", r);
+  };
+  return {
+    async get(p) {
+      const r = await call("GET", `${base}/${segments(p)}`);
+      if (r.status === 404 && r.json?.error?.status === "NOT_FOUND" && !/does not exist/i.test(typeof r.json.error.message === "string" ? r.json.error.message : "")) return null;
+      const doc = r.json;
+      if (r.status !== 200 || typeof doc?.updateTime !== "string") throw failed("read", r);
+      return { data: decodeFields(doc.fields), version: doc.updateTime };
+    },
+    create: (p, data) => commit(p, data, { exists: false }, CREATE_CONFLICT),
+    update: (p, data, version) => commit(p, data, { updateTime: version }, UPDATE_CONFLICT)
+  };
+}
+
+// src/service/log.ts
+import fs4 from "fs";
+import path4 from "path";
+var SECRET_PATTERNS = [
+  // an Authorization header's value
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]"],
+  // key=value and "key": "value" for the usual secret names
+  [/\b([\w-]*(?:token|secret|password|passwd|api[_-]?key|apikey|private[_-]?key|client[_-]?secret|cookie)[\w-]*)(["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi, "$1$2[redacted]"],
+  // a JSON Web Token (a Firebase ID token is one)
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, "[redacted]"],
+  // a long run of key-like characters, letters and digits mixed (40 or more; a folder path has its separators)
+  [/(?=[A-Za-z0-9+_-]*\d)(?=[A-Za-z0-9+_-]*[A-Za-z])[A-Za-z0-9+_-]{40,}={0,2}/g, "[redacted]"]
+];
+function redact(text2) {
+  let t = text2;
+  for (const [re, by] of SECRET_PATTERNS) t = t.replace(re, by);
+  return t;
+}
+function publicMessage(err) {
+  const raw = err instanceof Error ? err.message : String(err);
+  const t = redact(raw).replace(/[A-Za-z]:\\[^\s'"]*/g, "<path>").replace(/(^|[\s'"(])\/(?:[\w.-]+\/)+[\w.-]*/g, "$1<path>").replace(/\s+/g, " ").trim();
+  return t.length > 200 ? `${t.slice(0, 197)}...` : t;
+}
+var describe = (err) => err instanceof Error ? err.stack || err.message : String(err);
+function fileLogger(file, o = {}) {
+  const maxBytes = o.maxBytes ?? 1e6;
+  const keep = o.keep ?? 3;
+  const now = o.now ?? (() => /* @__PURE__ */ new Date());
+  fs4.mkdirSync(path4.dirname(file), { recursive: true });
+  const rotate = () => {
+    let size;
+    try {
+      size = fs4.statSync(file).size;
+    } catch {
+      return;
+    }
+    if (size < maxBytes) return;
+    try {
+      fs4.rmSync(`${file}.${keep}`, { force: true });
+      for (let i = keep - 1; i >= 1; i--) if (fs4.existsSync(`${file}.${i}`)) fs4.renameSync(`${file}.${i}`, `${file}.${i + 1}`);
+      fs4.renameSync(file, `${file}.1`);
+    } catch {
+    }
+  };
+  const write = (level, scope, message) => {
+    const line = `${now().toISOString()} ${level}${scope ? ` [${scope}]` : ""} ${redact(message)}`;
+    try {
+      rotate();
+      fs4.appendFileSync(file, `${line}
+`);
+    } catch {
+    }
+    o.echo?.(line);
+  };
+  const make = (scope) => ({
+    info: (m) => write("INFO", scope, m),
+    warn: (m) => write("WARN", scope, m),
+    error: (m, err) => write("ERROR", scope, err === void 0 ? m : `${m}: ${describe(err)}`),
+    child: (s) => make(scope ? `${scope}/${s}` : s)
+  });
+  return make();
+}
+function memoryLogger(lines = []) {
+  const make = (scope) => ({
+    info: (m) => {
+      lines.push(`INFO${scope ? ` [${scope}]` : ""} ${redact(m)}`);
+    },
+    warn: (m) => {
+      lines.push(`WARN${scope ? ` [${scope}]` : ""} ${redact(m)}`);
+    },
+    error: (m, err) => {
+      lines.push(`ERROR${scope ? ` [${scope}]` : ""} ${redact(err === void 0 ? m : `${m}: ${describe(err)}`)}`);
+    },
+    child: (s) => make(scope ? `${scope}/${s}` : s)
+  });
+  return Object.assign(make(), { lines });
+}
+
+// src/service/lease-firestore.ts
+var LEASE_TTL_MS = 18e4;
+var LEASE_RENEW_MS = 6e4;
+var LEASE_MARGIN_MS = 15e3;
+var LEASE_RETRY_MS = 2e4;
+var HAND_BACK_TIMEOUT_MS = 6e4;
+var MAX_RUN_ATTEMPTS = 2;
+var LEASES = "leases";
+var JOBS = "jobs";
+var SEGMENT = /^(?!\.\.?$)(?!__.*__$)[A-Za-z0-9._-]{1,128}$/;
+var text = (v) => typeof v === "string" && v ? v : void 0;
+var time = (v) => v instanceof Date ? v.getTime() : void 0;
+function readLeaseDoc(d) {
+  if (!d) return { preferred: false };
+  const out = { preferred: d.preferred === true };
+  const holder = text(d.holder);
+  if (holder) out.holder = holder;
+  const name = text(d.name);
+  if (name) out.name = name;
+  const expiresAt = time(d.expiresAt);
+  if (expiresAt !== void 0) out.expiresAt = expiresAt;
+  const wantedBy = text(d.wantedBy);
+  if (wantedBy) out.wantedBy = wantedBy;
+  const wantedName = text(d.wantedName);
+  if (wantedName) out.wantedName = wantedName;
+  const wantedAt = time(d.wantedAt);
+  if (wantedAt !== void 0) out.wantedAt = wantedAt;
+  return out;
+}
+function runPath(app, job, slot) {
+  for (const s of [app, job, slot]) {
+    if (!SEGMENT.test(s)) throw new Error(`desktop-kit/service: ${JSON.stringify(s)} cannot name a job's run (letters, digits, ".", "_" and "-")`);
+  }
+  return `${JOBS}/${app}/${job}/${slot}`;
+}
+var leasePath = (app) => `${LEASES}/${app}`;
+function firestoreLease(o) {
+  const { machine, log } = o;
+  const preferred = o.preferred === true;
+  const ttl = o.ttlMs ?? LEASE_TTL_MS;
+  const renewMs = o.renewMs ?? LEASE_RENEW_MS;
+  const margin = o.marginMs ?? LEASE_MARGIN_MS;
+  const retryMs = o.retryMs ?? LEASE_RETRY_MS;
+  const handBackTimeoutMs = o.handBackTimeoutMs ?? HAND_BACK_TIMEOUT_MS;
+  const now = o.now ?? Date.now;
+  const schedule = o.schedule !== false;
+  const me = { id: machine.id, name: machine.name };
+  const apps = /* @__PURE__ */ new Map();
+  const listeners = /* @__PURE__ */ new Set();
+  const pending = /* @__PURE__ */ new Set();
+  const unconfiguredWarned = /* @__PURE__ */ new Set();
+  let closed = false;
+  const track = (p) => {
+    pending.add(p);
+    const done = () => {
+      pending.delete(p);
+    };
+    p.then(done, done);
+    return p;
+  };
+  const serial = (a, fn) => {
+    const p = a.chain.then(fn);
+    a.chain = p.then(() => void 0, () => void 0);
+    return p;
+  };
+  const entry = (app) => {
+    let a = apps.get(app);
+    if (!a) {
+      a = {
+        app,
+        wanted: false,
+        holding: false,
+        until: 0,
+        asking: false,
+        handingBack: false,
+        unreachable: false,
+        unconfigured: false,
+        warned: false,
+        chain: Promise.resolve(),
+        told: ""
+      };
+      apps.set(app, a);
+      a.told = told(a);
+    }
+    return a;
+  };
+  const storeOf = (app) => {
+    let store;
+    try {
+      store = o.storeFor(app);
+    } catch (err) {
+      if (!unconfiguredWarned.has(app)) log.error(`the lease of ${app} has a store that could not be set up; its leased services never start here`, err);
+      unconfiguredWarned.add(app);
+      return void 0;
+    }
+    if (!store && !unconfiguredWarned.has(app)) {
+      unconfiguredWarned.add(app);
+      log.warn(`the lease of ${app} has no Firebase project set on this machine (desktop-kit-service lease app add); its leased services never start here`);
+    }
+    return store;
+  };
+  const holdsNow = (a) => !closed && a.wanted && a.holding && !a.handingBack && now() < a.until;
+  const live = (d, t) => d?.holder !== void 0 && d.expiresAt !== void 0 && t < d.expiresAt + margin;
+  const askOf = (d, t) => d.wantedBy && d.wantedBy !== me.id && d.wantedAt !== void 0 && t < d.wantedAt + ttl ? { by: d.wantedBy, name: d.wantedName ?? "", at: d.wantedAt } : null;
+  const roleOf = (a) => {
+    if (!a.wanted || closed) return "off";
+    if (a.unconfigured) return "unconfigured";
+    if (a.handingBack) return "handing-back";
+    if (holdsNow(a)) return "holder";
+    if (a.unreachable) return "unreachable";
+    if (a.asking) return "asking";
+    return "standby";
+  };
+  const stateOf = (a) => {
+    const role = roleOf(a);
+    if (holdsNow(a)) return { holds: true, holder: { ...me }, ...a.expiresAt !== void 0 ? { expiresAt: a.expiresAt } : {}, role };
+    const d = a.seen;
+    if (d?.holder && live(d, now())) {
+      return { holds: false, holder: { id: d.holder, name: d.name ?? "" }, ...d.expiresAt !== void 0 ? { expiresAt: d.expiresAt } : {}, role };
+    }
+    return { holds: false, role };
+  };
+  function told(a) {
+    const s = stateOf(a);
+    return `${s.holds}|${s.role}|${s.holder?.id ?? ""}`;
+  }
+  const emit = (app) => Promise.allSettled([...listeners].map((l) => {
+    try {
+      return Promise.resolve(l(app));
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  }));
+  const tellIfChanged = (a) => {
+    const s = told(a);
+    if (s === a.told) return;
+    a.told = s;
+    void emit(a.app);
+  };
+  const leaseData = (holder, holderPreferred, expiresAt, ask, t) => ({
+    holder: holder?.id ?? null,
+    name: holder?.name ?? null,
+    preferred: holder ? holderPreferred : false,
+    expiresAt: expiresAt === null ? null : new Date(expiresAt),
+    writtenAt: new Date(t),
+    wantedBy: ask?.by ?? null,
+    wantedName: ask ? ask.name : null,
+    wantedAt: ask ? new Date(ask.at) : null
+  });
+  const hold = (a, expiresAt, data) => {
+    a.holding = true;
+    a.expiresAt = expiresAt;
+    a.until = expiresAt - margin;
+    a.asking = false;
+    a.seen = readLeaseDoc(data);
+  };
+  const reachable = (a) => {
+    if (a.unreachable) log.info(`the lease of ${a.app} can be reached again`);
+    a.unreachable = false;
+    a.warned = false;
+  };
+  const unreachable = (a, err) => {
+    a.unreachable = true;
+    if (a.warned) return;
+    a.warned = true;
+    const then = a.holding && now() < a.until ? `its leased services stop at ${new Date(a.until).toISOString()} unless it can be renewed by then` : "its leased services do not start here";
+    log.warn(`the lease of ${a.app} could not be reached (${publicMessage(err)}); ${then}`);
+  };
+  const letGo = async (a) => {
+    const store = storeOf(a.app);
+    if (!store) return false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const doc = await store.get(leasePath(a.app));
+      if (!doc) return false;
+      const d = readLeaseDoc(doc.data);
+      const t = now();
+      const mine = d.holder === me.id;
+      if (!mine && d.wantedBy !== me.id) {
+        a.seen = d;
+        return false;
+      }
+      const data = mine ? leaseData(null, false, null, askOf(d, t), t) : leaseData(d.holder ? { id: d.holder, name: d.name ?? "" } : null, d.preferred, d.expiresAt ?? null, null, t);
+      if (await store.update(leasePath(a.app), data, doc.version)) {
+        a.seen = readLeaseDoc(data);
+        return mine;
+      }
+    }
+    return false;
+  };
+  const within = (p, ms, what) => new Promise((resolve) => {
+    const t = setTimeout(() => {
+      log.warn(`${what} took longer than ${ms} ms; going on`);
+      resolve();
+    }, ms);
+    t.unref?.();
+    p.then(() => {
+      clearTimeout(t);
+      resolve();
+    }, () => {
+      clearTimeout(t);
+      resolve();
+    });
+  });
+  const handBack = async (a, ask) => {
+    log.info(`handing the lease of ${a.app} to ${ask.name || "the preferred machine"}, which asked for it: its leased services stop here first`);
+    a.told = told(a);
+    await within(emit(a.app), handBackTimeoutMs, `stopping the leased services of ${a.app}`);
+    try {
+      if (await serial(a, () => letGo(a))) log.info(`handed the lease of ${a.app} over`);
+    } catch (err) {
+      log.warn(`the lease of ${a.app} could not be handed over (${publicMessage(err)}); the hold runs out by itself`);
+    } finally {
+      a.holding = false;
+      a.handingBack = false;
+      after(a);
+    }
+  };
+  const look = async (a) => {
+    if (closed || a.handingBack) return void 0;
+    const store = storeOf(a.app);
+    if (!store) {
+      a.unconfigured = true;
+      a.holding = false;
+      a.asking = false;
+      return void 0;
+    }
+    a.unconfigured = false;
+    const p = leasePath(a.app);
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const doc = await store.get(p);
+        const t = now();
+        const d = readLeaseDoc(doc?.data);
+        a.seen = d;
+        reachable(a);
+        if (closed || !a.wanted || a.handingBack) return void 0;
+        const ask = askOf(d, t);
+        if (doc && d.holder === me.id) {
+          if (!preferred && ask) {
+            a.handingBack = true;
+            a.asking = false;
+            return () => handBack(a, ask);
+          }
+          const expiresAt = t + ttl;
+          const data = leaseData(me, preferred, expiresAt, ask, t);
+          if (await store.update(p, data, doc.version)) {
+            if (!a.holding) log.info(`holds the lease of ${a.app} again`);
+            hold(a, expiresAt, data);
+            return void 0;
+          }
+          continue;
+        }
+        if (a.holding) {
+          a.holding = false;
+          log.warn(`the lease of ${a.app} is held by ${d.name || "another machine"} now; its leased services stop here`);
+        }
+        if (!live(d, t)) {
+          a.asking = false;
+          if (!preferred && ask) return void 0;
+          const expiresAt = t + ttl;
+          const data = leaseData(me, preferred, expiresAt, ask, t);
+          if (doc ? await store.update(p, data, doc.version) : await store.create(p, data)) {
+            hold(a, expiresAt, data);
+            log.info(`took the lease of ${a.app}`);
+            return void 0;
+          }
+          continue;
+        }
+        if (!preferred || d.preferred || !doc) {
+          a.asking = false;
+          return void 0;
+        }
+        const askedLately = d.wantedBy === me.id && d.wantedAt !== void 0 && t < d.wantedAt + renewMs;
+        if (!askedLately) {
+          const data = { ...doc.data, wantedBy: me.id, wantedName: me.name, wantedAt: new Date(t) };
+          if (!await store.update(p, data, doc.version)) continue;
+          a.seen = readLeaseDoc(data);
+          if (!a.asking) log.info(`asked ${d.name || "the holder"} to hand the lease of ${a.app} over`);
+        }
+        a.asking = true;
+        return void 0;
+      }
+      return void 0;
+    } catch (err) {
+      unreachable(a, err);
+      return void 0;
+    }
+  };
+  const next = (a) => {
+    if (a.unreachable || a.asking) return retryMs;
+    if (a.holding) return renewMs;
+    const d = a.seen;
+    if (d?.holder && d.expiresAt !== void 0) return Math.max(50, Math.min(renewMs, d.expiresAt + margin - now() + 10));
+    return renewMs;
+  };
+  function after(a) {
+    clearTimeout(a.expiry);
+    a.expiry = void 0;
+    if (schedule && holdsNow(a)) {
+      a.expiry = setTimeout(() => {
+        a.expiry = void 0;
+        tellIfChanged(a);
+      }, Math.max(0, a.until - now()) + 5);
+      a.expiry.unref?.();
+    }
+    tellIfChanged(a);
+    clearTimeout(a.timer);
+    a.timer = void 0;
+    if (!schedule || closed || !a.wanted || a.handingBack) return;
+    a.timer = setTimeout(() => {
+      a.timer = void 0;
+      void run(a);
+    }, next(a));
+    a.timer.unref?.();
+  }
+  const run = (a) => track((async () => {
+    let followUp;
+    try {
+      followUp = await serial(a, () => look(a));
+    } finally {
+      if (!followUp) after(a);
+    }
+    if (followUp) await followUp();
+  })());
+  const lease = {
+    mode: "firestore",
+    preferred,
+    state: (app) => {
+      const a = apps.get(app);
+      return a ? stateOf(a) : { holds: false, role: "off" };
+    },
+    want: (app) => {
+      if (closed) return;
+      const a = entry(app);
+      if (a.wanted) return;
+      a.wanted = true;
+      if (schedule) void run(a);
+    },
+    release: (app) => {
+      const a = apps.get(app);
+      if (!a || !a.wanted) return Promise.resolve();
+      a.wanted = false;
+      a.asking = false;
+      clearTimeout(a.timer);
+      a.timer = void 0;
+      clearTimeout(a.expiry);
+      a.expiry = void 0;
+      const had = a.holding || a.seen?.holder === me.id || a.seen?.wantedBy === me.id;
+      a.holding = false;
+      tellIfChanged(a);
+      if (!had) return Promise.resolve();
+      return track(serial(a, async () => {
+        if (a.wanted) return;
+        a.holding = false;
+        try {
+          if (await letGo(a)) log.info(`let the lease of ${app} go`);
+        } catch (err) {
+          log.warn(`the lease of ${app} could not be let go (${publicMessage(err)}); the hold runs out by itself`);
+        }
+      }));
+    },
+    claimRun: async (app, job, slot) => {
+      const a = apps.get(app);
+      if (!a || !holdsNow(a)) return false;
+      const store = storeOf(app);
+      if (!store) return false;
+      const p = runPath(app, job, slot);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const doc = await store.get(p);
+        const t = now();
+        const attempts = typeof doc?.data.attempts === "number" ? doc.data.attempts : 0;
+        const running = { state: "running", holder: me.id, name: me.name, attempts: attempts + 1, startedAt: new Date(t), finishedAt: null };
+        if (!doc) {
+          if (await store.create(p, running)) return true;
+          continue;
+        }
+        if (doc.data.state !== "failed" || attempts >= MAX_RUN_ATTEMPTS) return false;
+        if (await store.update(p, running, doc.version)) return true;
+      }
+      return false;
+    },
+    finishRun: async (app, job, slot, ok) => {
+      const store = storeOf(app);
+      if (!store) return;
+      const p = runPath(app, job, slot);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const doc = await store.get(p);
+        if (!doc || doc.data.holder !== me.id || doc.data.state !== "running") return;
+        if (await store.update(p, { ...doc.data, state: ok ? "done" : "failed", finishedAt: new Date(now()) }, doc.version)) return;
+      }
+    },
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    check: (app) => run(entry(app)),
+    settled: async () => {
+      for (let i = 0; i < 100 && pending.size > 0; i++) await Promise.allSettled([...pending]);
+    },
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      const held = [];
+      for (const a of apps.values()) {
+        clearTimeout(a.timer);
+        clearTimeout(a.expiry);
+        a.timer = void 0;
+        a.expiry = void 0;
+        if (a.holding || a.handingBack || a.asking) {
+          held.push(serial(a, () => letGo(a)).catch((err) => {
+            log.warn(`the lease of ${a.app} could not be let go (${publicMessage(err)}); the hold runs out by itself`);
+          }));
+        }
+        a.holding = false;
+        a.asking = false;
+      }
+      await Promise.allSettled(held);
+      listeners.clear();
+    }
+  };
+  return lease;
+}
+function createFirestoreLease(c, overrides = {}) {
+  const stores = /* @__PURE__ */ new Map();
+  return firestoreLease({
+    machine: c.machine,
+    log: c.log,
+    preferred: c.setting.preferred,
+    storeFor: (app) => {
+      const known = stores.get(app);
+      if (known) return known;
+      const e = c.setting.apps[app];
+      if (!e) return void 0;
+      const store = firestoreStore({
+        projectId: e.projectId,
+        ...e.databaseId ? { databaseId: e.databaseId } : {},
+        token: serviceAccountToken(e.keyFile, { ...c.fetch ? { fetch: c.fetch } : {} }),
+        ...c.fetch ? { fetch: c.fetch } : {}
+      });
+      stores.set(app, store);
+      return store;
+    },
+    ...overrides
+  });
+}
+
+// src/service/lease.ts
+function noLease() {
+  return {
+    mode: "none",
+    state: () => ({ holds: false }),
+    want: () => {
+    },
+    release: async () => {
+    },
+    claimRun: () => Promise.resolve(false),
+    onChange: () => () => {
+    },
+    close: async () => {
+    }
+  };
+}
+function soloLease(machine) {
+  return {
+    mode: "solo",
+    state: () => ({ holds: true, holder: { id: machine.id, name: machine.name }, role: "holder" }),
+    want: () => {
+    },
+    release: async () => {
+    },
+    claimRun: () => Promise.resolve(true),
+    onChange: () => () => {
+    },
+    close: async () => {
+    }
+  };
+}
+function failClosed(lease, log) {
+  return {
+    get mode() {
+      return lease.mode;
+    },
+    get preferred() {
+      try {
+        return lease.preferred === true ? true : void 0;
+      } catch {
+        return void 0;
+      }
+    },
+    state: (app) => {
+      try {
+        const s = lease.state(app);
+        return { holds: s?.holds === true, holder: s?.holder, expiresAt: s?.expiresAt, ...s?.role ? { role: s.role } : {} };
+      } catch (err) {
+        log.error(`the lease of ${app} could not be read; treated as not held`, err);
+        return { holds: false };
+      }
+    },
+    want: (app) => {
+      try {
+        lease.want(app);
+      } catch (err) {
+        log.error(`the lease of ${app} could not be asked for`, err);
+      }
+    },
+    release: async (app) => {
+      try {
+        await lease.release(app);
+      } catch (err) {
+        log.error(`the lease of ${app} could not be let go`, err);
+      }
+    },
+    claimRun: async (app, job, slot) => await lease.claimRun(app, job, slot) === true,
+    finishRun: async (app, job, slot, ok) => {
+      try {
+        await lease.finishRun?.(app, job, slot, ok);
+      } catch (err) {
+        log.error(`the end of the run ${job} ${slot} could not be written`, err);
+      }
+    },
+    onChange: (listener) => lease.onChange(listener),
+    close: async () => {
+      try {
+        await lease.close();
+      } catch (err) {
+        log.error("the lease did not close cleanly", err);
+      }
+    }
+  };
+}
+async function leaseFromSetting(setting, context) {
+  if (setting === "none") return noLease();
+  if (setting === "solo") return soloLease(context.machine);
+  if (isFirestoreLease(setting)) {
+    try {
+      return createFirestoreLease({ ...context, setting: setting.firestore });
+    } catch (err) {
+      context.log.error("the shared lease did not start; no leased service runs", err);
+      return noLease();
+    }
+  }
+  try {
+    const mod = await import(pathToFileURL(setting.module).href);
+    const create = mod.createLease ?? mod.default;
+    if (typeof create !== "function") throw new Error("the module exports no createLease");
+    return await create(context);
+  } catch (err) {
+    context.log.error("the lease module did not load; no leased service runs", err);
+    return noLease();
+  }
+}
+
+// src/service/tray.ts
+import { spawn } from "child_process";
+import fs6 from "fs";
+import path6 from "path";
+import readline from "readline";
+import { pathToFileURL as pathToFileURL2 } from "url";
+
+// src/service/autostart.ts
+import { execFileSync } from "child_process";
+import fs5 from "fs";
+import os2 from "os";
+import path5 from "path";
+import { fileURLToPath } from "url";
+var SHORTCUT_FILE = "desktop-kit service.lnk";
+var serviceBin = () => path5.join(path5.resolve(path5.dirname(fileURLToPath(import.meta.url)), "..", ".."), "bin", "desktop-kit-service.mjs");
+var startupFolder = (appData) => path5.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
+function autostartShortcut(node, bin, appData) {
+  return {
+    file: path5.join(startupFolder(appData), SHORTCUT_FILE),
+    target: node,
+    args: `"${bin}" start`,
+    dir: path5.dirname(path5.dirname(bin)),
+    windowStyle: 7,
+    description: "desktop-kit local service (desktop-kit-service start)"
+  };
+}
+var SHORTCUT_PS = [
+  "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:DKS_LINK)",
+  "$s.TargetPath = $env:DKS_NODE",
+  "$s.Arguments = $env:DKS_ARGS",
+  "$s.WorkingDirectory = $env:DKS_DIR",
+  "$s.WindowStyle = [int]$env:DKS_STYLE",
+  "$s.Description = $env:DKS_DESC",
+  "$s.Save()"
+].join("; ");
+var appDataOf = (env) => env.APPDATA || path5.join(os2.homedir(), "AppData", "Roaming");
+function autostartOn(bin, env = process.env, node = process.execPath) {
+  if (process.platform !== "win32") throw new Error("autostart is for Windows; elsewhere use the system's own (a systemd user unit or a login item)");
+  const s = autostartShortcut(node, bin, appDataOf(env));
+  fs5.mkdirSync(path5.dirname(s.file), { recursive: true });
+  execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SHORTCUT_PS], {
+    env: { ...env, DKS_LINK: s.file, DKS_NODE: s.target, DKS_ARGS: s.args, DKS_DIR: s.dir, DKS_STYLE: String(s.windowStyle), DKS_DESC: s.description },
+    stdio: "pipe",
+    windowsHide: true
+  });
+  return s;
+}
+function autostartOff(env = process.env) {
+  const file = path5.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
+  if (!fs5.existsSync(file)) return false;
+  fs5.rmSync(file, { force: true });
+  return true;
+}
+function autostartFile(env = process.env) {
+  const file = path5.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
+  return fs5.existsSync(file) ? file : null;
+}
+function hostAutostart(bin, env = process.env) {
+  return {
+    get: () => autostartFile(env) !== null,
+    set: (on) => {
+      if (on) autostartOn(bin, env);
+      else autostartOff(env);
+    }
+  };
+}
+
+// src/service/tray.ts
+var TRAY_STATE_FILE = "tray.json";
+var TIP_MAX = 63;
+var MAX_ACTIONS = 8;
+var PING_MS = 25e3;
+var TRAY_RESTARTS = 3;
+var TRAY_STABLE_MS = 10 * 6e4;
+var TRAY_RESTART_DELAY_MS = 2e3;
+var ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
+var TITLE_MAX = 60;
+var STATUS_MAX = 120;
+var MENU_MAX = 16;
+var MENU_TOKEN = /^(?:open|actions|services|pending|pause|autostart|hide|quit|-|action:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})$/;
+var DEFAULT_MENU = ["open", "-", "actions", "-", "services", "-", "pending", "pause", "-", "hide"];
+var emptyTrayState = () => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, quit: false });
+var whole = (n) => typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+var trayCount = (s) => whole(s.page) + Object.values(s.services).reduce((a, n) => a + whole(n), 0);
+var trayLabel = (count) => count < 1 ? "" : count > 99 ? "99+" : String(Math.floor(count));
+var cut = (text2, max) => text2.length <= max ? text2 : `${text2.slice(0, max - 3)}...`;
+var trayStatusText = (text2) => text2.replace(new RegExp("\\p{Cc}+", "gu"), " ").replace(/\s+/g, " ").trim().slice(0, STATUS_MAX);
+function trayTip(name, s, status) {
+  const n = trayCount(s);
+  const pending = whole(s.pending);
+  const line = s.status ? s.status : `${n} new${n ? "" : " (none)"}`;
+  return cut(
+    `${name}: ${line}${pending ? `, ${pending} changes waiting` : ""}${s.paused ? " (timed jobs paused)" : ""}${s.quit ? " (quit)" : ""}${status && !s.quit ? ` - ${status}` : ""}`,
+    TIP_MAX
+  );
+}
+var menuText = (text2) => cut(text2, TITLE_MAX).replace(/&/g, "&&");
+var SERVICE_ENTRY_MAX = 12;
+function trayMenu(name, s, entries = {}, autostart = false) {
+  const pending = whole(s.pending);
+  const items = [];
+  const placed = /* @__PURE__ */ new Set();
+  const add = (item) => {
+    if (placed.has(item.id)) return;
+    placed.add(item.id);
+    items.push(item);
+  };
+  const action = (a) => {
+    add({ id: `action:${a.id}`, text: menuText(a.title) });
+  };
+  for (const entry of s.menu?.length ? s.menu : DEFAULT_MENU) {
+    if (entry === "-") items.push({ sep: true });
+    else if (entry === "open") add({ id: "open", text: menuText(`Open ${name}`), bold: true });
+    else if (entry === "actions") s.actions.forEach(action);
+    else if (entry.startsWith("action:")) {
+      const a = s.actions.find((x) => `action:${x.id}` === entry);
+      if (a) action(a);
+    } else if (entry === "services") {
+      if (placed.has("services")) continue;
+      placed.add("services");
+      if (s.quit) continue;
+      for (const service of Object.keys(entries).sort()) {
+        for (const e of entries[service] ?? []) {
+          if ("sep" in e) {
+            items.push({ sep: true });
+            continue;
+          }
+          items.push({ id: `svc:${service}:${e.id}`, text: menuText(e.text), ...e.checked !== void 0 ? { checked: e.checked } : {}, ...e.disabled ? { disabled: true } : {} });
+        }
+      }
+    } else if (entry === "pending") add({ id: "pending", text: `Changes waiting for the desktop: ${pending}`, disabled: !pending });
+    else if (entry === "pause") add({ id: "pause", text: "Pause timed jobs", checked: s.paused });
+    else if (entry === "autostart") add({ id: "autostart", text: "Start with Windows", checked: autostart });
+    else if (entry === "hide") add({ id: "hide", text: "Hide this icon until next close" });
+    else if (entry === "quit") add({ id: "quit", text: "Quit" });
+  }
+  return items.filter((item, i) => !item.sep || i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep));
+}
+var trayName = (app, conf) => conf.name?.trim() || app;
+function trayView(app, conf, s, hidden, entries = {}, status, autostart = false) {
+  const name = trayName(app, conf);
+  return {
+    app,
+    tip: trayTip(name, s, status),
+    label: trayLabel(trayCount(s)),
+    visible: !hidden,
+    ...conf.icon ? { icon: conf.icon } : {},
+    ...conf.color ? { color: conf.color } : {},
+    letter: (name.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase(),
+    menu: trayMenu(name, s, entries, autostart)
+  };
+}
+function asciiJson(v) {
+  return JSON.stringify(v).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+function readAction(a) {
+  if (typeof a !== "object" || a === null) return void 0;
+  const { id, title, url } = a;
+  if (typeof id !== "string" || !ACTION_ID.test(id) || typeof title !== "string" || !title.trim() || typeof url !== "string") return void 0;
+  try {
+    new URL(url);
+  } catch {
+    return void 0;
+  }
+  return { id, title: title.trim().slice(0, TITLE_MAX), url };
+}
+function readAppState(raw) {
+  const s = emptyTrayState();
+  if (typeof raw !== "object" || raw === null) return s;
+  const r = raw;
+  s.page = whole(r.page);
+  s.pending = whole(r.pending);
+  s.paused = r.paused === true;
+  s.quit = r.quit === true;
+  if (typeof r.services === "object" && r.services !== null) {
+    for (const [k, v] of Object.entries(r.services)) if (whole(v)) s.services[k] = whole(v);
+  }
+  if (Array.isArray(r.actions)) s.actions = r.actions.map(readAction).filter((a) => !!a).slice(0, MAX_ACTIONS);
+  if (typeof r.status === "string" && trayStatusText(r.status)) s.status = trayStatusText(r.status);
+  if (Array.isArray(r.menu)) {
+    const menu = r.menu.filter((t) => typeof t === "string" && MENU_TOKEN.test(t)).slice(0, MENU_MAX);
+    if (menu.length) s.menu = menu;
+  }
+  return s;
+}
+var isMenu = (m) => Array.isArray(m) && m.length <= MENU_MAX && m.every((t) => typeof t === "string" && MENU_TOKEN.test(t));
+function readTrayState(home) {
+  const out = {};
+  try {
+    const raw = JSON.parse(fs6.readFileSync(path6.join(home, TRAY_STATE_FILE), "utf8"));
+    for (const [app, s] of Object.entries(typeof raw.apps === "object" && raw.apps !== null ? raw.apps : {})) out[app] = readAppState(s);
+  } catch {
+  }
+  return out;
+}
+var TRAY_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "Add-Type -AssemblyName System.Windows.Forms",
+  "Add-Type -AssemblyName System.Drawing",
+  "Add-Type -AssemblyName UIAutomationClient",
+  "Add-Type -AssemblyName UIAutomationTypes",
+  "$r = New-Object System.IO.StreamReader([Console]::OpenStandardInput())",
+  "function Send($o) { try { [Console]::Out.WriteLine(($o | ConvertTo-Json -Compress)); [Console]::Out.Flush() } catch { } }",
+  "function Hex($v, $d) { if (-not $v) { return $d }; try { return [System.Drawing.ColorTranslator]::FromHtml([string]$v) } catch { return $d } }",
+  "function Pill($g, $b, $x, $y, $w, $h) { $g.FillEllipse($b, [float]$x, [float]$y, [float]$h, [float]$h); $g.FillEllipse($b, [float]($x + $w - $h), [float]$y, [float]$h, [float]$h); if ($w -gt $h) { $g.FillRectangle($b, [float]($x + $h / 2), [float]$y, [float]($w - $h), [float]$h) } }",
+  "function Center($g, $t, $f, $b, $x, $y, $w, $h) { $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = [System.Drawing.StringAlignment]::Center; $sf.LineAlignment = [System.Drawing.StringAlignment]::Center; $g.DrawString([string]$t, $f, $b, (New-Object System.Drawing.RectangleF([float]$x, [float]$y, [float]$w, [float]$h)), $sf); $sf.Dispose() }",
+  "function Face($j) { $k = [string]$j.app + '|' + [string]$j.label + '|' + [string]$j.icon + '|' + [string]$j.color + '|' + [string]$j.letter; if ($s.faces.ContainsKey($k)) { return $s.faces[$k] }; $b = New-Object System.Drawing.Bitmap(32, 32); $g = [System.Drawing.Graphics]::FromImage($b); $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias; $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias; $done = $false; if ($j.icon) { try { $p = [string]$j.icon; if ($p.ToLower().EndsWith('.ico')) { $ico = New-Object System.Drawing.Icon($p, 32, 32); $img = $ico.ToBitmap(); $ico.Dispose() } else { $img = [System.Drawing.Image]::FromFile($p) }; $g.DrawImage($img, 0, 0, 32, 32); $img.Dispose(); $done = $true } catch { } }; if (-not $done) { $tb = New-Object System.Drawing.SolidBrush((Hex $j.color ([System.Drawing.Color]::FromArgb(58, 90, 64)))); Pill $g $tb 1 1 30 30; $tb.Dispose(); $f = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); Center $g $j.letter $f ([System.Drawing.Brushes]::White) 0 1 32 32; $f.Dispose() }; if ($j.label) { $f = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); $tw = [int][Math]::Ceiling($g.MeasureString([string]$j.label, $f, 64, [System.Drawing.StringFormat]::GenericTypographic).Width); $w = [Math]::Min(32, [Math]::Max(19, $tw + 8)); $x = 32 - $w; Pill $g ([System.Drawing.Brushes]::White) $x 0 $w 19; $red = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(232, 17, 35)); Pill $g $red ($x + 1) 1 ($w - 2) 17; $red.Dispose(); Center $g $j.label $f ([System.Drawing.Brushes]::White) $x 0 $w 19; $f.Dispose() }; $g.Dispose(); $ic = [System.Drawing.Icon]::FromHandle($b.GetHicon()); $b.Dispose(); $s.faces[$k] = $ic; return $ic }",
+  "function SetMenu($e, $a, $items) { $old = $e.ni.ContextMenuStrip; $m = New-Object System.Windows.Forms.ContextMenuStrip; foreach ($it in @($items)) { if ($it.sep) { [void]$m.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); continue }; $i = New-Object System.Windows.Forms.ToolStripMenuItem([string]$it.text); $i.Tag = $a + '|' + [string]$it.id; if ($it.bold) { $i.Font = New-Object System.Drawing.Font($i.Font, [System.Drawing.FontStyle]::Bold) }; if ($it.disabled) { $i.Enabled = $false }; if ($it.checked) { $i.Checked = $true }; $i.Add_Click({ param($o, $ev) $t = [string]$o.Tag; $n = $t.IndexOf('|'); Send @{ app = $t.Substring(0, $n); click = $t.Substring($n + 1) } }); [void]$m.Items.Add($i) }; $e.ni.ContextMenuStrip = $m; if ($old) { $old.Dispose() } }",
+  "function SetIcon($j) { $a = [string]$j.app; $e = $s.icons[$a]; if (-not $e) { $ni = New-Object System.Windows.Forms.NotifyIcon; $ni.Tag = $a; $ni.Add_MouseClick({ param($o, $ev) if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Send @{ app = [string]$o.Tag; click = 'open' } } }); $e = @{ ni = $ni; menu = '' }; $s.icons[$a] = $e }; $e.ni.Icon = (Face $j); $e.ni.Text = [string]$j.tip; $mk = ConvertTo-Json -InputObject @($j.menu) -Compress -Depth 4; if ($mk -ne $e.menu) { SetMenu $e $a $j.menu; $e.menu = $mk }; $e.ni.Visible = [bool]$j.visible }",
+  "function DropIcon($a) { $e = $s.icons[$a]; if ($e) { $e.ni.Visible = $false; $e.ni.Dispose(); $s.icons.Remove($a) } }",
+  "function Balloon($j) { $e = $s.icons[[string]$j.app]; if ([string]::IsNullOrWhiteSpace([string]$j.text)) { return }; if ($e -and $e.ni.Visible) { $e.ni.ShowBalloonTip(6000, [string]$j.title, [string]$j.text, [System.Windows.Forms.ToolTipIcon]::Info) } }",
+  "function ShellCheck() { try { $A = [System.Windows.Automation.AutomationElement]; $e = $A::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Shell_TrayWnd'))); if ($e -eq $null) { return }; $h = [int]$e.Current.NativeWindowHandle; if ($s.tw -and $h -ne $s.tw) { foreach ($x in @($s.icons.Values)) { if ($x.ni.Visible) { $x.ni.Visible = $false; $x.ni.Visible = $true } }; Send @{ readded = $true } }; $s.tw = $h } catch { } }",
+  "[Console]::Out.WriteLine('ready')",
+  "[Console]::Out.Flush()",
+  "$init = $r.ReadLine() | ConvertFrom-Json",
+  "$s = @{ bp = [System.Diagnostics.Process]::GetProcessById([int]$init.pid); icons = @{}; faces = @{} }",
+  "$ctx = New-Object System.Windows.Forms.ApplicationContext",
+  "$tm = New-Object System.Windows.Forms.Timer",
+  "$tm.Interval = 250",
+  "$s.t = $r.ReadLineAsync()",
+  "$tm.Add_Tick({ try { if ($s.bp.HasExited) { $ctx.ExitThread(); return }; while ($s.t.IsCompleted) { $l = $s.t.Result; if ($l -eq $null) { $ctx.ExitThread(); return }; $s.t = $r.ReadLineAsync(); $j = $l | ConvertFrom-Json; if ($j.set) { SetIcon $j.set }; if ($j.remove) { DropIcon ([string]$j.remove) }; if ($j.notify) { Balloon $j.notify }; if ($j.exit) { $ctx.ExitThread(); return } } } catch { Send @{ error = [string]$_.Exception.Message }; $ctx.ExitThread() } })",
+  "$shw = New-Object System.Windows.Forms.Timer",
+  "$shw.Interval = 5000",
+  "$shw.Add_Tick({ ShellCheck })",
+  "$tm.Start()",
+  "ShellCheck",
+  "$shw.Start()",
+  "Send @{ up = $true }",
+  "[System.Windows.Forms.Application]::Run($ctx)",
+  "$tm.Stop()",
+  "$shw.Stop()",
+  "foreach ($x in @($s.icons.Values)) { $x.ni.Visible = $false; $x.ni.Dispose() }",
+  "[Environment]::Exit(0)"
+].join("; ");
+var powershellPath = (env = process.env) => path6.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+var trayArgs = () => ["-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", "-"];
+var ENV_KEEP = /* @__PURE__ */ new Set([
+  "SYSTEMROOT",
+  "WINDIR",
+  "SYSTEMDRIVE",
+  "TEMP",
+  "TMP",
+  "USERPROFILE",
+  "USERNAME",
+  "USERDOMAIN",
+  "COMPUTERNAME",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "PROGRAMW6432",
+  "PROGRAMDATA",
+  "COMMONPROGRAMFILES",
+  "PROCESSOR_ARCHITECTURE",
+  "NUMBER_OF_PROCESSORS",
+  "OS"
+]);
+function trayEnv(env = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (v !== void 0 && ENV_KEEP.has(k.toUpperCase())) out[k] = v;
+  return out;
+}
+function spawnTrayHost() {
+  const p = spawn(powershellPath(), trayArgs(), { env: trayEnv(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const lines = [];
+  const exits = [];
+  let err = "";
+  let ended = false;
+  let exitCode = null;
+  const detail = () => err.trim().slice(-400) || void 0;
+  const exit = (code) => {
+    if (ended) return;
+    ended = true;
+    exitCode = code;
+    for (const cb of exits) cb(code, detail());
+  };
+  readline.createInterface({ input: p.stdout }).on("line", (l) => {
+    for (const cb of lines) cb(l.trim());
+  });
+  p.stderr.on("data", (d) => {
+    err = (err + d.toString()).slice(-2e3);
+  });
+  p.on("exit", (code) => exit(code));
+  p.on("error", (e) => {
+    err += e.message;
+    exit(null);
+  });
+  p.stdin.on("error", () => void 0);
+  p.stdin.write(`${TRAY_SCRIPT}
+`);
+  return {
+    write: (l) => {
+      if (!p.stdin.destroyed && p.stdin.writable) p.stdin.write(`${l}
+`);
+    },
+    end: () => {
+      if (!p.stdin.destroyed) p.stdin.end();
+    },
+    kill: () => {
+      p.kill();
+    },
+    onLine: (cb) => {
+      lines.push(cb);
+    },
+    onExit: (cb) => {
+      if (ended) cb(exitCode, detail());
+      else exits.push(cb);
+    }
+  };
+}
+async function loadOpenApp(pwaKit, importModule) {
+  const specs = ["pwa-kit/browser"];
+  if (pwaKit) {
+    const file = path6.join(pwaKit, "dist", "browser", "index.js");
+    specs.push(pathToFileURL2(file).href, file);
+  }
+  for (const spec of specs) {
+    try {
+      const m = await importModule(spec);
+      const openApp = m?.openApp;
+      if (typeof openApp === "function") return (o) => openApp(o);
+    } catch {
+    }
+  }
+  return void 0;
+}
+function checkEntries(entries) {
+  if (!Array.isArray(entries) || entries.length > SERVICE_ENTRY_MAX) {
+    throw new Error(`desktop-kit/service: a service's tray entries are a list of ${SERVICE_ENTRY_MAX} at most`);
+  }
+  const seen = /* @__PURE__ */ new Set();
+  return entries.map((e) => {
+    if (typeof e !== "object" || e === null) throw new Error("desktop-kit/service: a tray entry is an object");
+    if ("sep" in e) return { sep: true };
+    if (typeof e.id !== "string" || !ACTION_ID.test(e.id)) {
+      throw new Error(`desktop-kit/service: the tray entry id ${JSON.stringify(e.id)} is not letters, digits, "_", "." and "-" (40 at most)`);
+    }
+    if (seen.has(e.id)) throw new Error(`desktop-kit/service: two tray entries have the id ${e.id}`);
+    seen.add(e.id);
+    if (typeof e.text !== "string" || !e.text.trim()) throw new Error(`desktop-kit/service: the tray entry ${e.id} has no text`);
+    return { id: e.id, text: e.text.trim(), ...e.checked !== void 0 ? { checked: e.checked === true } : {}, ...e.disabled ? { disabled: true } : {} };
+  });
+}
+var Tray = class {
+  constructor(o) {
+    this.o = o;
+    this.state = readTrayState(o.home);
+    this.platform = o.platform ?? process.platform;
+  }
+  o;
+  setting = { on: false, apps: {} };
+  state;
+  /** app -> service -> what the service has on the menu */
+  svc = /* @__PURE__ */ new Map();
+  hidden = /* @__PURE__ */ new Set();
+  autostart;
+  streams = /* @__PURE__ */ new Map();
+  child;
+  up = false;
+  sent = /* @__PURE__ */ new Map();
+  restarts = 0;
+  startedAt = 0;
+  restartTimer;
+  gaveUp = false;
+  stopped = false;
+  warnedPlatform = false;
+  warnedLauncher = false;
+  launcher;
+  platform;
+  /** Takes the tray setting (at the start and on each reload): the host starts, follows or ends with it. */
+  configure(setting) {
+    const next = setting ?? { on: false, apps: {} };
+    if (next.pwaKit !== this.setting.pwaKit) this.launcher = void 0;
+    const before = this.setting;
+    this.setting = next;
+    for (const app of Object.keys(before.apps)) {
+      if (!this.enabled(app)) {
+        this.sent.delete(app);
+        if (this.up) this.child?.write(asciiJson({ remove: app }));
+        this.closeStreams(app);
+      }
+    }
+    if (!this.shouldRun()) {
+      this.endHost();
+      return;
+    }
+    if (!this.child && !this.restartTimer) {
+      this.gaveUp = false;
+      this.restarts = 0;
+      this.startHost();
+      return;
+    }
+    this.renderAll();
+  }
+  /** Whether the tray has an icon for this app (the switch on, the app named in the setting). */
+  enabled(app) {
+    return this.setting.on && Object.prototype.hasOwnProperty.call(this.setting.apps, app);
+  }
+  /** The menu's Pause timed jobs: the host skips the app's every() and daily() runs while it is checked. */
+  paused(app) {
+    return this.enabled(app) && this.state[app]?.paused === true;
+  }
+  /** The app is quit on this PC (ServiceTray.quit). */
+  quit(app) {
+    return this.enabled(app) && this.state[app]?.quit === true;
+  }
+  /** The app's timed jobs are held back: paused from the menu, or the app is quit. */
+  held(app) {
+    return this.paused(app) || this.quit(app);
+  }
+  /** A service's part of its app's tray (ServiceContext.tray); `release` ends it when the service stops. */
+  forService(app, service, autostart) {
+    let apps = this.svc.get(app);
+    if (!apps) {
+      apps = /* @__PURE__ */ new Map();
+      this.svc.set(app, apps);
+    }
+    const b = { entries: [], windows: [], dead: false };
+    apps.set(service, b);
+    return {
+      setEntries: (entries) => {
+        const list = checkEntries(entries);
+        if (b.dead) return;
+        b.entries = list;
+        this.render(app);
+      },
+      onClick: (cb) => {
+        if (!b.dead) b.click = cb;
+      },
+      notify: (title, text2) => {
+        if (!b.dead) this.notify(app, title, text2);
+      },
+      setStatus: (text2) => {
+        if (b.dead) return;
+        b.status = text2?.trim() || void 0;
+        this.render(app);
+      },
+      windowOpen: () => this.open(app),
+      onWindow: (cb) => {
+        if (!b.dead) b.windows.push(cb);
+      },
+      quit: () => {
+        if (!b.dead) this.quitApp(app, service);
+      },
+      autostart
+    };
+  }
+  /** The service stopped: its entries, status, click and window handlers go. */
+  release(app, service) {
+    const b = this.svc.get(app)?.get(service);
+    if (!b) return;
+    b.dead = true;
+    this.svc.get(app)?.delete(service);
+    this.render(app);
+  }
+  /** A balloon from the app's icon: only while the host draws it (Windows, the icon shown). */
+  notify(app, title, text2) {
+    const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
+    if (!conf || !this.up || !this.child) return;
+    const body = cut(String(text2).trim(), 255);
+    if (!body) {
+      this.o.log.warn(`${app}: no balloon sent: its text is empty`);
+      return;
+    }
+    const line = asciiJson({ notify: { app, title: cut(String(title).trim() || trayName(app, conf), TIP_MAX), text: body } });
+    this.child.write(line);
+  }
+  /** A service's share of its app's count (ServiceContext.setCount). */
+  setCount(app, service, n) {
+    if (!this.enabled(app)) return;
+    this.change(app, (s) => {
+      if (whole(n)) s.services[service] = whole(n);
+      else delete s.services[service];
+    });
+  }
+  addCount(app, service, n) {
+    if (!this.enabled(app)) return;
+    this.setCount(app, service, whole(this.appState(app).services[service]) + Math.floor(Number.isFinite(n) ? n : 0));
+  }
+  /** A page's report. Returns an error for a body that is not a report; actions not of the page's origin are dropped. */
+  report(app, body, origin) {
+    if (typeof body !== "object" || body === null || Array.isArray(body)) return { error: "The body is not a JSON object" };
+    const b = body;
+    for (const k of ["count", "pending"]) {
+      if (b[k] !== void 0 && (typeof b[k] !== "number" || !Number.isFinite(b[k]) || b[k] < 0)) return { error: `${k} is not a number of 0 or more` };
+    }
+    if (b.actions !== void 0 && !Array.isArray(b.actions)) return { error: "actions is not a list" };
+    if (b.status !== void 0 && typeof b.status !== "string") return { error: "status is not a text" };
+    if (b.menu !== void 0 && !isMenu(b.menu)) return { error: `menu is not a list of up to ${MENU_MAX} menu entries` };
+    const actions = Array.isArray(b.actions) ? b.actions.map(readAction).filter((a) => !!a && sameOrigin(a.url, origin)).slice(0, MAX_ACTIONS) : void 0;
+    this.change(app, (s) => {
+      if (b.count !== void 0) {
+        s.page = whole(b.count);
+        s.services = {};
+      }
+      if (b.pending !== void 0) s.pending = whole(b.pending);
+      if (actions) s.actions = actions;
+      if (typeof b.status === "string") {
+        const status = trayStatusText(b.status);
+        if (status) s.status = status;
+        else delete s.status;
+      }
+      if (isMenu(b.menu)) {
+        if (b.menu.length) s.menu = [...b.menu];
+        else delete s.menu;
+      }
+    });
+    return { ok: true };
+  }
+  /**
+   * GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next
+   * close"; its start clears Quit.
+   */
+  connect(app, req, res, headers) {
+    res.writeHead(200, {
+      ...headers,
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      Connection: "keep-alive"
+    });
+    res.write(": open\n\n");
+    let set = this.streams.get(app);
+    if (!set) {
+      set = /* @__PURE__ */ new Set();
+      this.streams.set(app, set);
+    }
+    set.add(res);
+    this.unquit(app, "a window opened");
+    if (set.size === 1) this.tellWindows(app, true);
+    const ping = setInterval(() => {
+      res.write(": ping\n\n");
+    }, PING_MS);
+    let closed = false;
+    const done = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(ping);
+      const s = this.streams.get(app);
+      s?.delete(res);
+      if (s && s.size === 0) {
+        this.streams.delete(app);
+        if (this.hidden.delete(app)) this.render(app);
+        this.tellWindows(app, false);
+      }
+    };
+    req.on("close", done);
+    res.on("close", done);
+  }
+  /** Whether a page of the app has its stream open. */
+  open(app) {
+    return (this.streams.get(app)?.size ?? 0) > 0;
+  }
+  /** A click on the icon (`open`) or on a menu entry. */
+  async click(app, id) {
+    const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
+    if (!conf) return;
+    if (id.startsWith("svc:")) {
+      await this.serviceClick(app, id.slice("svc:".length));
+      return;
+    }
+    if (id === "open" || id === "pending" || id.startsWith("action:")) this.unquit(app, "opened from the tray");
+    if (id === "open" || id === "pending") {
+      await this.launch(app, conf);
+      return;
+    }
+    if (id === "pause") {
+      this.change(app, (s) => {
+        s.paused = !s.paused;
+      });
+      this.o.log.info(`${app}: timed jobs ${this.paused(app) ? "paused" : "running again"}`);
+      return;
+    }
+    if (id === "hide") {
+      this.hidden.add(app);
+      this.render(app);
+      return;
+    }
+    if (id === "autostart") {
+      if (!this.appState(app).menu?.includes("autostart")) return;
+      try {
+        const on = !this.autostartIsOn();
+        await this.startup().set(on);
+        this.o.log.info(`start with Windows ${on ? "on" : "off"} (the service's start at sign-in)`);
+      } catch (err) {
+        this.o.log.error("could not change Start with Windows", err);
+      }
+      this.renderAll();
+      return;
+    }
+    if (id === "quit") {
+      if (!this.appState(app).menu?.includes("quit")) return;
+      this.send(app, { id: "quit" });
+      this.quitApp(app, "its tray menu");
+      return;
+    }
+    if (id.startsWith("action:")) {
+      const action = this.appState(app).actions.find((a) => a.id === id.slice("action:".length));
+      if (!action) return;
+      if (this.open(app)) {
+        this.send(app, { id: action.id, url: action.url });
+        await this.launch(app, conf);
+      } else {
+        await this.launch(app, conf, [`--app-launch-url-for-shortcuts-menu-item=${action.url}`]);
+      }
+    }
+  }
+  /** What `tray status` and the cases read. */
+  status() {
+    const apps = {};
+    for (const app of Object.keys(this.setting.apps)) {
+      const s = this.appState(app);
+      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, quit: s.quit, hidden: this.hidden.has(app), open: this.open(app) };
+    }
+    return { on: this.setting.on, drawing: this.up, apps };
+  }
+  /** The view of an app's icon as it is now (undefined when the tray has none for it). */
+  view(app) {
+    const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
+    if (!conf) return void 0;
+    const s = this.appState(app);
+    const entries = {};
+    const statuses = [];
+    for (const [service, b] of [...this.svc.get(app) ?? []].sort(([a], [z]) => a < z ? -1 : a > z ? 1 : 0)) {
+      if (b.entries.length) entries[service] = b.entries;
+      if (b.status) statuses.push(b.status);
+    }
+    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join("; ") || void 0, s.menu?.includes("autostart") ? this.autostartIsOn() : false);
+  }
+  async stop() {
+    this.stopped = true;
+    for (const app of [...this.streams.keys()]) this.closeStreams(app);
+    const child = this.child;
+    this.endHost();
+    if (child) {
+      await new Promise((resolve) => {
+        const t = setTimeout(() => {
+          try {
+            child.kill();
+          } catch {
+          }
+          resolve();
+        }, 3e3);
+        child.onExit(() => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+    }
+  }
+  // ---- inside ----
+  shouldRun() {
+    if (this.stopped || !this.setting.on || Object.keys(this.setting.apps).length === 0) return false;
+    if (this.platform !== "win32") {
+      if (!this.warnedPlatform) this.o.log.info(`the tray draws on Windows only; none on ${this.platform}`);
+      this.warnedPlatform = true;
+      return false;
+    }
+    return true;
+  }
+  /** A click on a service's entry (`<service>:<entry id>`); ignored while the app is quit (the entries are hidden then). */
+  async serviceClick(app, rest) {
+    if (this.quit(app)) return;
+    const i = rest.indexOf(":");
+    const service = rest.slice(0, i);
+    const entry = rest.slice(i + 1);
+    const b = i > 0 ? this.svc.get(app)?.get(service) : void 0;
+    if (!b?.click || !b.entries.some((e) => "id" in e && e.id === entry)) return;
+    try {
+      await b.click(entry);
+    } catch (err) {
+      this.o.log.error(`${service}: the tray entry ${entry} failed`, err);
+    }
+  }
+  quitApp(app, service) {
+    if (!this.enabled(app) || this.appState(app).quit) return;
+    this.change(app, (s) => {
+      s.quit = true;
+    });
+    this.o.log.info(`${app}: quit by ${service}; its timed jobs are held until it is opened from the tray or a window opens`);
+  }
+  unquit(app, why) {
+    if (!this.appState(app).quit) return;
+    this.change(app, (s) => {
+      s.quit = false;
+    });
+    this.o.log.info(`${app}: running again (${why})`);
+  }
+  tellWindows(app, open) {
+    for (const [service, b] of this.svc.get(app) ?? []) {
+      for (const cb of b.windows) {
+        try {
+          cb(open);
+        } catch (err) {
+          this.o.log.error(`${service}: its window handler failed`, err);
+        }
+      }
+    }
+  }
+  appState(app) {
+    return this.state[app] ??= emptyTrayState();
+  }
+  startup() {
+    return this.autostart ??= this.o.autostart ?? hostAutostart(serviceBin());
+  }
+  /** Whether the service starts at sign-in now (the check mark of Start with Windows). */
+  autostartIsOn() {
+    try {
+      return this.startup().get();
+    } catch {
+      return false;
+    }
+  }
+  /** An `action` event to every open page of the app. */
+  send(app, data) {
+    const event = `event: action
+data: ${JSON.stringify(data)}
+
+`;
+    for (const res of this.streams.get(app) ?? []) res.write(event);
+  }
+  change(app, fn) {
+    const s = this.appState(app);
+    const before = trayCount(s);
+    fn(s);
+    if (trayCount(s) > before) this.hidden.delete(app);
+    this.save();
+    this.render(app);
+  }
+  save() {
+    try {
+      fs6.mkdirSync(this.o.home, { recursive: true });
+      writeFileAtomicSync(path6.join(this.o.home, TRAY_STATE_FILE), `${JSON.stringify({ apps: this.state }, null, 2)}
+`);
+    } catch (err) {
+      this.o.log.error("could not keep the tray counts", err);
+    }
+  }
+  render(app) {
+    if (!this.up || !this.child) return;
+    const v = this.view(app);
+    if (!v) return;
+    const line = asciiJson({ set: v });
+    if (this.sent.get(app) === line) return;
+    this.sent.set(app, line);
+    this.child.write(line);
+  }
+  renderAll() {
+    for (const app of Object.keys(this.setting.apps)) this.render(app);
+  }
+  closeStreams(app) {
+    for (const res of this.streams.get(app) ?? []) res.end();
+    this.streams.delete(app);
+  }
+  startHost() {
+    this.restartTimer = void 0;
+    if (!this.shouldRun()) return;
+    let child;
+    try {
+      child = (this.o.spawn ?? spawnTrayHost)();
+    } catch (err) {
+      this.o.log.error("could not start the tray host", err);
+      this.gaveUp = true;
+      return;
+    }
+    this.child = child;
+    this.up = false;
+    this.sent.clear();
+    this.startedAt = Date.now();
+    child.onLine((l) => {
+      this.line(child, l);
+    });
+    child.onExit((code, detail) => {
+      this.exited(child, code, detail);
+    });
+  }
+  line(child, l) {
+    if (child !== this.child) return;
+    if (l === "ready") {
+      child.write(asciiJson({ pid: this.o.pid ?? process.pid }));
+      return;
+    }
+    let m;
+    try {
+      m = JSON.parse(l);
+    } catch {
+      return;
+    }
+    if (typeof m !== "object" || m === null) return;
+    if (m.up === true) {
+      this.up = true;
+      this.o.log.info("the tray is up");
+      this.renderAll();
+      return;
+    }
+    if (typeof m.click === "string" && typeof m.app === "string") {
+      this.click(m.app, m.click).catch((err) => {
+        this.o.log.error("a tray click failed", err);
+      });
+      return;
+    }
+    if (m.readded === true) {
+      this.o.log.info("the taskbar started again: the tray icons were added again");
+      return;
+    }
+    if (typeof m.error === "string") this.o.log.warn(`the tray host failed: ${m.error}`);
+  }
+  exited(child, code, detail) {
+    if (child !== this.child) return;
+    this.child = void 0;
+    this.up = false;
+    this.sent.clear();
+    if (!this.shouldRun()) return;
+    if (Date.now() - this.startedAt > TRAY_STABLE_MS) this.restarts = 0;
+    if (this.restarts >= TRAY_RESTARTS) {
+      this.gaveUp = true;
+      this.o.log.error(`the tray host ended (${code ?? "no code"}${detail ? `: ${detail}` : ""}) ${TRAY_RESTARTS + 1} times; no tray until the service is reloaded`);
+      return;
+    }
+    this.restarts++;
+    this.o.log.warn(`the tray host ended (${code ?? "no code"}${detail ? `: ${detail}` : ""}); started again`);
+    this.restartTimer = setTimeout(() => {
+      this.startHost();
+    }, this.o.restartDelayMs ?? TRAY_RESTART_DELAY_MS);
+  }
+  endHost() {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = void 0;
+    }
+    const child = this.child;
+    this.child = void 0;
+    this.up = false;
+    this.sent.clear();
+    if (!child) return;
+    try {
+      child.write(asciiJson({ exit: true }));
+      child.end();
+    } catch {
+    }
+  }
+  async launch(app, conf, extraArgs) {
+    let open = this.o.openApp;
+    if (!open) {
+      this.launcher ??= loadOpenApp(this.setting.pwaKit, this.o.importModule ?? ((spec) => import(spec)));
+      open = await this.launcher;
+    }
+    if (!open) {
+      if (!this.warnedLauncher) {
+        this.o.log.warn(`could not open ${app}: pwa-kit/browser does not load here (install pwa-kit next to desktop-kit, or name its folder with "tray pwa-kit <folder>"); the tray stays`);
+      }
+      this.warnedLauncher = true;
+      return;
+    }
+    try {
+      await open({ appId: conf.appId, ...extraArgs ? { extraArgs } : {} });
+    } catch (err) {
+      this.o.log.error(`could not open ${app}`, err);
+    }
+  }
+};
+function sameOrigin(url, origin) {
+  try {
+    const u = new URL(url);
+    if (origin) return u.origin === origin;
+    return u.protocol === "https:" || u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost");
+  } catch {
+    return false;
+  }
+}
+async function readJsonBody(req, max = 16 * 1024) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > max) throw Object.assign(new Error("The body is too large"), { status: 413 });
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "null");
+  } catch {
+    throw Object.assign(new Error("The body is not JSON"), { status: 400 });
+  }
+}
+
+// src/service/host.ts
+var CONTROL_HEADER = "x-desktop-kit-control";
+var active = (s) => s.state === "starting" || s.state === "running";
+function sendJson(res, status, body, extra = {}, head = false) {
+  const text2 = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    ...extra,
+    "Content-Length": String(Buffer.byteLength(text2))
+  });
+  res.end(head ? void 0 : text2);
+}
+var sameToken = (given, token) => {
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+async function withTimeout(p, ms) {
+  let t;
+  try {
+    await Promise.race([Promise.resolve(p), new Promise((_, reject) => {
+      t = setTimeout(() => reject(new Error(`did not stop within ${ms} ms`)), ms);
+    })]);
+  } finally {
+    clearTimeout(t);
+  }
+}
+async function importFile(file) {
+  const { mtimeMs } = fs7.statSync(file);
+  return import(`${pathToFileURL3(file).href}?v=${Math.round(mtimeMs)}`);
+}
+async function startServiceHost(o = {}) {
+  assertNoInspector(o.execArgv, o.nodeOptions);
+  const bindHost = o.host ?? LOOPBACK;
+  assertLoopbackHost(bindHost);
+  const home = path7.resolve(o.home ?? serviceHome());
+  const log = o.log ?? fileLogger(path7.join(home, "logs", "service.log"));
+  const now = o.now ?? (() => /* @__PURE__ */ new Date());
+  const version = o.version ?? "0.0.0";
+  const stopTimeoutMs = o.stopTimeoutMs ?? 1e4;
+  const dailyCheckMs = o.dailyCheckMs ?? 3e4;
+  const leasedEveryMinMs = o.leasedEveryMinMs ?? 6e4;
+  const importModule = o.importModule ?? importFile;
+  let settings = loadSettings(home, (m) => log.warn(m));
+  const machine = settings.machine;
+  const inline = /* @__PURE__ */ new Map();
+  for (const d of o.definitions ?? []) {
+    assertDefinition(d);
+    if (inline.has(d.name)) throw new Error(`desktop-kit/service: two definitions are named ${d.name}`);
+    inline.set(d.name, d);
+  }
+  const leaseContext = { machine, log: log.child("lease"), dataDir: path7.join(home, "lease") };
+  let leaseSetting = JSON.stringify(settings.lease);
+  let lease = failClosed(o.lease ?? await leaseFromSetting(settings.lease, leaseContext), log);
+  let unsubscribe = () => {
+  };
+  let leasedApps = /* @__PURE__ */ new Set();
+  const slots = /* @__PURE__ */ new Map();
+  const startedAt = now();
+  const token = randomBytes2(32).toString("base64url");
+  let port = 0;
+  let stopping = false;
+  const autostart = o.autostart ?? {
+    get: () => false,
+    set: () => {
+      throw new Error("this host has no autostart");
+    }
+  };
+  const tray = new Tray({ autostart, ...o.tray || {}, home, log: log.child("tray") });
+  const trayOn = o.tray !== false;
+  let queue = Promise.resolve();
+  const enqueue = (fn) => {
+    const p = queue.then(fn);
+    queue = p.then(() => void 0, () => void 0);
+    return p;
+  };
+  const setState = (slot, state, error) => {
+    if (slot.state !== state) slot.since = now().getTime();
+    slot.state = state;
+    slot.error = error;
+    if (state !== "starting" && state !== "running") slot.note = void 0;
+  };
+  const loadDefinition = async (name) => {
+    const own = inline.get(name);
+    if (own) return own;
+    const file = settings.services[name]?.module;
+    if (!file) throw new Error(`the service ${name} has no module registered on this machine`);
+    const def = definitionOf(await importModule(file));
+    if (def.name !== name) throw new Error(`the module registered as ${name} defines the service ${def.name}`);
+    return def;
+  };
+  const context = (slot, def, signal) => {
+    const slog = log.child(def.name);
+    const dataDir = path7.join(home, "data", def.name);
+    fs7.mkdirSync(dataDir, { recursive: true });
+    const appDataDir = path7.join(home, "apps", def.app);
+    fs7.mkdirSync(appDataDir, { recursive: true });
+    const dailyFile = path7.join(dataDir, ".daily.json");
+    const track = (t) => {
+      slot.timers.add(t);
+      return t;
+    };
+    const leased = def.kind === "leased";
+    const jobNames = /* @__PURE__ */ new Set();
+    const nameJob = (given, fallback) => {
+      let jobName = given ?? fallback;
+      if (!NAME.test(jobName)) throw new Error(`desktop-kit/service: the job name ${JSON.stringify(jobName)} is not lower case letters, digits and hyphens`);
+      if (jobNames.has(jobName)) {
+        if (given !== void 0) throw new Error(`desktop-kit/service: ${def.name} has two jobs named ${jobName}`);
+        let i = 2;
+        while (jobNames.has(`${fallback}-${i}`)) i++;
+        jobName = `${fallback}-${i}`;
+      }
+      jobNames.add(jobName);
+      return jobName;
+    };
+    const claim = async (runJob, runSlot, warned) => {
+      try {
+        const mine = await lease.claimRun(def.app, runJob, runSlot);
+        warned.on = false;
+        return mine;
+      } catch (err) {
+        if (!warned.on) slog.warn(`${runJob} ${runSlot} could not be claimed through the lease (${publicMessage(err)}); not run, tried again later`);
+        warned.on = true;
+        return void 0;
+      }
+    };
+    const finish = async (runJob, runSlot, ok) => {
+      try {
+        await lease.finishRun?.(def.app, runJob, runSlot, ok);
+      } catch (err) {
+        slog.error(`the end of ${runJob} ${runSlot} could not be written`, err);
+      }
+    };
+    return {
+      name: def.name,
+      app: def.app,
+      kind: def.kind,
+      machine: { ...machine },
+      log: slog,
+      signal,
+      dataDir,
+      status(note) {
+        if (signal.aborted) return;
+        slot.note = typeof note === "string" && note.trim() ? publicMessage(note) : void 0;
+      },
+      appDataDir,
+      get hostUrl() {
+        return `http://${LOOPBACK}:${port}`;
+      },
+      tray: tray.forService(def.app, def.name, autostart),
+      setCount: (n) => {
+        tray.setCount(def.app, def.name, n);
+      },
+      addCount: (n) => {
+        tray.addCount(def.app, def.name, n);
+      },
+      every(ms, job, options) {
+        if (!Number.isFinite(ms) || ms < 1e3) throw new Error("desktop-kit/service: every() runs at most once a second");
+        if (leased && ms < leasedEveryMinMs) {
+          throw new Error(`desktop-kit/service: a leased service's every() runs at most once every ${leasedEveryMinMs / 1e3} s (each run is claimed through the lease)`);
+        }
+        const jobName = nameJob(options?.name, `every-${Math.round(ms)}`);
+        let busy = false;
+        if (!leased) {
+          const run = async () => {
+            if (busy || signal.aborted || tray.held(def.app)) return;
+            busy = true;
+            try {
+              await job(signal);
+            } catch (err) {
+              slog.error("a timed job failed", err);
+            } finally {
+              busy = false;
+            }
+          };
+          track(setInterval(() => {
+            void run();
+          }, ms));
+          return;
+        }
+        const runJob = `${def.name}.${jobName}`;
+        const warned = { on: false };
+        const offset = Math.min(1e3, Math.floor(ms / 20));
+        const tick = async () => {
+          if (signal.aborted) return;
+          const t = now().getTime();
+          later2(Math.floor(t / ms) * ms + ms - t + offset);
+          if (busy || !lease.state(def.app).holds || tray.held(def.app)) return;
+          busy = true;
+          try {
+            const runSlot = new Date(Math.floor(t / ms) * ms).toISOString().replace(/:/g, "");
+            if (await claim(runJob, runSlot, warned) !== true) return;
+            let ok = false;
+            try {
+              await job(signal);
+              ok = true;
+            } catch (err) {
+              slog.error(`${jobName} ${runSlot} failed`, err);
+            }
+            await finish(runJob, runSlot, ok);
+          } finally {
+            busy = false;
+          }
+        };
+        const later2 = (delay) => {
+          const timer = setTimeout(() => {
+            slot.timers.delete(timer);
+            void tick();
+          }, delay);
+          track(timer);
+        };
+        const t0 = now().getTime();
+        later2(Math.floor(t0 / ms) * ms + ms - t0 + offset);
+      },
+      daily(at, job, options) {
+        assertTimeOfDay(at);
+        const jobName = nameJob(options?.name, `daily-${at.replace(":", "")}`);
+        const runJob = `${def.name}.${jobName}`;
+        const warned = { on: false };
+        let busy = false;
+        const check = async () => {
+          if (busy || signal.aborted) return;
+          let last = {};
+          try {
+            last = JSON.parse(fs7.readFileSync(dailyFile, "utf8"));
+          } catch {
+          }
+          const day = dueDay(now(), at, last[jobName]);
+          if (!day || tray.held(def.app)) return;
+          busy = true;
+          try {
+            if (leased) {
+              if (!lease.state(def.app).holds) return;
+              const mine = await claim(runJob, day, warned);
+              if (mine === void 0) return;
+              if (!mine) {
+                slog.info(`${jobName} for ${day} is run by another machine`);
+                last[jobName] = day;
+                writeFileAtomicSync(dailyFile, JSON.stringify(last));
+                return;
+              }
+            }
+            last[jobName] = day;
+            writeFileAtomicSync(dailyFile, JSON.stringify(last));
+            slog.info(`${jobName} for ${day} started`);
+            let ok = false;
+            try {
+              await job(signal);
+              ok = true;
+              slog.info(`${jobName} for ${day} done`);
+            } catch (err) {
+              slog.error(`${jobName} failed`, err);
+            }
+            if (leased) await finish(runJob, day, ok);
+          } catch (err) {
+            slog.error(`${jobName} failed`, err);
+          } finally {
+            busy = false;
+          }
+        };
+        track(setTimeout(() => {
+          void check();
+        }, Math.min(1e3, dailyCheckMs)));
+        track(setInterval(() => {
+          void check();
+        }, dailyCheckMs));
+      }
+    };
+  };
+  const startSlot = async (slot) => {
+    const def = slot.def;
+    setState(slot, "starting");
+    const abort = new AbortController();
+    slot.abort = abort;
+    try {
+      const running = await def.start(context(slot, def, abort.signal));
+      slot.running = running ?? {};
+      setState(slot, "running");
+      log.info(`started ${def.name} (${def.kind}, ${def.app})`);
+    } catch (err) {
+      abort.abort();
+      for (const t of slot.timers) clearInterval(t);
+      slot.timers.clear();
+      slot.running = void 0;
+      tray.release(def.app, def.name);
+      setState(slot, "failed", publicMessage(err));
+      log.error(`${def.name} failed to start`, err);
+    }
+  };
+  const stopSlot = async (slot, next) => {
+    if (!active(slot)) {
+      setState(slot, next);
+      return;
+    }
+    setState(slot, "stopping");
+    slot.abort?.abort();
+    for (const t of slot.timers) clearInterval(t);
+    slot.timers.clear();
+    try {
+      await withTimeout(slot.running?.stop?.(), stopTimeoutMs);
+    } catch (err) {
+      log.error(`${slot.name} did not stop cleanly`, err);
+    }
+    slot.running = void 0;
+    if (slot.def) tray.release(slot.def.app, slot.name);
+    setState(slot, next);
+    log.info(`stopped ${slot.name}${next === "waiting" ? " (the lease is held elsewhere)" : ""}`);
+  };
+  const reconcile = async () => {
+    if (stopping) return;
+    const names = /* @__PURE__ */ new Set([...Object.keys(settings.services), ...inline.keys()]);
+    for (const [name, slot] of slots) {
+      if (!names.has(name)) {
+        await stopSlot(slot, "off");
+        slots.delete(name);
+      }
+    }
+    const wanted = /* @__PURE__ */ new Set();
+    for (const name of [...names].sort()) {
+      let slot = slots.get(name);
+      if (!slot) {
+        slot = { name, state: "off", since: now().getTime(), timers: /* @__PURE__ */ new Set() };
+        slots.set(name, slot);
+      }
+      if (!isOn(settings, name)) {
+        await stopSlot(slot, "off");
+        continue;
+      }
+      if (slot.state === "failed") continue;
+      if (slot.def && slot.module !== settings.services[name]?.module && !inline.has(name)) {
+        await stopSlot(slot, "off");
+        slot.def = void 0;
+      }
+      if (!slot.def) {
+        try {
+          slot.def = await loadDefinition(name);
+          slot.module = settings.services[name]?.module;
+        } catch (err) {
+          setState(slot, "failed", publicMessage(err));
+          log.error(`${name} could not be loaded`, err);
+          continue;
+        }
+      }
+      const def = slot.def;
+      if (def.kind === "local") {
+        if (!active(slot)) await startSlot(slot);
+        continue;
+      }
+      wanted.add(def.app);
+      lease.want(def.app);
+      if (lease.state(def.app).holds) {
+        if (!active(slot)) await startSlot(slot);
+      } else {
+        await stopSlot(slot, "waiting");
+      }
+    }
+    for (const app of leasedApps) if (!wanted.has(app)) await lease.release(app);
+    leasedApps = wanted;
+  };
+  const subscribe = () => {
+    unsubscribe = lease.onChange(() => stopping ? void 0 : enqueue(reconcile).catch((err) => log.error("could not follow the lease", err)));
+  };
+  const reload = () => enqueue(async () => {
+    if (stopping) return;
+    settings = loadSettings(home, (m) => log.warn(m));
+    for (const slot of slots.values()) {
+      if (slot.state === "failed") {
+        setState(slot, "off");
+        slot.def = void 0;
+      }
+    }
+    const next = JSON.stringify(settings.lease);
+    if (!o.lease && next !== leaseSetting) {
+      for (const slot of slots.values()) if (slot.def?.kind === "leased") await stopSlot(slot, "waiting");
+      for (const app of leasedApps) await lease.release(app);
+      leasedApps = /* @__PURE__ */ new Set();
+      unsubscribe();
+      await lease.close();
+      lease = failClosed(await leaseFromSetting(settings.lease, leaseContext), log);
+      leaseSetting = next;
+      subscribe();
+      log.info(`the lease is now ${lease.mode}`);
+    }
+    if (settings.port !== port && o.port === void 0) log.warn(`the port changed to ${settings.port}: it takes effect when the service restarts`);
+    tray.configure(trayOn ? settings.tray : void 0);
+    await reconcile();
+    log.info("settings reloaded");
+  });
+  const viewLease = (s) => ({
+    holds: s.holds,
+    ...s.holder ? { holder: { id: s.holder.id, name: s.holder.name } } : {},
+    ...s.expiresAt !== void 0 ? { expiresAt: new Date(s.expiresAt).toISOString() } : {},
+    ...s.role ? { role: s.role } : {}
+  });
+  const health = (app) => {
+    const apps = {};
+    for (const a of [...leasedApps].sort()) apps[a] = viewLease(lease.state(a));
+    const services = [...slots.values()].sort((a, b) => a.name.localeCompare(b.name)).map((s) => {
+      const entry = settings.services[s.name];
+      const out = { name: s.name, state: s.state, since: new Date(s.since).toISOString() };
+      const appName = s.def?.app ?? entry?.app;
+      const kind = s.def?.kind ?? entry?.kind;
+      if (appName) out.app = appName;
+      if (kind) out.kind = kind;
+      if (s.error) out.error = s.error;
+      if (s.note) out.note = s.note;
+      return out;
+    });
+    const h = {
+      ok: true,
+      service: "desktop-kit-service",
+      version,
+      machine: { id: machine.id, name: machine.name },
+      startedAt: startedAt.toISOString(),
+      lease: { mode: lease.mode, ...lease.preferred ? { preferred: true } : {}, apps },
+      services
+    };
+    if (app) {
+      const s = viewLease(lease.state(app));
+      apps[app] = s;
+      h.app = {
+        name: app,
+        holdsLease: s.holds,
+        ...s.holder ? { holder: s.holder } : {},
+        ...s.expiresAt ? { expiresAt: s.expiresAt } : {},
+        ...s.role ? { role: s.role } : {}
+      };
+    }
+    return h;
+  };
+  const controlFile = path7.join(home, CONTROL_FILE);
+  let stoppedResolve;
+  const stopped = new Promise((r) => {
+    stoppedResolve = r;
+  });
+  let stopPromise;
+  const stop = () => {
+    stopPromise ??= (async () => {
+      await enqueue(async () => {
+        stopping = true;
+        unsubscribe();
+        for (const slot of slots.values()) await stopSlot(slot, "off");
+        for (const app of leasedApps) await lease.release(app);
+        leasedApps = /* @__PURE__ */ new Set();
+      });
+      await lease.close();
+      await tray.stop();
+      try {
+        const c = JSON.parse(fs7.readFileSync(controlFile, "utf8"));
+        if (c.token === token) fs7.rmSync(controlFile, { force: true });
+      } catch {
+      }
+      await new Promise((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      });
+      log.info("stopped");
+      stoppedResolve();
+    })();
+    return stopPromise;
+  };
+  const control = async (req, res, url) => {
+    if (req.headers.origin !== void 0 || req.headers["sec-fetch-site"] !== void 0 || !sameToken(req.headers[CONTROL_HEADER], token)) {
+      sendJson(res, 403, { error: "Not allowed" });
+      return;
+    }
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "Method not allowed" }, { Allow: "POST" });
+      return;
+    }
+    if (url.pathname === "/control/stop") {
+      sendJson(res, 200, { ok: true, stopping: true });
+      setImmediate(() => {
+        stop().then(() => o.onStopped?.(), (err) => log.error("could not stop", err));
+      });
+      return;
+    }
+    if (url.pathname === "/control/reload") {
+      await reload();
+      sendJson(res, 200, { ok: true, services: health().services });
+      return;
+    }
+    sendJson(res, 404, { error: "Not found" });
+  };
+  const serviceRoute = (req, res, name, rest, url, cors) => {
+    const slot = slots.get(name);
+    if (!slot) {
+      sendJson(res, 404, { error: "No such service" }, cors);
+      return;
+    }
+    if (slot.state !== "running") {
+      sendJson(res, 503, { error: "Service not running", state: slot.state }, cors);
+      return;
+    }
+    const handler = slot.running?.http;
+    if (!handler) {
+      sendJson(res, 404, { error: "Not found" }, cors);
+      return;
+    }
+    for (const [k, v] of Object.entries(cors)) res.setHeader(k, v);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    req.url = `${rest || "/"}${url.search}`;
+    let finished = false;
+    const done = (err) => {
+      if (finished) return;
+      finished = true;
+      if (res.headersSent) {
+        if (err) log.error(`${name} failed a request`, err);
+        res.end();
+        return;
+      }
+      if (err) {
+        log.error(`${name} failed a request`, err);
+        sendJson(res, 500, { error: "Server error" });
+      } else sendJson(res, 404, { error: "Not found" });
+    };
+    try {
+      const out = handler(req, res, done);
+      Promise.resolve(out).catch((err) => {
+        done(err ?? new Error("failed"));
+      });
+    } catch (err) {
+      done(err ?? new Error("failed"));
+    }
+  };
+  const trayRoute = async (req, res, app, events, origin, cors) => {
+    if (!NAME.test(app) || !tray.enabled(app)) {
+      sendJson(res, 404, { error: "No tray for this app" }, cors);
+      return;
+    }
+    if (events) {
+      if (req.method !== "GET") {
+        sendJson(res, 405, { error: "Method not allowed" }, { ...cors, Allow: "GET" });
+        return;
+      }
+      tray.connect(app, req, res, cors);
+      return;
+    }
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "Method not allowed" }, { ...cors, Allow: "POST" });
+      return;
+    }
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJson(res, err.status ?? 400, { error: err.message }, cors);
+      return;
+    }
+    const r = tray.report(app, body, origin);
+    if ("error" in r) {
+      sendJson(res, 400, r, cors);
+      return;
+    }
+    sendJson(res, 200, r, cors);
+  };
+  const handle = async (req, res) => {
+    const check = checkRequest(req, port, settings.origins);
+    if (!check.ok) {
+      sendJson(res, check.status, { error: check.reason });
+      return;
+    }
+    const url = new URL(req.url ?? "/", `http://${LOOPBACK}`);
+    const isControl = url.pathname.startsWith("/control/");
+    if (req.method === "OPTIONS") {
+      if (!check.origin) {
+        res.writeHead(204, { Allow: "GET, HEAD, POST, OPTIONS", "Content-Length": "0" });
+        res.end();
+        return;
+      }
+      const headers = isControl ? null : preflightHeaders(req, check.origin);
+      if (!headers) {
+        sendJson(res, 403, { error: "Not allowed" });
+        return;
+      }
+      res.writeHead(204, { ...headers, "Content-Length": "0" });
+      res.end();
+      return;
+    }
+    const cors = corsHeaders(check.origin);
+    if (url.pathname === "/health") {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        sendJson(res, 405, { error: "Method not allowed" }, { ...cors, Allow: "GET, HEAD" });
+        return;
+      }
+      const app = url.searchParams.get("app") ?? void 0;
+      if (app !== void 0 && !NAME.test(app)) {
+        sendJson(res, 400, { error: "Bad app name" }, cors);
+        return;
+      }
+      sendJson(res, 200, health(app), cors, req.method === "HEAD");
+      return;
+    }
+    if (isControl) {
+      await control(req, res, url);
+      return;
+    }
+    const t = /^\/tray\/([^/]+)(\/events)?$/.exec(url.pathname);
+    if (t) {
+      await trayRoute(req, res, t[1], !!t[2], check.origin, cors);
+      return;
+    }
+    const m = /^\/services\/([^/]+)(\/.*)?$/.exec(url.pathname);
+    if (m && NAME.test(m[1])) {
+      serviceRoute(req, res, m[1], m[2] ?? "/", url, cors);
+      return;
+    }
+    sendJson(res, 404, { error: "Not found" }, cors);
+  };
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      log.error("a request failed", err);
+      if (!res.headersSent) sendJson(res, 500, { error: "Server error" });
+      else res.end();
+    });
+  });
+  server.requestTimeout = 0;
+  server.timeout = 0;
+  try {
+    port = (await listenLoopback(server, o.port ?? settings.port, bindHost)).port;
+  } catch (err) {
+    await lease.close();
+    throw err;
+  }
+  if (o.control !== false) {
+    const info = { pid: process.pid, port, token, startedAt: startedAt.toISOString(), version };
+    writeFileAtomicSync(controlFile, `${JSON.stringify(info, null, 2)}
+`);
+  }
+  tray.configure(trayOn ? settings.tray : void 0);
+  subscribe();
+  await enqueue(reconcile);
+  log.info(`listening on http://${LOOPBACK}:${port} as ${machine.name}, lease ${lease.mode}`);
+  return {
+    home,
+    get port() {
+      return port;
+    },
+    get url() {
+      return `http://${LOOPBACK}:${port}`;
+    },
+    server,
+    health,
+    stateOf: (name) => slots.get(name)?.state,
+    reload,
+    stop,
+    stopped,
+    tray
+  };
+}
+function readControl(home) {
+  try {
+    const c = JSON.parse(fs7.readFileSync(path7.join(home, CONTROL_FILE), "utf8"));
+    if (typeof c.port !== "number" || typeof c.token !== "string" || typeof c.pid !== "number") return null;
+    return c;
+  } catch {
+    return null;
+  }
+}
+
+// src/service/firestore-copy.ts
+import fs8 from "fs";
+import path8 from "path";
+
+// src/sync/config.ts
+var DEFAULT_DATABASE = "(default)";
+var sameStore = (a, b) => a.projectId === b.projectId && a.databaseId === b.databaseId;
+var isFirebaseUid = (uid) => typeof uid === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(uid) && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(uid);
+var storeFolder = (store) => `${store.projectId}~${store.databaseId === DEFAULT_DATABASE ? "default" : store.databaseId}`;
+
+// src/sync/writes.ts
+function isDocPath(path12) {
+  const parts = path12.split("/");
+  return parts.length >= 2 && parts.length % 2 === 0 && parts.every((p) => p.length > 0 && p !== "." && p !== "..");
+}
+function isCollectionPath(path12) {
+  const parts = path12.split("/");
+  return parts.length % 2 === 1 && parts.every((p) => p.length > 0 && p !== "." && p !== "..");
+}
+
+// src/sync/copy.ts
+var COPY_FORMAT = "desktop-kit/sync-copy";
+var emptyCopy = () => ({ format: COPY_FORMAT, version: 1, source: null, takenAt: (/* @__PURE__ */ new Date(0)).toISOString(), collections: {} });
+function isSyncCopy(raw) {
+  if (!raw || typeof raw !== "object") return false;
+  const c = raw;
+  if (c.format !== COPY_FORMAT || c.version !== 1 || typeof c.takenAt !== "string") return false;
+  if (c.source !== null && !(c.source && typeof c.source.projectId === "string" && typeof c.source.databaseId === "string" && typeof c.source.uid === "string")) return false;
+  if (!c.collections || typeof c.collections !== "object" || Array.isArray(c.collections)) return false;
+  return Object.entries(c.collections).every(
+    ([path12, docs]) => isCollectionPath(path12) && !!docs && typeof docs === "object" && !Array.isArray(docs) && Object.values(docs).every((d) => !!d && typeof d === "object" && !Array.isArray(d))
+  );
+}
+var countCopy = (copy) => Object.values(copy.collections).reduce((n, docs) => n + Object.keys(docs).length, 0);
+var pathsOf = (copy) => Object.entries(copy.collections).flatMap(([coll, docs]) => Object.keys(docs).map((id) => `${coll}/${id}`));
+
+// src/service/firestore-copy.ts
+var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function bodyProblem(err) {
+  if (err instanceof SyntaxError) return "not JSON";
+  if (err instanceof Error && err.name === "TimeoutError") return "timed out";
+  const code = err instanceof Error && isObject2(err.cause) && typeof err.cause.code === "string" ? ` ${err.cause.code}` : "";
+  return `the read broke off${code}`;
+}
+function keyProjectId(file) {
+  try {
+    return readServiceAccountKey(file).project_id;
+  } catch {
+    return void 0;
+  }
+}
+function leaseFirestoreOf(ctx, o = {}) {
+  const { keyFileVariable, env = process.env, ...tokenOptions } = o;
+  const named = keyFileVariable ? env[keyFileVariable]?.trim() : void 0;
+  let app;
+  try {
+    const settings = parseSettings(JSON.parse(fs8.readFileSync(settingsFile(path8.resolve(ctx.dataDir, "..", "..")), "utf8")));
+    app = isFirestoreLease(settings.lease) ? settings.lease.firestore.apps[ctx.app] : void 0;
+  } catch {
+  }
+  if (named) {
+    const projectId = app?.projectId ?? keyProjectId(named);
+    if (!projectId) return null;
+    const tokenOf = serviceAccountToken(named, tokenOptions);
+    const token = () => tokenOf().catch((err) => {
+      throw new Error(`${keyFileVariable}: ${publicMessage(err)}`, { cause: err });
+    });
+    return { projectId, databaseId: app?.databaseId ?? "(default)", token };
+  }
+  if (!app) return null;
+  return { projectId: app.projectId, databaseId: app.databaseId ?? "(default)", token: serviceAccountToken(app.keyFile, tokenOptions) };
+}
+function timestampParts(text2) {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(text2);
+  const ms = m ? Date.parse(`${m[1]}${m[3]}`) : Number.NaN;
+  if (!m || Number.isNaN(ms)) throw new Error(`Firestore answered a time the copy cannot read: ${JSON.stringify(text2)}`);
+  return [Math.floor(ms / 1e3), Number((m[2] ?? "").padEnd(9, "0"))];
+}
+function timestampText([seconds, nanos]) {
+  return `${new Date(seconds * 1e3).toISOString().slice(0, 19)}.${String(nanos).padStart(9, "0")}Z`;
+}
+function docPathOf(name) {
+  const i = name.indexOf("/documents/");
+  if (i < 0) throw new Error(`Firestore answered a document name the copy cannot read: ${JSON.stringify(name)}`);
+  return name.slice(i + "/documents/".length);
+}
+function restToPlain(value) {
+  if (!isObject2(value)) throw new Error("Firestore answered a value the copy cannot read");
+  if ("nullValue" in value) return null;
+  if ("booleanValue" in value) return value.booleanValue === true;
+  if ("integerValue" in value) return Number(value.integerValue);
+  if ("doubleValue" in value) return Number(value.doubleValue);
+  if ("stringValue" in value) return String(value.stringValue);
+  if ("timestampValue" in value) return { $ts: timestampParts(String(value.timestampValue)) };
+  if ("referenceValue" in value) return { $ref: docPathOf(String(value.referenceValue)) };
+  if ("bytesValue" in value) return { $bytes: String(value.bytesValue) };
+  if ("geoPointValue" in value) {
+    const g = isObject2(value.geoPointValue) ? value.geoPointValue : {};
+    return { $geo: [Number(g.latitude ?? 0), Number(g.longitude ?? 0)] };
+  }
+  if ("arrayValue" in value) {
+    const values = isObject2(value.arrayValue) && Array.isArray(value.arrayValue.values) ? value.arrayValue.values : [];
+    return values.map(restToPlain);
+  }
+  if ("mapValue" in value) return fieldsToPlain(isObject2(value.mapValue) ? value.mapValue.fields : void 0);
+  throw new Error(`Firestore answered a kind of value the copy cannot read (${Object.keys(value).join(", ") || "none"})`);
+}
+function fieldsToPlain(fields) {
+  const out = {};
+  if (!isObject2(fields)) return out;
+  for (const [k, v] of Object.entries(fields)) out[k] = restToPlain(v);
+  return out;
+}
+var filterValue = (v) => typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { booleanValue: v } : Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+function firestoreReader(o) {
+  if (!PROJECT_ID.test(o.projectId)) throw new Error(`desktop-kit/service: ${JSON.stringify(o.projectId)} is not a Google Cloud project id`);
+  const databaseId = o.databaseId ?? "(default)";
+  if (!DATABASE_ID.test(databaseId)) throw new Error(`desktop-kit/service: ${JSON.stringify(databaseId)} is not a Firestore database id`);
+  const f = o.fetch ?? fetch;
+  const timeoutMs = o.timeoutMs ?? 3e4;
+  const pageSize = Math.max(1, Math.min(o.pageSize ?? 300, 1e3));
+  const db = `projects/${o.projectId}/databases/${databaseId}`;
+  const segments = (p) => p.split("/").map(encodeURIComponent).join("/");
+  const base = `${FIRESTORE_URL}/${segments(db)}/documents`;
+  let reads = 0;
+  const call = async (what, url, body, missingOk = false) => {
+    const token = await o.token();
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const res = await f(url, {
+      method: body === void 0 ? "GET" : "POST",
+      headers: { Authorization: `Bearer ${token}`, ...body === void 0 ? {} : { "Content-Type": "application/json" } },
+      ...body === void 0 ? {} : { body: JSON.stringify(body) },
+      signal: o.signal ? AbortSignal.any([o.signal, timeout]) : timeout
+    });
+    let json;
+    let unreadable;
+    try {
+      json = await res.json();
+    } catch (err) {
+      unreadable = bodyProblem(err);
+    }
+    const error = isObject2(json) && isObject2(json.error) ? json.error : void 0;
+    const missingDoc = missingOk && res.status === 404 && error?.status === "NOT_FOUND" && !/does not exist/i.test(typeof error.message === "string" ? error.message : "");
+    if (res.status !== 200 && !missingDoc) {
+      const status = typeof error?.status === "string" ? ` ${error.status}` : "";
+      const message = typeof error?.message === "string" ? `: ${error.message}` : "";
+      throw new Error(`Firestore refused the read of ${what} (${res.status}${status}${message})`);
+    }
+    if (res.status === 200 && unreadable !== void 0) throw new Error(`Firestore's answer to the read of ${what} could not be read (200, ${unreadable})`);
+    return { status: res.status, json };
+  };
+  const oddAnswer = (what) => new Error(`Firestore's answer to the read of ${what} is not in the shape a read answers with (200)`);
+  const docOf = (d) => {
+    const path12 = docPathOf(String(d.name));
+    return { id: path12.slice(path12.lastIndexOf("/") + 1), path: path12, data: fieldsToPlain(d.fields) };
+  };
+  const assertCollection = (collection) => {
+    if (!isCollectionPath(collection)) throw new Error(`Not a collection path: ${collection}`);
+  };
+  return {
+    get reads() {
+      return reads;
+    },
+    async get(path12) {
+      if (!isDocPath(path12)) throw new Error(`Not a document path: ${path12}`);
+      const r = await call(path12, `${base}/${segments(path12)}`, void 0, true);
+      reads += 1;
+      if (r.status !== 200) return null;
+      if (!isObject2(r.json)) throw oddAnswer(path12);
+      return docOf(r.json).data;
+    },
+    async list(collection) {
+      assertCollection(collection);
+      const out = [];
+      let pageToken = "";
+      do {
+        const q = new URLSearchParams({ pageSize: String(pageSize), ...pageToken ? { pageToken } : {} });
+        const r = await call(collection, `${base}/${segments(collection)}?${q}`);
+        if (!isObject2(r.json)) throw oddAnswer(collection);
+        const body = r.json;
+        const docs = Array.isArray(body.documents) ? body.documents : [];
+        reads += Math.max(1, docs.length);
+        out.push(...docs.map(docOf));
+        pageToken = typeof body.nextPageToken === "string" ? body.nextPageToken : "";
+      } while (pageToken);
+      return out;
+    },
+    async query(collection, { where = {}, after }) {
+      assertCollection(collection);
+      const i = collection.lastIndexOf("/");
+      const parent = i < 0 ? base : `${base}/${segments(collection.slice(0, i))}`;
+      const collectionId = collection.slice(i + 1);
+      const filters = Object.entries(where).map(([field, value]) => ({
+        fieldFilter: { field: { fieldPath: field }, op: "EQUAL", value: filterValue(value) }
+      }));
+      if (after) {
+        filters.push({ fieldFilter: { field: { fieldPath: after.field }, op: "GREATER_THAN", value: { timestampValue: timestampText(after.ts) } } });
+      }
+      const orderBy = [
+        ...after ? [{ field: { fieldPath: after.field }, direction: "ASCENDING" }] : [],
+        { field: { fieldPath: "__name__" }, direction: "ASCENDING" }
+      ];
+      const out = [];
+      let cursor;
+      for (; ; ) {
+        const structuredQuery = {
+          from: [{ collectionId }],
+          ...filters.length === 1 ? { where: filters[0] } : filters.length ? { where: { compositeFilter: { op: "AND", filters } } } : {},
+          orderBy,
+          ...cursor ? { startAt: cursor } : {},
+          limit: pageSize
+        };
+        const r = await call(collection, `${parent}:runQuery`, { structuredQuery });
+        if (!Array.isArray(r.json)) throw oddAnswer(collection);
+        const rows = r.json;
+        const docs = rows.flatMap((row) => row.document ? [row.document] : []);
+        reads += Math.max(1, docs.length);
+        out.push(...docs.map(docOf));
+        if (docs.length < pageSize) return out;
+        const last = docs[docs.length - 1];
+        const values = after ? [last.fields?.[after.field] ?? { nullValue: null }] : [];
+        values.push({ referenceValue: String(last.name) });
+        cursor = { values, before: false };
+      }
+    }
+  };
+}
+var timeOf = (v) => {
+  const t = isObject2(v) && Array.isArray(v.$ts) ? v.$ts : null;
+  return t && typeof t[0] === "number" && typeof t[1] === "number" ? [t[0], t[1]] : null;
+};
+var later = (a, b) => a[0] > b[0] || a[0] === b[0] && a[1] > b[1];
+function latestTime(docs, field) {
+  let best = null;
+  for (const d of Object.values(docs)) {
+    const t = timeOf(d[field]);
+    if (t && (!best || later(t, best))) best = t;
+  }
+  return best;
+}
+async function readCopyRest(reader, spec, o = {}) {
+  const previous = o.previous && o.previous.source && sameStore(o.previous.source, spec.source) && o.previous.source.uid === spec.source.uid ? o.previous : null;
+  const budget = o.budget ?? Number.POSITIVE_INFINITY;
+  const copy = { format: COPY_FORMAT, version: 1, source: spec.source, takenAt: (o.now ?? /* @__PURE__ */ new Date()).toISOString(), collections: {} };
+  const pending = [];
+  const startReads = reader.reads;
+  let subReads = 0;
+  const put = (coll, d) => {
+    copy.collections[coll] ??= {};
+    copy.collections[coll][d.id] = d.data;
+  };
+  for (const path12 of spec.docs ?? []) {
+    const data = await reader.get(path12);
+    const i = path12.lastIndexOf("/");
+    copy.collections[path12.slice(0, i)] ??= {};
+    if (data) copy.collections[path12.slice(0, i)][path12.slice(i + 1)] = data;
+  }
+  for (const coll of spec.collections ?? []) {
+    copy.collections[coll] = {};
+    for (const d of await reader.list(coll)) put(coll, d);
+  }
+  for (const q of spec.queries ?? []) {
+    copy.collections[q.collection] ??= {};
+    const found = await reader.query(q.collection, { where: q.where });
+    for (const d of found) put(q.collection, d);
+    const subs = (q.subcollections ?? []).map((s) => typeof s === "string" ? { id: s } : s);
+    for (const d of found) {
+      for (const sub of subs) {
+        const path12 = `${d.path}/${sub.id}`;
+        const before = previous?.collections[path12];
+        if (subReads >= budget) {
+          if (before) copy.collections[path12] = before;
+          else pending.push(path12);
+          continue;
+        }
+        const start = reader.reads;
+        const carried = sub.appendOnly && before ? before : null;
+        const rows = carried && sub.appendOnly ? await reader.query(path12, { after: { field: sub.appendOnly, ts: latestTime(carried, sub.appendOnly) ?? [0, 0] } }) : await reader.list(path12);
+        subReads += reader.reads - start;
+        const docs = carried ? { ...carried } : {};
+        for (const r of rows) docs[r.id] = r.data;
+        copy.collections[path12] = docs;
+      }
+    }
+  }
+  return { copy, reads: reader.reads - startReads, pending };
+}
+
+// src/service/backup.ts
+import fs11 from "fs";
+import path11 from "path";
+
+// src/sync/desktop/backupWriter.ts
+import { EventEmitter as EventEmitter2 } from "events";
+import fs10 from "fs";
+import path10 from "path";
+
+// src/store/accountStore.ts
+import { EventEmitter } from "events";
+import fs9 from "fs";
+import path9 from "path";
+var isGoogleSub = (sub) => typeof sub === "string" && /^[0-9]{1,64}$/.test(sub);
+var AccountStore = class extends EventEmitter {
+  constructor(o) {
+    super();
+    this.o = o;
+    this.current = o.empty();
+    this.now = o.now ?? (() => /* @__PURE__ */ new Date());
+  }
+  o;
+  account = null;
+  current;
+  /** How many things the copy on disk shows (the guard). */
+  countOnDisk = 0;
+  /** The user emptied the copy: the next write may be empty. */
+  allowEmptyOnce = false;
+  unsaved = false;
+  persistTimer = null;
+  writing = Promise.resolve();
+  tasks = Promise.resolve();
+  changes = { changed: /* @__PURE__ */ new Set(), removed: /* @__PURE__ */ new Set() };
+  changeTimer = null;
+  lastWrittenAt = null;
+  lastBackupDay = null;
+  error = null;
+  now;
+  get dir() {
+    if (!this.account) throw new Error("No copy is open");
+    return path9.join(this.o.root, this.account);
+  }
+  get stateFile() {
+    return path9.join(this.dir, "state.json");
+  }
+  get backupDir() {
+    return path9.join(this.dir, "backup");
+  }
+  /** Opens an account's copy, writing out the one open before. Emits 'opened' with the account. */
+  async open(account) {
+    if (!(this.o.isAccount ?? isGoogleSub)(account)) throw new Error("Not a Google account id");
+    if (this.account === account) return this.status();
+    await this.flush();
+    this.account = account;
+    const loaded = this.o.load(await readJsonFile(this.stateFile, this.o.warn));
+    this.current = loaded ?? this.o.empty();
+    this.countOnDisk = loaded ? this.o.count(loaded) : 0;
+    this.unsaved = false;
+    this.error = null;
+    this.lastBackupDay = await rotateDailyBackup(this.stateFile, this.backupDir, localDay(this.now()), this.o.backupsKept);
+    this.emit("opened", account);
+    return this.status();
+  }
+  isOpen() {
+    return this.account !== null;
+  }
+  accountId() {
+    return this.account;
+  }
+  /** The open account's folder, for files kept beside the copy (the Drive mailbox's drive.json). */
+  accountDir() {
+    return this.account ? this.dir : null;
+  }
+  /** The state now. */
+  get state() {
+    if (!this.account) throw new Error("No copy is open");
+    return this.current;
+  }
+  /**
+   * A change the app's reducer made: kept, written after a quiet moment, told to the page. `emptied` says the user
+   * emptied the copy (deleted the last things), so the next write may show nothing.
+   */
+  commit(result, { emptied = false } = {}) {
+    if (!this.account) throw new Error("No copy is open");
+    if (emptied) this.allowEmptyOnce = true;
+    if (result.state === this.current && !result.changed?.length && !result.removed?.length) return;
+    this.current = result.state;
+    this.schedulePersist();
+    this.queueChange(result.changed ?? [], result.removed ?? []);
+  }
+  /** One task at a time on the account's side files (lego-tracker: the history queue), in order; a failed one does not stop the next. */
+  run(task) {
+    const result = this.tasks.then(task, task);
+    this.tasks = result.catch(() => {
+    });
+    return result;
+  }
+  /** A side file's path inside the open account's folder; anything that would leave it is refused. */
+  file(...parts) {
+    const dir = this.dir;
+    const target = path9.resolve(dir, ...parts);
+    if (!target.toLowerCase().startsWith(`${path9.resolve(dir).toLowerCase()}${path9.sep}`)) throw new Error("A side file must stay in the account folder");
+    return target;
+  }
+  /** A side file read as JSON (null when missing; a broken one set aside). */
+  readSide(...parts) {
+    return readJsonFile(this.file(...parts), this.o.warn);
+  }
+  /** A side file written atomically as JSON. */
+  writeSide(value, ...parts) {
+    return writeFileAtomic(this.file(...parts), JSON.stringify(value));
+  }
+  /** Moves a side file into <its folder>/removed/<name>-<time><ext> instead of deleting it: removals can be mistakes. */
+  async setAside(...parts) {
+    const file = this.file(...parts);
+    if (!fs9.existsSync(file)) return false;
+    const aside = path9.join(path9.dirname(file), "removed");
+    const ext = path9.extname(file);
+    await fs9.promises.mkdir(aside, { recursive: true });
+    try {
+      await fs9.promises.rename(file, path9.join(aside, `${path9.basename(file, ext)}-${Date.now()}${ext}`));
+      return true;
+    } catch (err) {
+      this.o.warn?.(`could not set ${path9.basename(file)} aside: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
+  status() {
+    return {
+      account: this.account,
+      dir: this.account ? this.dir : null,
+      count: this.account ? this.o.count(this.current) : 0,
+      lastWrittenAt: this.lastWrittenAt,
+      lastBackupDay: this.lastBackupDay,
+      error: this.error
+    };
+  }
+  /** Writes anything pending now. */
+  async flush() {
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+    if (this.unsaved) await this.persist();
+    await this.writing;
+  }
+  /** The last write as the app quits: synchronous, so it completes before the process ends. */
+  flushSync() {
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+    if (!this.unsaved || !this.account || !this.mayWrite()) return;
+    try {
+      writeFileAtomicSync(this.stateFile, JSON.stringify(this.current));
+      this.markWritten();
+    } catch (err) {
+      this.o.warn?.(`the final write failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  schedulePersist() {
+    this.unsaved = true;
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      void this.persist();
+    }, this.o.persistDebounceMs ?? 1e3);
+  }
+  /** The empty-over-non-empty guard: a copy that shows something is never replaced by one that shows nothing, unless the user emptied it. */
+  mayWrite() {
+    if (this.o.count(this.current) === 0 && this.countOnDisk > 0 && !this.allowEmptyOnce) {
+      this.error = `Did not replace the copy of ${this.countOnDisk} ${this.o.noun ?? "items"} on this PC with an empty one.`;
+      this.o.warn?.(this.error);
+      return false;
+    }
+    return true;
+  }
+  markWritten() {
+    this.countOnDisk = this.o.count(this.current);
+    this.allowEmptyOnce = false;
+    this.unsaved = false;
+    this.lastWrittenAt = this.now().toISOString();
+    this.error = null;
+  }
+  persist() {
+    const write = async () => {
+      if (!this.account || !this.unsaved) return;
+      try {
+        if (!this.mayWrite()) return;
+        const json = JSON.stringify(this.current);
+        try {
+          this.lastBackupDay = await rotateDailyBackup(this.stateFile, this.backupDir, localDay(this.now()), this.o.backupsKept);
+          await writeFileAtomic(this.stateFile, json);
+          this.markWritten();
+        } catch (err) {
+          this.error = `Could not write the copy on this PC: ${err instanceof Error ? err.message : String(err)}`;
+          this.o.warn?.(this.error);
+        }
+      } finally {
+        this.queueChange([], []);
+      }
+    };
+    this.writing = this.writing.then(write, write);
+    return this.writing;
+  }
+  queueChange(changed, removed) {
+    for (const id of changed) this.changes.changed.add(id);
+    for (const id of removed) this.changes.removed.add(id);
+    if (this.changeTimer) return;
+    this.changeTimer = setTimeout(() => {
+      this.changeTimer = null;
+      const change = { changed: [...this.changes.changed], removed: [...this.changes.removed], status: this.status() };
+      this.changes = { changed: /* @__PURE__ */ new Set(), removed: /* @__PURE__ */ new Set() };
+      this.emit("change", change);
+    }, this.o.changeCoalesceMs ?? 150);
+  }
+};
+
+// src/sync/desktop/backupWriter.ts
+function massDrop(current, next) {
+  const nextPaths = new Set(pathsOf(next));
+  const total = countCopy(current);
+  const removed = pathsOf(current).filter((p) => !nextPaths.has(p)).length;
+  return { removed, total, hold: removed > Math.max(3, Math.ceil(total * 0.1)) || total > 0 && nextPaths.size === 0 };
+}
+var NAMED_RE = /^before-[a-z0-9-]{1,40}-\d{8}-\d{6}\.json$/;
+var DAILY_RE = /^state-\d{4}-\d{2}-\d{2}\.bak$/;
+var stamp = (d) => d.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+var BackupWriter = class extends EventEmitter2 {
+  constructor(o) {
+    super();
+    this.o = o;
+    this.now = o.now ?? (() => /* @__PURE__ */ new Date());
+    const opts = {
+      root: path10.join(o.root, storeFolder(o.store)),
+      empty: emptyCopy,
+      load: (raw) => isSyncCopy(raw) ? raw : null,
+      count: countCopy,
+      noun: o.noun ?? "documents",
+      isAccount: isFirebaseUid,
+      now: this.now,
+      warn: o.warn,
+      persistDebounceMs: o.persistDebounceMs,
+      backupsKept: o.backupsKept
+    };
+    this.store = new AccountStore(opts);
+    this.store.on("change", () => this.emit("status", this.status()));
+  }
+  o;
+  store;
+  held = null;
+  refusal = null;
+  now;
+  /** Opens the signed-in account's backup by its Firebase Auth uid (the copies' source.uid). */
+  async open(uid) {
+    if (!isFirebaseUid(uid)) throw new Error("Not a Firebase Auth uid that is safe as a folder name");
+    if (this.store.accountId() !== uid) this.held = null;
+    await this.store.open(uid);
+    return this.status();
+  }
+  /** A copy from the page: kept, held, or refused (the status says which). */
+  put(raw) {
+    this.refusal = null;
+    if (!this.store.isOpen()) return this.refuse("No account is open for the backup.");
+    if (!isSyncCopy(raw) || !raw.source) return this.refuse("The backup copy is not one this app made.");
+    if (!sameStore(raw.source, this.o.store)) return this.refuse("The backup copy comes from another Firebase project or database; this PC's backup was left as it was.");
+    if (raw.source.uid !== this.store.accountId()) return this.refuse("The backup copy comes from another account; this PC's backup was left as it was.");
+    const drop = massDrop(this.store.state, raw);
+    if (drop.hold) {
+      this.held = { copy: raw, info: { removed: drop.removed, total: drop.total, incoming: countCopy(raw), at: this.now().toISOString() } };
+      this.o.warn?.(`Held a backup copy that would drop ${drop.removed} of ${drop.total} ${this.o.noun ?? "documents"}.`);
+      this.emit("held", this.held.info);
+      return this.status();
+    }
+    this.held = null;
+    this.commit(raw);
+    return this.status();
+  }
+  /** The user confirms the held copy: it is written (an emptied account included). */
+  confirmHeld() {
+    if (this.held) {
+      const { copy } = this.held;
+      this.held = null;
+      this.commit(copy, true);
+    }
+    return this.status();
+  }
+  /** The user keeps the backup as it is. */
+  dropHeld() {
+    this.held = null;
+    return this.status();
+  }
+  status() {
+    const s = this.store.status();
+    return {
+      store: storeFolder(this.o.store),
+      account: s.account,
+      count: s.count,
+      lastWrittenAt: s.lastWrittenAt,
+      lastBackupDay: s.lastBackupDay,
+      error: this.refusal ?? s.error,
+      held: this.held?.info ?? null
+    };
+  }
+  /** A copy kept for good beside the daily ones, before something replaces the data (a restore, a migration). */
+  async saveNamed(label, raw) {
+    if (!/^[a-z0-9-]{1,40}$/.test(label)) throw new Error("A backup label is 1 to 40 lowercase letters, digits or -");
+    if (!isSyncCopy(raw)) throw new Error("Not a backup copy");
+    const name = `before-${label}-${stamp(this.now())}.json`;
+    await this.store.writeSide(raw, "backup", name);
+    return `backup/${name}`;
+  }
+  /** The copies on this PC, newest first: the current one, the daily ones and the named ones, with their counts. */
+  async list() {
+    const dir = this.store.accountDir();
+    if (!dir) return [];
+    const out = [];
+    const add = async (name, kind) => {
+      const copy = await this.read(name);
+      if (copy) out.push({ name, kind, takenAt: copy.source ? copy.takenAt : null, count: countCopy(copy) });
+    };
+    if (fs10.existsSync(path10.join(dir, "state.json"))) await add("state.json", "current");
+    const files = await fs10.promises.readdir(path10.join(dir, "backup")).catch(() => []);
+    for (const f of files.sort().reverse()) {
+      if (DAILY_RE.test(f)) await add(`backup/${f}`, "daily");
+      else if (NAMED_RE.test(f)) await add(`backup/${f}`, "named");
+    }
+    return out;
+  }
+  /** One copy by the name `list` gave; null for any other name or a file that is not a copy. */
+  async read(name) {
+    if (typeof name !== "string") return null;
+    const parts = name === "state.json" ? ["state.json"] : name.startsWith("backup/") && (DAILY_RE.test(name.slice(7)) || NAMED_RE.test(name.slice(7))) ? ["backup", name.slice(7)] : null;
+    if (!parts || !this.store.isOpen()) return null;
+    const raw = await this.store.readSide(...parts);
+    return isSyncCopy(raw) ? raw : null;
+  }
+  /** The last write as the app quits. */
+  flushSync() {
+    this.store.flushSync();
+  }
+  flush() {
+    return this.store.flush();
+  }
+  commit(copy, confirmed = false) {
+    this.store.commit({ state: copy }, { emptied: confirmed && countCopy(copy) === 0 });
+  }
+  refuse(why) {
+    this.refusal = why;
+    this.o.warn?.(why);
+    return this.status();
+  }
+};
+
+// src/service/backup.ts
+var BACKUP_KEPT = 7;
+var BACKUP_AT = "05:00";
+var BACKUP_RETRY_MS = 30 * 6e4;
+var BACKUP_CHECK_MS = 5 * 6e4;
+var BACKUP_READ_BUDGET = 1e4;
+var BACKUP_NOT_SET_UP = "Firestore is not set up for this app in this PC's service (desktop-kit-service lease app add ...)";
+var BACKUP_NO_ACCOUNT = "No account is named for the backup yet";
+var STATUS_FILE = "backup-status.json";
+var ownCollections = (spec) => /* @__PURE__ */ new Set([
+  ...(spec.docs ?? []).filter((p) => p.includes("/")).map((p) => p.slice(0, p.lastIndexOf("/"))),
+  ...spec.collections ?? [],
+  ...(spec.queries ?? []).map((q) => q.collection)
+]);
+var inCollections = (copy, collections) => ({
+  ...copy,
+  collections: Object.fromEntries(Object.entries(copy.collections).filter(([p]) => collections.has(p)))
+});
+function sendJson2(res, status, body) {
+  const text2 = JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(text2), "Cache-Control": "no-store" });
+  res.end(text2);
+}
+function assertBackupRoot(root) {
+  if (!path11.isAbsolute(root)) throw new Error("desktop-kit/service: the backup folder is given by its absolute path");
+  const repo = repositoryOf(root);
+  if (repo) throw new Error(`desktop-kit/service: the backup folder is inside the repository ${repo}; it belongs outside any repository`);
+}
+function startServiceBackup(ctx, o) {
+  const at = o.at ?? BACKUP_AT;
+  assertTimeOfDay(at);
+  const keep = o.keep ?? BACKUP_KEPT;
+  const root = o.root ?? path11.join(ctx.dataDir, "backup");
+  assertBackupRoot(root);
+  const now = o.now ?? (() => /* @__PURE__ */ new Date());
+  const retryMs = o.retryMs ?? BACKUP_RETRY_MS;
+  const statusFile = path11.join(ctx.dataDir, STATUS_FILE);
+  const store = o.firestore ? { projectId: o.firestore.projectId, databaseId: o.firestore.databaseId ?? DEFAULT_DATABASE } : null;
+  let saved = {};
+  try {
+    saved = JSON.parse(fs11.readFileSync(statusFile, "utf8"));
+  } catch {
+  }
+  let running = null;
+  let lastTryAt = 0;
+  let writer = null;
+  const openWriter = async (uid, s) => {
+    writer ??= new BackupWriter({ root, store: s, backupsKept: keep, persistDebounceMs: 0, now, warn: (m) => ctx.log.warn(m) });
+    await writer.open(uid);
+    return writer;
+  };
+  const record = async (run, done) => {
+    saved = { ...saved, lastRun: run, ...done ? { lastDone: run, lastOkDay: done.day, account: done.account, lastBackupDay: done.lastBackupDay } : {} };
+    try {
+      await writeFileAtomic(statusFile, JSON.stringify(saved, null, 1));
+    } catch (err) {
+      ctx.log.warn(`${STATUS_FILE} could not be written (${publicMessage(err)})`);
+    }
+  };
+  const runOnce = async (signal) => {
+    const started = now();
+    lastTryAt = started.getTime();
+    let reader = null;
+    const run = (outcome, extra = {}) => ({
+      startedAt: started.toISOString(),
+      finishedAt: now().toISOString(),
+      outcome,
+      documents: 0,
+      reads: reader?.reads ?? 0,
+      pending: 0,
+      ...extra
+    });
+    try {
+      if (!o.firestore || !store) {
+        await record(run("skipped", { note: BACKUP_NOT_SET_UP }));
+        return;
+      }
+      reader = firestoreReader({ ...o.firestore, fetch: o.fetch, signal });
+      const uid = await o.account(reader);
+      if (!uid) {
+        await record(run("skipped", { note: o.noAccount ?? BACKUP_NO_ACCOUNT }));
+        return;
+      }
+      if (!isFirebaseUid(uid)) throw new Error("The account named for the backup is not a Firebase Auth uid");
+      const w = await openWriter(uid, store);
+      const previous = await w.read("state.json");
+      const spec = o.spec(uid);
+      const own = ownCollections(spec);
+      const { copy, pending } = await readCopyRest(reader, { source: { ...store, uid }, ...spec }, { previous, budget: o.budget ?? BACKUP_READ_BUDGET, now: now() });
+      signal.throwIfAborted();
+      let keptBeforeDrop;
+      const put = w.put(copy);
+      if (put.held) {
+        if (previous && massDrop(inCollections(previous, own), inCollections(copy, own)).hold) {
+          keptBeforeDrop = await w.saveNamed("drop", previous);
+          ctx.log.warn(`the account dropped ${put.held.removed} of ${put.held.total} documents; the copy before it is kept as ${keptBeforeDrop}`);
+        }
+        w.confirmHeld();
+      }
+      await w.flush();
+      const st = w.status();
+      if (st.error) throw new Error(st.error);
+      await record(run("done", { documents: st.count, pending: pending.length, ...keptBeforeDrop ? { keptBeforeDrop } : {} }), {
+        day: localDay2(started),
+        account: uid,
+        lastBackupDay: st.lastBackupDay
+      });
+      ctx.log.info(`backed up ${st.count} documents (${reader.reads} reads${pending.length ? `, ${pending.length} subcollections for a later run` : ""})`);
+    } catch (err) {
+      const note = publicMessage(err);
+      ctx.log.warn(`the backup failed: ${note}`);
+      await record(run("failed", { note }));
+    }
+  };
+  const start = (signal) => {
+    if (running) return false;
+    running = runOnce(signal).finally(() => {
+      running = null;
+    });
+    return true;
+  };
+  ctx.every(o.checkMs ?? BACKUP_CHECK_MS, (signal) => {
+    if (running) return;
+    const t = now();
+    if (!dueDay(t, at, saved.lastOkDay)) return;
+    if (lastTryAt && t.getTime() - lastTryAt < retryMs) return;
+    start(signal);
+    return running ?? void 0;
+  }, { name: "backup" });
+  const status = () => ({
+    configured: !!store,
+    store: store ? storeFolder(store) : null,
+    account: saved.account ?? null,
+    at,
+    kept: keep,
+    running: !!running,
+    lastBackupDay: saved.lastBackupDay ?? null,
+    lastDone: saved.lastDone ?? null,
+    lastRun: saved.lastRun ?? null
+  });
+  const files = async () => store && saved.account ? (await openWriter(saved.account, store)).list() : [];
+  return {
+    status,
+    runNow: () => start(ctx.signal),
+    idle: async () => {
+      await running;
+    },
+    files,
+    http: (req, res, next) => {
+      const route = `${req.method} ${new URL(req.url ?? "/", "http://127.0.0.1").pathname}`;
+      if (route === "GET /" || route === "GET /status") return sendJson2(res, 200, status());
+      if (route === "POST /run") {
+        const started = start(ctx.signal);
+        return sendJson2(res, started ? 202 : 409, { started, status: status() });
+      }
+      if (route === "GET /files") {
+        files().then((list) => sendJson2(res, 200, list), (err) => sendJson2(res, 500, { error: publicMessage(err) }));
+        return;
+      }
+      next();
+    },
+    stop: () => writer?.flushSync()
+  };
+}
+export {
+  APP_ID,
+  BACKUP_AT,
+  BACKUP_CHECK_MS,
+  BACKUP_KEPT,
+  BACKUP_NOT_SET_UP,
+  BACKUP_NO_ACCOUNT,
+  BACKUP_READ_BUDGET,
+  BACKUP_RETRY_MS,
+  CONTROL_HEADER,
+  CORS_HEADERS,
+  CORS_METHODS,
+  DATABASE_ID,
+  DATASTORE_SCOPE,
+  DEFAULT_MENU,
+  DEFAULT_PORT,
+  FIRESTORE_URL,
+  HAND_BACK_TIMEOUT_MS,
+  LEASE_MARGIN_MS,
+  LEASE_RENEW_MS,
+  LEASE_RETRY_MS,
+  LEASE_TTL_MS,
+  LOOPBACK,
+  MAX_RUN_ATTEMPTS,
+  MENU_MAX,
+  MENU_TOKEN,
+  PROJECT_ID,
+  SERVICE_ENTRY_MAX,
+  SETTINGS_FILE,
+  SHORTCUT_FILE,
+  SHORTCUT_PS,
+  STATUS_MAX,
+  TOKEN_URL,
+  TRAY_SCRIPT,
+  TRAY_STATE_FILE,
+  Tray,
+  addOrigin,
+  asciiJson,
+  assertBackupRoot,
+  assertDefinition,
+  assertKeyFileOutsideRepository,
+  assertLoopbackHost,
+  assertNoInspector,
+  assertOutsideRepository,
+  autostartShortcut,
+  checkEntries,
+  checkRequest,
+  corsHeaders,
+  createFirestoreLease,
+  decodeFields,
+  decodeValue,
+  defaultSettings,
+  defineService,
+  definitionOf,
+  docPathOf,
+  dueDay,
+  encodeFields,
+  encodeValue,
+  failClosed,
+  fieldsToPlain,
+  fileLogger,
+  firestoreLease,
+  firestoreReader,
+  firestoreStore,
+  hostAllowed,
+  hostAutostart,
+  isFirestoreLease,
+  isLoopbackOrigin,
+  isOn,
+  latestTime,
+  leaseFirestoreOf,
+  leaseFromSetting,
+  leasePath,
+  listenLoopback,
+  loadOpenApp,
+  loadSettings,
+  localDay2 as localDay,
+  memoryLogger,
+  noLease,
+  normalizeOrigin,
+  originAllowed,
+  parseServiceAccountKey,
+  parseSettings,
+  powershellPath,
+  preflightHeaders,
+  publicMessage,
+  readControl,
+  readCopyRest,
+  readServiceAccountKey,
+  readTrayState,
+  redact,
+  registerService,
+  removeLeaseApp,
+  removeOrigin,
+  removeTrayApp,
+  restToPlain,
+  runPath,
+  saveSettings,
+  serviceAccountToken,
+  serviceHome,
+  setFirestoreLease,
+  setLeaseApp,
+  setLeasePreferred,
+  setServiceOn,
+  setTrayApp,
+  setTrayOn,
+  setTrayPwaKit,
+  settingsFile,
+  signedAssertion,
+  soloLease,
+  spawnTrayHost,
+  startServiceBackup,
+  startServiceHost,
+  startupFolder,
+  timestampParts,
+  timestampText,
+  trayAppProblem,
+  trayArgs,
+  trayCount,
+  trayEnv,
+  trayLabel,
+  trayMenu,
+  trayStatusText,
+  trayTip,
+  trayView,
+  unregisterService,
+  updateSettings
+};

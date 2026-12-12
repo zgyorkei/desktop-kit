@@ -1,5 +1,5 @@
-// An app's Firebase web config, read at run time (the desktop's app-config.json, the website's build variables), never
-// baked into the desktop's packaged web build (desktop-kit/packaging's web guard). An app's store is its project AND
+// An app's Firebase web config, read at run time (the local app-config.json, the website's build variables), never
+// baked into a web build. An app's store is its project AND
 // its database: two apps may share a project with a database each (SmakMal and acn-ultra-balaton), so everything kept
 // per store (backups, the migration marker) is keyed by both.
 
