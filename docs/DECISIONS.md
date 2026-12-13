@@ -1,0 +1,54 @@
+---
+id: dkit.decisions
+title: Decisions log of desktop-kit
+status: live
+summary: The user's decisions on desktop-kit, each with the user's own words verbatim, the decision in one line, where it applies and its status.
+---
+
+# Decisions log of desktop-kit
+
+Each entry holds the user's words verbatim (a quote is the user's own, never an agent's paraphrase), the decision in one line, where it applies (a document section or a code path) and its status (live, or superseded by another entry). The id is D-DKIT-nnnn; a document's own old key (W126.13, D19) is kept as an alias in the heading, so aao docs get D19 still reads the section. The log is made by aao docs decisions --extract desktop-kit --write, which only adds entries and never removes a quote from its document; aao docs check fails when the log holds fewer quotes than its last committed version.
+
+## D-DKIT-0001: APPS.CHROME.PLAN: SmakMal, Brick Tracker and BrickBudget as Chrome apps (D-DKIT-0001)
+
+- Date: 2026-11-20
+- The user: "I want my apps moved to chrome app as well"
+- Decision: APPS.CHROME.PLAN: SmakMal, Brick Tracker and BrickBudget as Chrome apps
+- Applies to: docs/research/APPS.CHROME.md#appschromeplan-smakmal-brick-tracker-and-brickbudget-as-chrome-apps
+- Status: live
+
+## D-DKIT-0002: The standard: the Chrome app matches the desktop app (D-DKIT-0002)
+
+- Date: 2026-11-23
+- The user: "do the same for lego tracker and smakmal, and this should be standard for all future developments for my own applications"
+- Decision: The desktop pieces the personal apps share, in one library, so each piece is written and fixed once.
+- Applies to: README.md#the-standard-the-chrome-app-matches-the-desktop-app
+- Status: live
+
+## D-DKIT-0003: A new app (`desktop-kit create`) (D-DKIT-0003)
+
+- Date: not recorded
+- The user: "any future application made as a proper application"
+- Decision: From APPS.TEMPLATE.
+- Applies to: README.md#a-new-app-desktop-kit-create
+- Status: live
+
+## D-DKIT-0004: Decision (Q2, the user: "mini pc and my own pc"): one lease, one machine at a time (D-DKIT-0004)
+
+- Date: not recorded
+- The user: "mini pc and my own pc"
+- Decision: The local service runs on the mini PC and on the user's own PC.
+- Applies to: docs/research/APPS.CHROME.md#decision-q2-the-user-mini-pc-and-my-own-pc-one-lease-one-machine-at-a-time
+- Status: live
+
+## D-DKIT-0005: The sync standard for the desktop apps (D-DKIT-0005)
+
+- Date: not recorded
+- The user: "desktop kit: every project has its own firebase so sync doesn't rely on the desktop app running (like lego-tracker), budget-tracker and smakmal follow same method (sync to firestore, local backup)"
+- Decision: The sync standard for the desktop apps
+- Applies to: docs/sync-plan.md#the-sync-standard-for-the-desktop-apps
+- Status: live
+
+## Left out
+
+Quotes the extractor found that are not the user's own words (a template, an agent's example, a quote of someone else), kept so a re-run does not add them again.
