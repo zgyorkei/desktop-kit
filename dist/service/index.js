@@ -3638,14 +3638,14 @@ function startServiceBackup(ctx, o) {
       const { copy, pending } = await readCopyRest(reader, { source: { ...store, uid }, ...spec }, { previous, budget: o.budget ?? BACKUP_READ_BUDGET, now: now() });
       signal.throwIfAborted();
       let keptBeforeDrop;
-      const put = w.put(copy);
-      if (put.held) {
-        if (previous && massDrop(inCollections(previous, own), inCollections(copy, own)).hold) {
+      if (previous) {
+        const drop = massDrop(inCollections(previous, own), inCollections(copy, own));
+        if (drop.hold) {
           keptBeforeDrop = await w.saveNamed("drop", previous);
-          ctx.log.warn(`the account dropped ${put.held.removed} of ${put.held.total} documents; the copy before it is kept as ${keptBeforeDrop}`);
+          ctx.log.warn(`the account dropped ${drop.removed} of ${drop.total} documents; the copy before it is kept as ${keptBeforeDrop}`);
         }
-        w.confirmHeld();
       }
+      if (w.put(copy).held) w.confirmHeld();
       await w.flush();
       const st = w.status();
       if (st.error) throw new Error(st.error);
