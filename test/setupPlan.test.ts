@@ -1,9 +1,9 @@
 // The setup program's plan per role, its variable rules (setx only for plain values and key file paths, a secret only
 // checked), the key file checks, the user variable helpers, the command line and the guided setup end to end with a
 // fake runner (answers file and questions).
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { main, parseArgs } from '../bin/desktop-kit-setup.mjs';
 import {
   checkKeyFile, keyVariableOf, leaseKeyFile, looksLikeKeyMaterial, parseRegQuery, readUserVariable, repositoryOf, setupLogFile,
@@ -368,6 +368,19 @@ function io(w: World, run: SetupIo['run'], env: Record<string, string> = {}): Se
 const SECRET_ENV = { RAWE_CEEK_LOCAL_KEY: SECRET_VALUES[0], RAWE_CEEK_GEMINI_API_KEY: SECRET_VALUES[1], BRICKBUDGET_CRON_SECRET: SECRET_VALUES[2] };
 
 describe('runSetup with an answers file', () => {
+  it('clones into a folder whose parent is there already without making the parent again (a drive root such as C:\\ throws EPERM)', async () => {
+    const w = world();
+    const parent = path.join(w.base, 'empty-apps');
+    mkdirSync(parent);
+    const made = vi.spyOn(fs, 'mkdirSync');
+    try {
+      const run = fakeRunner(gitWorld({ tag: 'v0.3.0' }));
+      await runSetup({ answers: { role: 'mini', appsFolder: parent, apps: { 'rawe-ceek': {} }, variables: false, start: false } }, io(w, run));
+      expect(run.calls.some((c) => c.program === 'git' && c.args[0] === 'clone')).toBe(true);
+      expect(made.mock.calls.some((c) => path.resolve(String(c[0])) === path.resolve(parent))).toBe(false);
+    } finally { made.mockRestore(); }
+  });
+
   it('the mini PC: does the plan with program + argv, sets only the plain and key path variables, leaks no secret', async () => {
     const w = world();
     const run = fakeRunner(gitWorld({ tag: 'v0.3.0' }));

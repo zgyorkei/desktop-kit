@@ -182,7 +182,8 @@ export async function runSetup(opts, io) {
       if (opts.plan) { say(`${entry.name}: ${folder} is not cloned yet; its manifest is read after the clone, so the plan cannot show its steps`); continue; }
       if (interactive && !yes(await ask(`${entry.name} is not cloned yet. Clone it into ${folder} now, to read its manifest? [y/N]`, 'n'))) { say(`${entry.name} left out`); continue; }
       say(`cloning ${entry.name} into ${folder}`);
-      fs.mkdirSync(path.dirname(folder), { recursive: true });
+      // a drive root (C:\) is there already, and Node's mkdir of it throws EPERM on Windows
+      if (!exists(path.dirname(folder))) fs.mkdirSync(path.dirname(folder), { recursive: true });
       const r = await git(run, ['clone', entry.repo, folder]);
       if (r.code !== 0) { err(`git clone ${entry.repo} failed:`); for (const l of tailLines(r.stderr)) err(`  ${l}`); return 1; }
       co = await checkout(folder, run, exists);
