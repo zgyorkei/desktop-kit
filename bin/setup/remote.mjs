@@ -13,6 +13,19 @@ export const REMOTE_KIT = 'C:\\desktop-kit';
 const KIT_REPO = 'https://github.com/zgyorkei/desktop-kit.git';
 const DEFAULT_NODE = 'C:\\Program Files\\nodejs\\node.exe';
 const DEFAULT_GIT = 'C:\\Program Files\\Git\\cmd\\git.exe';
+const TOOL_DIRS = ['C:\\Program Files\\nodejs', 'C:\\Program Files\\Git\\cmd', '%LOCALAPPDATA%\\Microsoft\\WindowsApps'];
+
+/**
+ * One command for the mini PC's cmd with the tools on its PATH. An ssh session there has the machine PATH of the moment
+ * sshd started: not the user's WindowsApps folder (where winget and pwsh are) and not Node or Git installed since.
+ * This is what a first live run found ("'winget' is not recognized"), so every call after the first carries it.
+ * The WindowsApps folder is written as %LOCALAPPDATA%, which the mini PC's cmd expands itself: a profile name with a
+ * letter such as 'á' would not survive a trip through this side's decoding of cmd's output.
+ */
+export const withToolPath = (command) => `set "PATH=%PATH%;${TOOL_DIRS.join(';')}" & ${command}`;
+
+/** PowerShell that writes the mini PC's LOCALAPPDATA as raw UTF-8 bytes (cmd's own output is in a legacy code page). */
+export const LOCAL_APP_DATA_UTF8 = 'powershell.exe -NoProfile -NonInteractive -Command "$b = [Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath(\'LocalApplicationData\')); $s = [Console]::OpenStandardOutput(); $s.Write($b, 0, $b.Length); $s.Flush()"';
 
 /** The ssh options every call uses: the key, no prompt, a new host key accepted once and then checked. */
 export const sshOptions = (key) => ['-i', key, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=20'];
@@ -154,7 +167,8 @@ export async function runRemote(opts, io) {
   if (opts.dryRun) { out('dry run: nothing was done'); return 0; }
 
   // over ssh
-  const ssh = (command, input) => run('ssh', [...sshOptions(sshKey), target, command], input !== undefined ? { input } : {});
+  let onMini = (command) => command; // the first call (the probe) has no tool PATH yet
+  const ssh = (command, input) => run('ssh', [...sshOptions(sshKey), target, onMini(command)], input !== undefined ? { input } : {});
   const fail = (what, r, showOutput = true) => {
     err(`${what} failed (exit ${r.code})`);
     if (showOutput) for (const l of tailLines(r.stderr || r.stdout, 8)) err(`  ${l}`);
@@ -162,10 +176,17 @@ export async function runRemote(opts, io) {
   };
   const probe = await ssh('chcp 65001 >nul & echo %LOCALAPPDATA%');
   if (probe.code !== 0) return fail(`connecting to ${target}`, probe);
-  const localAppData = probe.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ?? '';
+  let localAppData = probe.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ?? '';
   if (!localAppData || localAppData.includes('%') || !/^[A-Za-z]:\\/.test(localAppData)) {
     err('the mini PC\'s ssh shell is not cmd (OpenSSH\'s default on Windows): the remote mode needs cmd as the default shell'); return 1;
   }
+  // cmd's answer is in a legacy code page over ssh ("C:\Users\Zolt?n" for a profile with an 'á'), so the exact path
+  // comes from PowerShell as UTF-8 bytes; cmd's own answer is kept only when that does not answer
+  const exact = await ssh(LOCAL_APP_DATA_UTF8);
+  const exactPath = exact.code === 0 ? exact.stdout.replace(/^\uFEFF/, '').trim() : '';
+  if (/^[A-Za-z]:\\/.test(exactPath) && !exactPath.includes('\uFFFD') && !/["%&|<>^\r\n]/.test(exactPath)) localAppData = exactPath;
+  if (localAppData.includes('\uFFFD')) { err('the mini PC\'s LOCALAPPDATA has a character this side cannot read (PowerShell did not answer): the keys and variables would go to a wrong path'); return 1; }
+  onMini = withToolPath;
   let shell = 'pwsh';
   if ((await ssh('where pwsh')).code !== 0) { shell = 'powershell.exe'; out('pwsh is not on the mini PC: Windows PowerShell (powershell.exe -NoProfile -NonInteractive) sets the variables'); }
   const tool = async (name, id, fallback) => {
@@ -216,7 +237,7 @@ export async function runRemote(opts, io) {
       apps: Object.fromEntries(apps.map((a) => [a.id, { ...(copies.some((c) => c.app === a.id) ? { key: 'profile' } : {}), asks: a.asks }])),
     };
     out('running the setup on the mini PC');
-    const s = await run('ssh', [...sshOptions(sshKey), target, `${quoted(nodeExe)} ${quoted(setup)} --answers -`], { input: JSON.stringify(answers), onOutput: io.onRemoteOutput });
+    const s = await run('ssh', [...sshOptions(sshKey), target, onMini(`${quoted(nodeExe)} ${quoted(setup)} --answers -`)], { input: JSON.stringify(answers), onOutput: io.onRemoteOutput });
     for (const l of tailLines(s.stdout, 400)) out(`  | ${l}`);
     if (s.code !== 0) return fail('the setup on the mini PC', s);
     const f = await ssh(`${quoted(nodeExe)} ${quoted(setup)} finish --via-task`);

@@ -3,7 +3,7 @@
 // on ssh's stdin (never in argv, a command text, the output or an error), then the setup with its answers over stdin.
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { chooseHost, remoteKeyPath, runRemote, setVariablesCommand, sshOptions } from '../bin/setup/remote.mjs';
+import { LOCAL_APP_DATA_UTF8, chooseHost, remoteKeyPath, runRemote, setVariablesCommand, sshOptions, withToolPath } from '../bin/setup/remote.mjs';
 import type { RemoteIo } from '../bin/setup/remote.mjs';
 import {
   SECRET_VALUES, brickManifest, cleanTemp, fakeRunner, lines, makeApp, makeFile, makeKit, raweManifest, tempDir, within,
@@ -17,6 +17,10 @@ const LAD = `C:\\Users\\${USER}\\AppData\\Local`;
 const NODE = 'C:\\Program Files\\nodejs\\node.exe';
 const GIT = 'C:\\Program Files\\Git\\cmd\\git.exe';
 const SETUP = 'C:\\desktop-kit\\bin\\desktop-kit-setup.mjs';
+const WINAPPS = '%LOCALAPPDATA%\\Microsoft\\WindowsApps'; // left to the mini PC's cmd to expand: a profile name with an 'á'
+/** Every call after the first carries the tool PATH (an ssh session there lacks WindowsApps, Node and Git). */
+const onMini = (command: string) => withToolPath(command);
+const TOOL_PATH = /^set "PATH=%PATH%;[^"]*" & /;
 
 function world() {
   const base = tempDir();
@@ -38,18 +42,21 @@ function world() {
 }
 
 /** The mini PC as ssh sees it: cmd as the shell, pwsh, git and node there, no kit yet. */
-function miniPc(o: { pwsh?: boolean; localAppData?: string; setVarsFails?: boolean; extra?: Reply } = {}): FakeRunner {
+function miniPc(o: { pwsh?: boolean; noGit?: boolean; localAppData?: string; cmdSays?: string; setVarsFails?: boolean; extra?: Reply } = {}): FakeRunner {
   return fakeRunner((program, args, options) => {
     const forced = o.extra?.(program, args, options);
     if (forced) return forced;
     if (program === 'reg') return { code: 1 };
     if (program === 'ssh-keygen') return { code: 1 };
     if (program !== 'ssh') return undefined;
-    const command = args.at(-1) ?? '';
-    if (command === 'chcp 65001 >nul & echo %LOCALAPPDATA%') return { stdout: `${o.localAppData ?? LAD}\r\n` };
+    const command = (args.at(-1) ?? '').replace(TOOL_PATH, '');
+    // cmd answers in a legacy code page over ssh (cmdSays: its garbled copy); PowerShell answers in UTF-8
+    if (command === 'chcp 65001 >nul & echo %LOCALAPPDATA%') return { stdout: `${o.cmdSays ?? o.localAppData ?? LAD}\r\n` };
+    if (command === LOCAL_APP_DATA_UTF8) return { stdout: o.localAppData ?? LAD };
     if (command === 'where pwsh') return o.pwsh === false ? { code: 1, stderr: 'INFO: Could not find files' } : { stdout: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe\r\n' };
-    if (command === 'where git') return { stdout: `${GIT}\r\n` };
+    if (command === 'where git') return o.noGit ? { code: 1, stderr: 'INFO: Could not find files' } : { stdout: `${GIT}\r\n` };
     if (command === 'where node') return { stdout: `${NODE}\r\n` };
+    if (command.startsWith('winget install ')) return { stdout: 'Successfully installed\r\n' };
     if (command.startsWith('if exist')) return { stdout: 'no\r\n' };
     if (command.includes('SetEnvironmentVariable')) {
       if (o.setVarsFails) return { code: 1, stderr: `At line:1 char:9 near '${SECRET_VALUES[2]}'` };
@@ -95,16 +102,19 @@ describe('remote: the whole run', () => {
     expect(sshOptions(w.sshKey)).toEqual(['-i', w.sshKey, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=20']);
     expect(ssh.map((c) => c.args[9])).toEqual([
       'chcp 65001 >nul & echo %LOCALAPPDATA%',
-      'where pwsh',
-      'where git',
-      'where node',
-      `if exist "${SETUP}" (echo yes) else (echo no)`,
-      'if exist "C:\\desktop-kit\\.git" (echo yes) else (echo no)',
-      `"${GIT}" clone https://github.com/zgyorkei/desktop-kit.git "C:\\desktop-kit"`,
-      `if not exist "${LAD}\\desktop-kit\\service\\lease\\keys" mkdir "${LAD}\\desktop-kit\\service\\lease\\keys"`,
-      setVariablesCommand('pwsh', ['RAWE_CEEK_FIREBASE_KEY_FILE', 'RAWE_CEEK_FIRESTORE_DATABASE', 'RAWE_CEEK_LOCAL_KEY', 'RAWE_CEEK_GEMINI_API_KEY', 'BRICKBUDGET_URL', 'BRICKBUDGET_CRON_SECRET']),
-      `"${NODE}" "${SETUP}" --answers -`,
-      `"${NODE}" "${SETUP}" finish --via-task`,
+      LOCAL_APP_DATA_UTF8,
+      ...[
+        'where pwsh',
+        'where git',
+        'where node',
+        `if exist "${SETUP}" (echo yes) else (echo no)`,
+        'if exist "C:\\desktop-kit\\.git" (echo yes) else (echo no)',
+        `"${GIT}" clone https://github.com/zgyorkei/desktop-kit.git "C:\\desktop-kit"`,
+        `if not exist "${LAD}\\desktop-kit\\service\\lease\\keys" mkdir "${LAD}\\desktop-kit\\service\\lease\\keys"`,
+        setVariablesCommand('pwsh', ['RAWE_CEEK_FIREBASE_KEY_FILE', 'RAWE_CEEK_FIRESTORE_DATABASE', 'RAWE_CEEK_LOCAL_KEY', 'RAWE_CEEK_GEMINI_API_KEY', 'BRICKBUDGET_URL', 'BRICKBUDGET_CRON_SECRET']),
+        `"${NODE}" "${SETUP}" --answers -`,
+        `"${NODE}" "${SETUP}" finish --via-task`,
+      ].map(onMini),
     ]);
 
     // the key file goes from its place here straight into the mini PC's profile; this side never opens it
@@ -143,7 +153,39 @@ describe('remote: the whole run', () => {
     expect(await runRemote({ apps: ['rawe-ceek'] }, x)).toBe(0);
     expect(x.outLines.list).toContain('pwsh is not on the mini PC: Windows PowerShell (powershell.exe -NoProfile -NonInteractive) sets the variables');
     const setVars = run.calls.find((c) => c.args.at(-1)?.includes('SetEnvironmentVariable'));
-    expect(setVars?.args.at(-1)?.startsWith('powershell.exe -NoProfile -NonInteractive -Command ')).toBe(true);
+    expect(setVars?.args.at(-1)?.replace(TOOL_PATH, '').startsWith('powershell.exe -NoProfile -NonInteractive -Command ')).toBe(true);
+  });
+
+  it('puts WindowsApps, Node and Git on the PATH of every call after the first, and installs a missing Git with winget there', async () => {
+    const w = world();
+    const run = miniPc({ noGit: true });
+    const x = io(w, run);
+    expect(await runRemote({ apps: ['rawe-ceek'] }, x)).toBe(0);
+    const commands = run.calls.filter((c) => c.program === 'ssh').map((c) => c.args.at(-1) ?? '');
+    expect(commands.slice(0, 2)).toEqual(['chcp 65001 >nul & echo %LOCALAPPDATA%', LOCAL_APP_DATA_UTF8]);
+    for (const c of commands.slice(2)) expect(c.startsWith(`set "PATH=%PATH%;C:\\Program Files\\nodejs;C:\\Program Files\\Git\\cmd;${WINAPPS}" & `)).toBe(true);
+    const winget = commands.find((c) => c.includes('winget install'));
+    expect(winget).toBe(onMini('winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements'));
+    expect(x.outLines.list).toContain('git is not on the mini PC: installing it with winget (Git.Git)');
+  });
+
+  it('takes the profile path from PowerShell\'s UTF-8 when cmd\'s answer is garbled by a legacy code page', async () => {
+    const w = world();
+    const run = miniPc({ localAppData: LAD, cmdSays: 'C:\\Users\\Zolt\uFFFDn\\AppData\\Local' });
+    const x = io(w, run);
+    expect(await runRemote({ apps: ['rawe-ceek'] }, x)).toBe(0);
+    const scp = run.calls.find((c) => c.program === 'scp');
+    expect(scp?.args.at(-1)).toBe(`${USER}@minipc:C:/Users/${USER}/AppData/Local/desktop-kit/service/lease/keys/rawe-ceek.json`);
+    expect(run.calls.some((c) => c.args.at(-1)?.includes('\uFFFD'))).toBe(false);
+  });
+
+  it('stops when the profile path cannot be read right (no wrong folder is made there)', async () => {
+    const w = world();
+    const run = miniPc({ cmdSays: 'C:\\Users\\Zolt\uFFFDn\\AppData\\Local', extra: (p, a) => (p === 'ssh' && a.at(-1) === LOCAL_APP_DATA_UTF8 ? { code: 1, stderr: 'no powershell' } : undefined) });
+    const x = io(w, run);
+    expect(await runRemote({ apps: ['rawe-ceek'] }, x)).toBe(1);
+    expect(x.errLines.text()).toContain('LOCALAPPDATA has a character this side cannot read');
+    expect(run.calls.some((c) => c.program === 'scp' || c.args.at(-1)?.includes('mkdir'))).toBe(false);
   });
 
   it('a failed variable step names the variables only, never a value (not even from the error text)', async () => {

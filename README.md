@@ -499,7 +499,9 @@ node bin/desktop-kit-setup.mjs remote --dry-run
 - **ssh.** Every call is `ssh -i <key> -o BatchMode=yes -o StrictHostKeyChecking=accept-new`: never `ssh-add` or an
   agent, never `StrictHostKeyChecking=no`. A host key not yet in `known_hosts` is accepted on the first connection and
   checked from then on; `--dry-run` says which it is. The mini PC's ssh shell must be cmd (OpenSSH's default on
-  Windows).
+  Windows). An ssh session there has only the machine PATH of the moment sshd started (not the user's `WindowsApps`
+  folder, where `winget` and `pwsh` live, and not Node or Git installed since), so every call after the first puts
+  `C:\Program Files\nodejs`, `C:\Program Files\Git\cmd` and `%LOCALAPPDATA%\Microsoft\WindowsApps` on its PATH.
 - **No value in sight.** The commands sent carry names and paths only. Each value goes over ssh's stdin and is read on
   the mini PC by `pwsh -NoProfile -NonInteractive` (Windows PowerShell when pwsh is missing), never with an
   execution-policy bypass and with no script file on either machine. The output names the variables, never their
