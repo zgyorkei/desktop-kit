@@ -127,6 +127,54 @@ describe('the plan per role', () => {
   });
 });
 
+// DK.MINIPC.LEGO-LEASE-DATABASE: Brick Tracker's data is in a named Firestore database, so its lease names the database
+// as an ask's {placeholder}, and the plan fills it into 'lease app add ... --database' (without it the lease reads
+// "(default)" and Firestore answers 404). The ids here are made up.
+describe('a lease that names its database', () => {
+  const legoManifest = validateManifest({
+    schema: 1,
+    app: 'lego-tracker',
+    name: 'Brick Tracker',
+    repo: 'https://github.com/zgyorkei/lego-tracker.git',
+    ask: [{ id: 'database', label: 'The Firestore database', kind: 'database', from: 'BRICK_TRACKER_FIRESTORE_DATABASE' }],
+    install: [['npm', 'ci']],
+    services: [{ module: 'service/prices.mjs', leased: true }],
+    variables: [
+      { name: 'BRICK_TRACKER_FIRESTORE_KEY_FILE', kind: 'keyfile' },
+      { name: 'BRICK_TRACKER_FIRESTORE_DATABASE', kind: 'plain', value: '{database}' },
+    ],
+    lease: { app: 'lego-tracker', project: 'lego-project-1', database: '{database}' },
+  });
+  const legoApp = (over: Partial<PlanApp> = {}): PlanApp => ({
+    id: 'lego-tracker', name: 'Brick Tracker', folder: 'C:\\apps\\lego-tracker', exists: true, manifest: legoManifest, asks: { database: 'lego-db' }, values: {}, key: 'C:\\keys\\lego.json', ...over,
+  });
+  const leaseAdd = (p: { steps: { program: string; args: string[] }[] }) => p.steps.filter((s) => s.args.includes('app') && s.args.includes('add')).map((s) => s.args.slice(1));
+
+  it('fills {database} from the answer into lease app add, after --project', () => {
+    const plan = buildPlan(input('mini', { apps: [legoApp()] }));
+    expect(leaseAdd(plan)).toEqual([['lease', 'app', 'add', 'lego-tracker', 'C:\\keys\\lego.json', '--project', 'lego-project-1', '--database', 'lego-db']]);
+    expect(plan.steps.find((s) => s.args.includes('--database'))?.copiesKey).toBe('C:\\keys\\lego.json');
+    // the same answer fills the plain variable, so the lease and the service read one database
+    expect(plan.variables.find((v) => v.name === 'BRICK_TRACKER_FIRESTORE_DATABASE')).toMatchObject({ action: 'set', value: 'lego-db' });
+  });
+
+  it('with the key already in the profile the step has no path and still names project and database', () => {
+    const plan = buildPlan(input('mini', { apps: [legoApp({ key: 'profile' })] }));
+    expect(leaseAdd(plan)).toEqual([['lease', 'app', 'add', 'lego-tracker', '--project', 'lego-project-1', '--database', 'lego-db']]);
+    expect(plan.steps.some((s) => s.copiesKey !== undefined)).toBe(false);
+  });
+
+  it('without an answer the lease is not added with the wrong database: a warning, no step', () => {
+    const plan = buildPlan(input('mini', { apps: [legoApp({ asks: {} })] }));
+    expect(leaseAdd(plan)).toEqual([]);
+    expect(plan.warnings).toContain('Brick Tracker: no answer for {database}, so its lease is not set');
+  });
+
+  it('solo adds no lease entry, so no step names a database there', () => {
+    expect(leaseAdd(buildPlan(input('solo', { apps: [legoApp()] })))).toEqual([]);
+  });
+});
+
 describe('the variables', () => {
   it('setx only for plain values and key file paths; a secret is only checked, never set', () => {
     const plan = buildPlan(input('mini'));
