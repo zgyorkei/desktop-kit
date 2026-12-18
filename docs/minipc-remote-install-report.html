@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini PC remote install: report (DK.MINIPC.REMOTE-INSTALL)</title>
+<style>
+  :root { --bg:#14181a; --panel:#1d2427; --line:#33403f; --text:#e3ebe8; --dim:#9db0aa; --ok:#6fd08c; --warn:#f2c14e; --bad:#ef7b6b; --acc:#7cc4b0; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 22px 60px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 19px; margin: 34px 0 10px; color: var(--acc); border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+  h3 { font-size: 15px; margin: 18px 0 6px; }
+  p { margin: 8px 0; }
+  .sub { color: var(--dim); margin: 0 0 18px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 16px 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .card b { display: block; font-size: 13px; color: var(--dim); font-weight: 600; margin-bottom: 4px; }
+  .card span { font-size: 17px; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 600; font-size: 13px; background: #182023; }
+  tr:last-child td { border-bottom: 0; }
+  code, pre { font: 13px/1.45 Consolas, "Cascadia Mono", monospace; }
+  code { background: #101517; padding: 1px 5px; border-radius: 4px; }
+  pre { background: #101517; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 3px 0; }
+  .tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); margin-right: 6px; }
+  .tag.ok { border-color: var(--ok); } .tag.warn { border-color: var(--warn); } .tag.bad { border-color: var(--bad); }
+  .note { background: #1b2427; border-left: 3px solid var(--warn); padding: 8px 12px; border-radius: 0 6px 6px 0; margin: 12px 0; }
+  footer { margin-top: 40px; color: var(--dim); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Mini PC remote install: report</h1>
+<p class="sub">Work item DK.MINIPC.REMOTE-INSTALL, 2026-12-18. The mini PC (WIN-ADLB92CS6MV) was set up from this PC over ssh with <code>desktop-kit-setup.mjs remote</code>. No secret value appears on this page; names, paths and sizes only.</p>
+
+<div class="cards">
+  <div class="card"><b>Installed and answering</b><span class="ok">Rawe Ceek, Brick Tracker</span></div>
+  <div class="card"><b>Not installed (gaps)</b><span class="warn">BrickBudget, SmakMal</span></div>
+  <div class="card"><b>Lease</b><span class="ok">both held by the mini PC</span></div>
+  <div class="card"><b>Update at 04:00</b><span class="ok">task ready, next 19 Dec 04:00</span></div>
+</div>
+
+<div class="note">
+  <b>Two apps are up, two are not.</b> BrickBudget and SmakMal are private GitHub repositories, and the mini PC has no GitHub login, so its setup cannot pull them. Neither has a lease key on this PC either. Both are described under "Gaps and what to do" with the exact next step. Their repository copies are already on the mini PC, so the later run does not have to clone.
+</div>
+
+<h2>1. What answers on the mini PC</h2>
+<p>Read over ssh after the install finished (read-only commands; only names, sizes and states were looked at).</p>
+<table>
+  <tr><th>Check</th><th>Result</th></tr>
+  <tr><td>Service health, <code>http://127.0.0.1:47380/health</code> on the mini PC</td><td><span class="tag ok">ok</span> HTTP 200</td></tr>
+  <tr><td>Service</td><td>desktop-kit service 0.2.0, lease mode firestore, "this machine is the preferred holder"</td></tr>
+  <tr><td>Lease rawe-ceek</td><td><span class="tag ok">holder</span> held by the mini PC</td></tr>
+  <tr><td>Lease lego-tracker</td><td><span class="tag ok">holder</span> held by the mini PC (after the database fix, see gaps)</td></tr>
+  <tr><td>Services</td><td>
+    <code>rawe-ceek-local</code> running (local), <code>rawe-ceek-daily</code> running (leased),
+    <code>lt-backup</code> running (local), <code>lt-lookup</code> running (local), <code>lt-prices</code> running (leased)
+  </td></tr>
+  <tr><td>Key files in <code>%LOCALAPPDATA%\desktop-kit\service\lease\keys</code></td><td><code>rawe-ceek.json</code> (2371 bytes), <code>lego-tracker.json</code> (2414 bytes)</td></tr>
+  <tr><td>Scheduled task <code>desktop-kit update</code></td><td>Ready, daily at 04:00 (runs <code>update --auto</code> with rollback), next run 19 Dec 2026 04:00. Logon mode "Interactive only" (see gaps).</td></tr>
+  <tr><td>User variable names on the mini PC</td><td>
+    BRICK_TRACKER_FIRESTORE_DATABASE, BRICK_TRACKER_FIRESTORE_KEY_FILE, BRICK_TRACKER_UID, BRICKBUDGET_CRON_SECRET, BRICKBUDGET_URL,
+    GEMINI_API_KEY, RAWE_CEEK_FIREBASE_KEY_FILE, RAWE_CEEK_LOCAL_KEY, SMAKMAL_CRON_SECRET, SMAKMAL_URL (the ten the dry run listed)
+  </td></tr>
+</table>
+
+<h2>2. What was installed, and where</h2>
+<ul>
+  <li><b>desktop-kit</b>: cloned into <code>C:\desktop-kit</code> on the mini PC, at main (bbb2d1d). Git and Node.js LTS were not on the mini PC and were installed with winget.</li>
+  <li><b>Apps</b>: <code>C:\git_personal\rawe_ceek</code> and <code>C:\git_personal\lego-tracker</code>, with <code>npm ci</code> (and <code>npm --prefix service ci</code> for Brick Tracker).</li>
+  <li><b>Role</b> mini: preferred lease holder, tray off, start at sign-in on, automatic update at 04:00 with rollback.</li>
+  <li><b>Key files</b>, copied with <code>scp</code> straight from their place on this PC (never opened here), to the mini PC's lease key folder: Rawe Ceek's key and Brick Tracker's key.</li>
+  <li><b>Variables</b>, set with <code>[Environment]::SetEnvironmentVariable(name, value, 'User')</code> on the mini PC. Each value went through ssh stdin only, never a command line.</li>
+  <li><b>Origins</b> allowed to call the service: https://rawe-ceek.vercel.app, https://lego.gykovacszoltan.hu.</li>
+</ul>
+
+<h2>3. The dry run that was shown first</h2>
+<p><code>remote --dry-run --apps rawe-ceek,brickbudget,smakmal,lego-tracker</code>: nothing was done on either machine.</p>
+<table>
+  <tr><th>Files to copy (from this PC)</th><th>To (on the mini PC)</th></tr>
+  <tr><td><code>C:\Users\zoltan.gyorkei\keys\rawe-ceek-writer-key.json</code></td><td><code>%LOCALAPPDATA%\desktop-kit\service\lease\keys\rawe-ceek.json</code></td></tr>
+  <tr><td><code>C:\Users\zoltan.gyorkei\keys\brick-tracker-service-0093247413-d7c5e981c9e4.json</code></td><td><code>%LOCALAPPDATA%\desktop-kit\service\lease\keys\lego-tracker.json</code></td></tr>
+</table>
+<table>
+  <tr><th>Variable (names only)</th><th>Kind</th><th>App</th></tr>
+  <tr><td>RAWE_CEEK_FIREBASE_KEY_FILE</td><td>key file path</td><td>Rawe Ceek</td></tr>
+  <tr><td>RAWE_CEEK_LOCAL_KEY</td><td>secret</td><td>Rawe Ceek</td></tr>
+  <tr><td>BRICKBUDGET_URL</td><td>plain</td><td>BrickBudget</td></tr>
+  <tr><td>BRICKBUDGET_CRON_SECRET</td><td>secret</td><td>BrickBudget</td></tr>
+  <tr><td>SMAKMAL_URL</td><td>plain</td><td>SmakMal</td></tr>
+  <tr><td>SMAKMAL_CRON_SECRET</td><td>secret</td><td>SmakMal</td></tr>
+  <tr><td>BRICK_TRACKER_FIRESTORE_KEY_FILE</td><td>key file path</td><td>Brick Tracker</td></tr>
+  <tr><td>BRICK_TRACKER_FIRESTORE_DATABASE</td><td>plain</td><td>Brick Tracker</td></tr>
+  <tr><td>BRICK_TRACKER_UID</td><td>plain</td><td>Brick Tracker</td></tr>
+  <tr><td>GEMINI_API_KEY</td><td>secret</td><td>Brick Tracker</td></tr>
+</table>
+<p>Not set because they are unset on this PC (all optional): RAWE_CEEK_FIRESTORE_DATABASE, RAWE_CEEK_GEMINI_API_KEY, BRICKBUDGET_GEMINI_API_KEY, BRICK_TRACKER_BACKUP_DIR. The Brick Tracker daily backup therefore uses its default folder.</p>
+<p>Note: the last run installed only Rawe Ceek and Brick Tracker, but the earlier runs had already set the ten variables, including the BrickBudget and SmakMal ones. They are harmless there and will be right when those two apps follow.</p>
+
+<h2>4. Gaps and what to do</h2>
+
+<h3><span class="tag warn">BrickBudget and SmakMal: no GitHub access on the mini PC</span></h3>
+<p>Their repositories (zgyorkei/budget-tracker, zgyorkei/smakmal) are private. On the mini PC <code>git clone</code> and <code>git pull --ff-only</code> asked for a GitHub user name and failed (no terminal over ssh). The setup does a pull before <code>npm ci</code>, and so does the daily update, so the two apps cannot be set up or updated there until the mini PC can read those repositories. I did not put any credential there (no Credential Manager, no token).</p>
+<ul>
+  <li>What I did instead: made a git bundle of each repository's <code>origin/main</code> on this PC, copied it to the mini PC with <code>scp</code>, and created the clones there (<code>git init</code>, <code>fetch</code> from the bundle, <code>origin</code> set to the GitHub address, <code>main</code> tracking <code>origin/main</code>). The bundles were deleted on both machines afterwards. Result: <code>C:\git_personal\budget-tracker</code> at f0e9afa and <code>C:\git_personal\smakmal</code> at 74c94e0, the same commits as on this PC. Nothing in them is set up yet (no <code>npm ci</code>, no services).</li>
+  <li><b>You decide:</b> how the mini PC gets read access to those two repositories (for example a read-only deploy key or a GitHub sign-in done by you on the mini PC itself). It is a credential, so it is yours to place.</li>
+</ul>
+
+<h3><span class="tag warn">BrickBudget and SmakMal: no lease key</span></h3>
+<ul>
+  <li><b>BrickBudget</b>: its Firebase project is <code>project-4487989f-6cd2-44af-a40</code> (from budget-tracker's <code>firebase-applet-config.json</code>). The file <code>brick-budget-22b1169738e1.json</code> in <code>C:\Users\zoltan.gyorkei\keys</code> is named for a project called <code>brick-budget</code>, so it does not match, and I did not copy it. A service account key for that project with Firestore access has to be made in the Google Cloud console (README, the lease section).</li>
+  <li><b>SmakMal</b>: no key file on this PC. It shares a Firebase project with acn-ultra-balaton.</li>
+  <li>Without a key their leased services (<code>bt-prices</code>, <code>sm-reminders</code>) wait; the local ones (<code>bt-shops</code>, <code>bt-magazines</code>) would run.</li>
+</ul>
+<p>When both are in place, from this PC (PowerShell, the key paths are yours to fill in):</p>
+<pre>$env:DESKTOP_KIT_KEY_BRICKBUDGET = '&lt;path to the BrickBudget key file&gt;'
+$env:DESKTOP_KIT_KEY_SMAKMAL = '&lt;path to the SmakMal key file&gt;'
+node desktop-kit-setup.mjs remote --apps rawe-ceek,brickbudget,smakmal,lego-tracker --apps-folder 'C:\git_personal'</pre>
+<p>Run it from a desktop-kit checkout that has <code>bin/setup</code> (this item's branch has it; the main checkout of C:\git_personal\desktop-kit was behind at the time).</p>
+
+<h3><span class="tag warn">Brick Tracker lease: the manifest names no database</span></h3>
+<p>After the install, the lease of lego-tracker was <code>unreachable</code>: Firestore answered "404, the database (default) does not exist" for project gen-lang-client-0093247413. The project is right; Brick Tracker keeps its data in a named database (the value of BRICK_TRACKER_FIRESTORE_DATABASE), and its <code>desktop-kit.app.json</code> lease entry has only <code>app</code> and <code>project</code>. The setup's plan supports <code>lease.database</code>, so the manifest needs one more line.</p>
+<ul>
+  <li>Fixed on the mini PC by hand: <code>lease app add lego-tracker --project gen-lang-client-0093247413 --database %BRICK_TRACKER_FIRESTORE_DATABASE%</code>, with the value read from the variable already on the mini PC (so it never went through a command line of mine). After that the lease showed "held by this machine".</li>
+  <li><b>Still open:</b> add <code>"database": "{database}"</code> to the lease entry in lego-tracker's <code>desktop-kit.app.json</code>. Until then a repeated <code>remote</code> run re-adds the lease without the database and breaks it again (the plan's <code>lease app add lego-tracker --project ...</code> step takes <code>--database</code> only when the manifest names one). Queued as a follow-up.</li>
+</ul>
+
+<h3><span class="tag warn">The 04:00 update runs only while the user is signed in</span></h3>
+<p>The task <code>desktop-kit update</code> is created by the setup with logon mode "Interactive only". If the mini PC is signed out at 04:00 it does not run. The service itself starts at sign-in (autostart on). Not changed.</p>
+
+<h3><span class="tag warn">Optional variables not set</span></h3>
+<p>RAWE_CEEK_FIRESTORE_DATABASE, RAWE_CEEK_GEMINI_API_KEY, BRICKBUDGET_GEMINI_API_KEY and BRICK_TRACKER_BACKUP_DIR are unset on this PC, so they are not set there either. Set them on the mini PC yourself if the apps need them.</p>
+
+<h2>5. Code bugs found and fixed (committed on item/DK.MINIPC.REMOTE-INSTALL, not pushed)</h2>
+<table>
+  <tr><th>Commit</th><th>What was wrong</th><th>Fix</th></tr>
+  <tr>
+    <td><code>ceafca7</code></td>
+    <td>Over ssh the mini PC's session PATH holds only the machine PATH from when sshd started: no <code>winget</code>, no <code>pwsh</code> (both in the user's WindowsApps folder), and no Node or Git right after they are installed. Remote mode stopped with "winget is not recognized". Also, <code>cmd</code> answers in a legacy code page over ssh, so the profile folder with an accented letter came back garbled and the key files and variables would have gone to a wrong path.</td>
+    <td>Every call after the first puts the Node, Git and WindowsApps folders on PATH (literal <code>%LOCALAPPDATA%</code>, expanded on the mini PC). The exact profile path is read from PowerShell as raw UTF-8; the run stops if it still cannot be read right. Tests added (17 of 17 in <code>setupRemote.test.ts</code>), README sentence added.</td>
+  </tr>
+  <tr>
+    <td><code>cdef9a2</code></td>
+    <td>With the apps folder at a drive root (<code>C:\</code>) the setup crashed with <code>EPERM, mkdir 'C:\'</code>: Node's recursive mkdir of a drive root throws on Windows.</td>
+    <td>The setup makes the parent folder only when it is not there. A test checks the parent is not made again. This is in the kit's setup program, which the mini PC takes from GitHub, so it is not on the mini PC until pushed; the install used <code>C:\git_personal</code> and did not need it.</td>
+  </tr>
+</table>
+
+<h2>6. Checks</h2>
+<table>
+  <tr><th>Check</th><th>Result</th></tr>
+  <tr><td>ssh to the mini PC with the key (<code>-i</code>, BatchMode, accept-new), by name and by IP</td><td><span class="tag ok">pass</span> answered with the machine name</td></tr>
+  <tr><td>Dry run (list of files and variable names)</td><td><span class="tag ok">pass</span> nothing done</td></tr>
+  <tr><td><code>npx vitest run test/setupRemote.test.ts</code> and <code>test/setupPlan.test.ts</code></td><td><span class="tag ok">pass</span> 17 of 17 and 34 of 34</td></tr>
+  <tr><td><code>npm run typecheck</code></td><td><span class="tag ok">pass</span> after both fixes</td></tr>
+  <tr><td><code>npm test</code> (full suite), run again after the second fix</td><td><span class="tag ok">pass</span> 21 files, 393 tests passed, 3 skipped (392 before the second fix added its test)</td></tr>
+  <tr><td>Services, leases, health, key files, task, variable names (section 1)</td><td><span class="tag ok">pass</span> for Rawe Ceek and Brick Tracker</td></tr>
+</table>
+
+<h3>The runs, in order</h3>
+<ol>
+  <li>Stopped at "winget is not recognized" (ssh PATH). Nothing was changed on the mini PC.</li>
+  <li>The same, after a first PATH fix built from a garbled profile path. Nothing was changed.</li>
+  <li>Got past it: Git and Node installed with winget, desktop-kit cloned, keys copied, ten variables set; then stopped at <code>mkdir 'C:\'</code> (the drive-root bug).</li>
+  <li>With the apps folder <code>C:\git_personal</code>: Rawe Ceek cloned; BrickBudget's clone failed (private repository, no GitHub login).</li>
+  <li>With the private repositories put in place from bundles: Brick Tracker cloned, Rawe Ceek pulled and built; stopped at BrickBudget's <code>git pull</code> (same cause).</li>
+  <li>With only Rawe Ceek and Brick Tracker: finished ("the mini PC is set up"), service started and answering.</li>
+</ol>
+
+<h2>7. Known weaknesses of remote mode (for later)</h2>
+<ul>
+  <li>It finds the apps' manifests only beside the kit folder or through this PC's own setup state. Run from a worktree it needed a scratch setup state (<code>C:\git_personal\_worktree\dk-remote-home\setup.json</code>, pointing at the app folders on this PC).</li>
+  <li>The default apps folder on the mini PC is derived from this PC's path; it is better to always pass <code>--apps-folder</code>.</li>
+  <li><code>chcp 65001</code> has no effect over the mini PC's ssh session; any text with accented letters should come from PowerShell as UTF-8, as the fix does.</li>
+  <li>A private app repository cannot be installed remotely without a GitHub login on the mini PC; remote mode could offer the bundle transfer used here.</li>
+</ul>
+
+<h2>8. Left behind</h2>
+<ul>
+  <li>This PC: the scratch folder <code>C:\git_personal\_worktree\dk-remote-home</code> (<code>setup.json</code> and an install log, no secrets) and the worktree <code>C:\git_personal\_worktree\desktop-kit@DK.MINIPC.REMOTE-INSTALL</code> (kept so this page still opens). This page lands in <code>docs/</code> of C:\git_personal\desktop-kit once the item branch is merged.</li>
+  <li>The mini PC: <code>C:\desktop-kit</code>, <code>C:\git_personal\{rawe_ceek, lego-tracker, budget-tracker, smakmal}</code>, Git and Node.js from winget. The ssh key was never added to an agent; the host key was accepted once with accept-new.</li>
+</ul>
+
+<footer>DK.MINIPC.REMOTE-INSTALL, written 2026-12-18. No secret value, key content or token was read, typed, shown or logged.</footer>
+</main>
+</body>
+</html>
