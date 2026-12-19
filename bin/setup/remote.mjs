@@ -6,8 +6,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_QUIET_HOUR, checkKeyFile, keyVariableOf, leaseKeyFile, loadState, readUserVariable, tailLines } from './core.mjs';
-import { fillTemplate, loadCatalog, manifestFromGit, readManifest } from './manifest.mjs';
+import { DEFAULT_QUIET_HOUR, checkKeyFile, cleanPath, keyVariableOf, leaseKeyFile, loadState, readUserVariable, tailLines } from './core.mjs';
+import { MANIFEST_FILE, fillTemplate, loadCatalog, manifestFromGit, readManifest } from './manifest.mjs';
 
 export const REMOTE_KIT = 'C:\\desktop-kit';
 const KIT_REPO = 'https://github.com/zgyorkei/desktop-kit.git';
@@ -63,8 +63,48 @@ export async function chooseHost({ host, var: get, lookup }) {
   throw new Error(name ? `${name} did not resolve and DK_MINIPC_IP is not set` : 'no host: give --host or set DK_MINIPC_HOST (and DK_MINIPC_IP as the fallback)');
 }
 
+/** A full Windows path on the mini PC: a drive and a slash (C:\git_personal) or a share (\\server\share). */
+export const isFullWindowsPath = (p) => /^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(p);
+
 /**
- * remote [--host <h>] [--key <ssh key>] [--apps a,b] [--dry-run] [--apps-folder <path on the mini PC>].
+ * The checkout a git worktree belongs to, else undefined. A worktree's .git is a file ("gitdir: <main>/.git/worktrees/<name>");
+ * a normal checkout's .git is a folder, so reading it fails and nothing is returned.
+ */
+export function mainCheckoutOf(dir, readText = (file) => fs.readFileSync(file, 'utf8')) {
+  let text;
+  try { text = readText(path.join(dir, '.git')); } catch { return undefined; }
+  const m = /^gitdir:\s*(.+?)\s*$/m.exec(String(text));
+  if (!m) return undefined;
+  const gitdir = path.resolve(dir, m[1]).replace(/\\/g, '/');
+  const at = gitdir.toLowerCase().lastIndexOf('/.git/worktrees/');
+  return at > 0 ? path.normalize(gitdir.slice(0, at)) : undefined;
+}
+
+/**
+ * Where an app's folder may be on this PC, in the order tried: under --apps-source, the folder this PC's setup state
+ * names for it, beside the kit folder, beside the checkout the kit folder is a worktree of (the kit is run from an
+ * item's worktree, the apps sit beside the main checkout), and under this PC's own apps folder. [{ folder, why }].
+ */
+export function appFolderCandidates({ entry, id, appsSource, state, kitDir, readText }) {
+  const found = [];
+  const add = (folder, why) => {
+    if (folder && !found.some((f) => f.folder.toLowerCase() === path.resolve(folder).toLowerCase())) found.push({ folder: path.resolve(folder), why });
+  };
+  if (appsSource) add(path.join(appsSource, entry.folder), '--apps-source');
+  add(state?.apps?.[id]?.folder, 'this PC\'s setup state');
+  add(path.join(path.dirname(kitDir), entry.folder), 'beside the kit folder');
+  const main = mainCheckoutOf(kitDir, readText);
+  if (main) add(path.join(path.dirname(main), entry.folder), `beside ${main}, which the kit folder is a worktree of`);
+  if (state?.appsFolder) add(path.join(state.appsFolder, entry.folder), 'this PC\'s setup state (its apps folder)');
+  return found;
+}
+
+/**
+ * remote [--host <h>] [--key <ssh key>] [--apps a,b] [--dry-run] [--apps-source <folder on this PC>]
+ * [--apps-folder <path on the mini PC>].
+ * The apps' manifests are read on this PC: under appsSource (the folder that holds the app folders), else where
+ * appFolderCandidates looks. The apps' folder on the mini PC is appsFolder, else the mini PC's own choice (its setup.json,
+ * else beside its kit): never a path taken from this PC.
  * io: { env, out, err, run, lookup?, kitDir, home, exists? }. Resolves the exit code.
  */
 export async function runRemote(opts, io) {
@@ -73,6 +113,18 @@ export async function runRemote(opts, io) {
   const lookup = io.lookup ?? ((h) => dnsPromises.lookup(h));
   const get = (name) => readUserVariable(name, { env, run });
   out(`desktop-kit remote setup of the mini PC${opts.dryRun ? ' (dry run: nothing is copied, nothing runs there)' : ''}`);
+
+  // the two folder options, checked before anything connects
+  const appsFolder = opts.appsFolder === undefined ? undefined : cleanPath(opts.appsFolder);
+  if (appsFolder !== undefined && !isFullWindowsPath(appsFolder)) {
+    err(`--apps-folder is a folder on the mini PC and must be a full Windows path (like C:\\git_personal), not ${JSON.stringify(appsFolder)}`);
+    return 2;
+  }
+  const appsSource = opts.appsSource === undefined ? undefined : path.resolve(cleanPath(opts.appsSource));
+  if (appsSource !== undefined && !exists(appsSource)) {
+    err(`--apps-source ${appsSource} is not a folder on this PC (it is the folder that holds the apps' folders, like C:\\git_personal)`);
+    return 2;
+  }
 
   // where and as whom
   let host;
@@ -96,16 +148,26 @@ export async function runRemote(opts, io) {
   for (const id of ids) {
     const entry = catalog.apps.find((c) => c.id === id);
     if (!entry) { err(`${id} is not in the catalog (${catalog.apps.map((c) => c.id).join(', ')})`); return 2; }
-    const folders = [state?.apps?.[id]?.folder, path.join(path.dirname(kitDir), entry.folder)].filter(Boolean);
+    const folders = appFolderCandidates({ entry, id, appsSource, state, kitDir, readText: io.readText });
     let manifest = null;
+    let from = '';
     for (const f of folders) {
       try {
-        manifest = readManifest(f, entry) ?? (exists(path.join(f, '.git')) ? await manifestFromGit(f, entry, run) : null);
+        manifest = readManifest(f.folder, entry);
+        if (manifest) from = `${f.folder} (${f.why})`;
+        else if (exists(path.join(f.folder, '.git'))) {
+          manifest = await manifestFromGit(f.folder, entry, run);
+          if (manifest) from = `${f.folder} (${f.why}; the clone's origin, its working tree has no manifest yet)`;
+        }
       } catch (e) { err(e instanceof Error ? e.message : String(e)); return 1; }
       if (manifest) break;
     }
-    if (!manifest) { err(`${entry.name}: no desktop-kit.app.json found on this PC (looked in ${folders.join(', ')})`); return 1; }
-    apps.push({ id, entry, manifest });
+    if (!manifest) {
+      err(`${entry.name}: no ${MANIFEST_FILE} found on this PC (looked in ${folders.map((f) => f.folder).join(', ')})`);
+      err(`say where the apps are with --apps-source <the folder on this PC that holds ${entry.folder}>`);
+      return 1;
+    }
+    apps.push({ id, entry, manifest, from });
   }
 
   // per app: the asks (from this PC's variables), the key file, the variables' values (kept in memory, never shown)
@@ -147,14 +209,18 @@ export async function runRemote(opts, io) {
       values.push({ name: v.name, kind: v.kind, value });
     }
   }
-  const appsFolder = opts.appsFolder ?? state?.appsFolder ?? path.dirname(kitDir);
   const quietHour = state?.quietHour ?? DEFAULT_QUIET_HOUR;
+  const appsAre = appsFolder !== undefined
+    ? `${appsFolder} (--apps-folder)`
+    : `in the folder the mini PC's own setup.json names, else beside its kit (${path.win32.dirname(REMOTE_KIT)}); nothing is taken from this PC (--apps-folder <path on the mini PC> chooses)`;
 
   out(`host: ${host.host} (${host.why})`);
   out(`user: ${user} (DK_MINIPC_USER)`);
   out(`ssh key: ${sshKey} (${keyFrom}); never added to an agent`);
   out(`host key: ${known ? 'already known on this PC, checked' : 'first connection: accepted and remembered (StrictHostKeyChecking=accept-new), checked from then on'}`);
-  out(`the mini PC: desktop-kit in ${REMOTE_KIT}, the apps in ${appsFolder}, role mini (preferred holder, tray off, update at ${quietHour})`);
+  out(`the mini PC: desktop-kit in ${REMOTE_KIT}, the apps ${appsFolder !== undefined ? 'in ' : ''}${appsAre}, role mini (preferred holder, tray off, update at ${quietHour})`);
+  out('the apps\' manifests, read on this PC:');
+  for (const a of apps) out(`  ${a.manifest.name}: ${a.from}`);
   out('files to copy:');
   for (const c of copies) out(`  ${c.local} (${c.from}) -> %LOCALAPPDATA%\\desktop-kit\\service\\lease\\keys\\${c.lease}.json`);
   if (!copies.length) out('  none');
@@ -233,7 +299,7 @@ export async function runRemote(opts, io) {
     }
     // the setup itself, with the answers over stdin
     const answers = {
-      role: 'mini', appsFolder, tray: false, quietHour, variables: false, start: false,
+      role: 'mini', ...(appsFolder !== undefined ? { appsFolder } : {}), tray: false, quietHour, variables: false, start: false,
       apps: Object.fromEntries(apps.map((a) => [a.id, { ...(copies.some((c) => c.app === a.id) ? { key: 'profile' } : {}), asks: a.asks }])),
     };
     out('running the setup on the mini PC');

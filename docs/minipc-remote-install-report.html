@@ -176,8 +176,8 @@ node desktop-kit-setup.mjs remote --apps rawe-ceek,brickbudget,smakmal,lego-trac
 
 <h2>7. Known weaknesses of remote mode (for later)</h2>
 <ul>
-  <li>It finds the apps' manifests only beside the kit folder or through this PC's own setup state. Run from a worktree it needed a scratch setup state (<code>C:\git_personal\_worktree\dk-remote-home\setup.json</code>, pointing at the app folders on this PC).</li>
-  <li>The default apps folder on the mini PC is derived from this PC's path; it is better to always pass <code>--apps-folder</code>.</li>
+  <li>It found the apps' manifests only beside the kit folder or through this PC's own setup state. Run from a worktree it needed a scratch setup state (<code>C:\git_personal\_worktree\dk-remote-home\setup.json</code>, pointing at the app folders on this PC). <strong>Fixed (DK.REMOTE.MANIFESTS-AND-APPS-FOLDER):</strong> <code>--apps-source &lt;folder&gt;</code> says where the app folders are, and a kit folder that is a git worktree also looks beside its main checkout; the error names every folder looked in.</li>
+  <li>The default apps folder on the mini PC was derived from this PC's path. <strong>Fixed (same item):</strong> without <code>--apps-folder</code> the answers carry no apps folder, so the mini PC uses its own <code>setup.json</code> or the folder beside its kit; a given <code>--apps-folder</code> must be a full Windows path.</li>
   <li><code>chcp 65001</code> has no effect over the mini PC's ssh session; any text with accented letters should come from PowerShell as UTF-8, as the fix does.</li>
   <li>A private app repository cannot be installed remotely without a GitHub login on the mini PC; remote mode could offer the bundle transfer used here.</li>
 </ul>

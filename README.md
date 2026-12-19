@@ -506,9 +506,18 @@ node bin/desktop-kit-setup.mjs remote --dry-run
   the mini PC by `pwsh -NoProfile -NonInteractive` (Windows PowerShell when pwsh is missing), never with an
   execution-policy bypass and with no script file on either machine. The output names the variables, never their
   values, and the key files are copied, never opened.
-- **Options.** `--dry-run` shows the host and why, the user, the ssh key, the host key's state, the files to copy and
-  the variable names, and does nothing. `--apps a,b` chooses the apps (else the ones set up on this PC);
-  `--apps-folder <path>` is their folder on the mini PC.
+- **Where the apps are, on this PC.** Each app's `desktop-kit.app.json` is read here, never on the mini PC.
+  `--apps-source <folder>` says where: the folder that holds the apps' folders (`rawe_ceek`, `budget-tracker`, ...),
+  like `C:\git_personal`. Without it, remote looks in the folder this PC's `setup.json` names for the app, beside the
+  kit folder, beside the checkout the kit folder is a worktree of (so a run from an item's worktree finds the apps
+  next to the main checkout), and in `setup.json`'s apps folder. When none has the manifest it names the folders it
+  looked in and asks for `--apps-source`. The output says which folder each manifest was read from.
+- **Where the apps go, on the mini PC.** `--apps-folder <path>` is their folder there, a full Windows path like
+  `C:\git_personal`. Without it nothing is taken from this PC: the setup there uses the folder its own `setup.json`
+  names (a re-run keeps it), else the folder beside its kit (`C:\`).
+- **Options.** `--dry-run` shows the host and why, the user, the ssh key, the host key's state, the manifests' folders,
+  the files to copy and the variable names, and does nothing. `--apps a,b` chooses the apps (else the ones set up on
+  this PC).
 
 **Building the exe.** `npm run build:setup-exe` makes `release/desktop-kit-setup.exe` with `node --build-sea`, writes
 `release/SHA256SUMS` and, when the installed 7-Zip 26.03 or newer (`C:\Program Files\7-Zip\7z.exe`) is there, packs

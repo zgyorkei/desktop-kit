@@ -27,18 +27,22 @@ export const USAGE = `desktop-kit-setup: set this machine up for the desktop-kit
     --host <name>                                     else DK_MINIPC_HOST (DK_MINIPC_IP when the name does not resolve)
     --key <ssh key path>                              else DK_MINIPC_KEY, else %USERPROFILE%\\.ssh\\id_ed25519_minipc
     --apps a,b                                        else the apps set up on this PC
-    --apps-folder <path>                              the apps' folder on the mini PC
+    --apps-source <folder>                            this PC's folder that holds the apps' folders (where their
+                                                      desktop-kit.app.json are read); else beside the kit folder
+                                                      (also beside the checkout a worktree belongs to) or as setup.json says
+    --apps-folder <path>                              the apps' folder on the mini PC (a full path, like C:\\git_personal);
+                                                      else the mini PC's own choice: its setup.json, else beside its kit
     --dry-run                                         show the host, the files and the variable names; do nothing
 `;
 
-const VALUED = new Set(['--answers', '--key', '--to', '--host', '--apps', '--apps-folder']);
+const VALUED = new Set(['--answers', '--key', '--to', '--host', '--apps', '--apps-folder', '--apps-source']);
 const FLAGS = new Set(['--plan', '--from-exe', '--check', '--auto', '--dry-run', '--via-task', '--help', '-h']);
 const WORDS = new Set(['finish', 'update', 'remote']);
 const ALLOWED = {
   setup: ['--answers', '--plan', '--key', '--from-exe'],
   finish: ['--via-task'],
   update: ['--check', '--to', '--auto'],
-  remote: ['--host', '--key', '--apps', '--apps-folder', '--dry-run'],
+  remote: ['--host', '--key', '--apps', '--apps-folder', '--apps-source', '--dry-run'],
 };
 
 /** The command line as { word, flags: { name: value | true }, keys: [] }; throws on what it does not know. */
@@ -102,7 +106,7 @@ export async function main(argv, io = {}) {
   if (word === 'update') return flags['--check'] ? updateCheck(base) : runUpdate({ auto: !!flags['--auto'], to: flags['--to'] }, base);
   if (word === 'remote') {
     const apps = flags['--apps'] ? String(flags['--apps']).split(',').map((s) => s.trim()).filter(Boolean) : undefined;
-    return runRemote({ host: flags['--host'], key: keys[0], apps, appsFolder: flags['--apps-folder'], dryRun: !!flags['--dry-run'] }, base);
+    return runRemote({ host: flags['--host'], key: keys[0], apps, appsFolder: flags['--apps-folder'], appsSource: flags['--apps-source'], dryRun: !!flags['--dry-run'] }, base);
   }
   let answers;
   if (flags['--answers'] !== undefined) {

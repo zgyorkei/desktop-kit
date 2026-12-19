@@ -1,9 +1,13 @@
 // remote: the mini PC set up from this PC over ssh with a mocked runner. The host (name, else DK_MINIPC_IP), the user
 // (non-ASCII, one argv element), the ssh key, the key files copied with scp (never opened), every variable's value only
 // on ssh's stdin (never in argv, a command text, the output or an error), then the setup with its answers over stdin.
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { LOCAL_APP_DATA_UTF8, chooseHost, remoteKeyPath, runRemote, setVariablesCommand, sshOptions, withToolPath } from '../bin/setup/remote.mjs';
+import { saveState } from '../bin/setup/core.mjs';
+import {
+  LOCAL_APP_DATA_UTF8, appFolderCandidates, chooseHost, isFullWindowsPath, mainCheckoutOf, remoteKeyPath, runRemote, setVariablesCommand, sshOptions, withToolPath,
+} from '../bin/setup/remote.mjs';
 import type { RemoteIo } from '../bin/setup/remote.mjs';
 import {
   SECRET_VALUES, brickManifest, cleanTemp, fakeRunner, lines, makeApp, makeFile, makeKit, raweManifest, tempDir, within,
@@ -135,10 +139,11 @@ describe('remote: the whole run', () => {
     for (const v of SECRET_VALUES) expect(shown).not.toContain(v);
     expect(JSON.stringify(run.calls)).not.toContain('ZZZZ');
 
-    // the setup there: its answers over stdin, the key as 'profile', no variable values, no start (finish starts it)
+    // the setup there: its answers over stdin, the key as 'profile', no variable values, no start (finish starts it);
+    // no apps folder (--apps-folder not given): the mini PC uses its own, never this PC's (here: the kit's parent)
     const setup = ssh.find((c) => c.args[9].endsWith('--answers -'));
     expect(JSON.parse(setup?.options.input ?? '')).toEqual({
-      role: 'mini', appsFolder: w.base, tray: false, quietHour: '04:00', variables: false, start: false,
+      role: 'mini', tray: false, quietHour: '04:00', variables: false, start: false,
       apps: { 'rawe-ceek': { key: 'profile', asks: {} }, brickbudget: { asks: { site: 'https://brickbudget.gykovacszoltan.hu' } } },
     });
     expect(x.outLines.list).toContain('  | done: the service is up');
@@ -307,7 +312,181 @@ describe('remote refuses', () => {
   });
 });
 
+/** The answers the mini PC's setup was given over stdin. */
+const answersOf = (run: FakeRunner): Record<string, unknown> => {
+  const call = run.calls.find((c) => c.program === 'ssh' && c.args.at(-1)?.endsWith('--answers -'));
+  return JSON.parse(call?.options.input ?? '{}') as Record<string, unknown>;
+};
+/** A git worktree's .git file (gitdir with forward slashes, as git writes it). */
+const worktreeGitFile = (kit: string, mainCheckout: string) => writeFileSync(path.join(kit, '.git'), `gitdir: ${mainCheckout.replace(/\\/g, '/')}/.git/worktrees/${path.basename(kit)}\n`);
+
+describe('remote: the apps\' folder on the mini PC is never taken from this PC', () => {
+  it('without --apps-folder the answers name none (the mini PC uses its setup.json, else beside its kit), whatever this PC\'s setup.json says', async () => {
+    const w = world();
+    saveState(w.home, { role: 'pc', appsFolder: 'D:\\this-pc-apps' });
+    const run = miniPc();
+    const x = io(w, run);
+    expect(await runRemote({ apps: ['rawe-ceek'] }, x)).toBe(0);
+    expect(answersOf(run)).not.toHaveProperty('appsFolder');
+    expect(JSON.stringify(run.calls)).not.toContain('this-pc-apps');
+    const line = x.outLines.list.find((l) => l.startsWith('the mini PC: desktop-kit in '));
+    expect(line).toContain("the apps in the folder the mini PC's own setup.json names, else beside its kit (C:\\)");
+    expect(line).toContain('nothing is taken from this PC');
+    expect(line).not.toContain('this-pc-apps');
+    expect(line).not.toContain(w.base);
+  });
+
+  it('--apps-folder goes to the setup there as given (quotes cleaned) and is shown', async () => {
+    const w = world();
+    const run = miniPc();
+    const x = io(w, run);
+    expect(await runRemote({ apps: ['rawe-ceek'], appsFolder: '"C:\\git_personal"' }, x)).toBe(0);
+    expect(answersOf(run)).toMatchObject({ role: 'mini', appsFolder: 'C:\\git_personal' });
+    expect(x.outLines.list.find((l) => l.startsWith('the mini PC: desktop-kit in '))).toContain('the apps in C:\\git_personal (--apps-folder)');
+    const unc = io(w, miniPc());
+    expect(await runRemote({ apps: ['rawe-ceek'], appsFolder: '\\\\nas\\apps', dryRun: true }, unc)).toBe(0);
+  });
+
+  it('--apps-folder must be a full Windows path: refused before anything connects', async () => {
+    const w = world();
+    for (const bad of ['apps', '.\\apps', '/home/me/apps', 'C:', 'C:apps', '', '\\\\server']) {
+      const run = miniPc();
+      const x = io(w, run);
+      expect(await runRemote({ apps: ['rawe-ceek'], appsFolder: bad }, x)).toBe(2);
+      expect(x.errLines.text()).toContain('--apps-folder is a folder on the mini PC and must be a full Windows path');
+      expect(run.calls).toEqual([]);
+    }
+    for (const good of ['C:\\', 'C:/apps', 'D:\\git_personal\\apps', '\\\\nas\\share']) expect(isFullWindowsPath(good)).toBe(true);
+  });
+});
+
+describe('remote: where the apps\' manifests are read (on this PC)', () => {
+  /** A kit folder that is a git worktree of base/main/desktop-kit, the apps beside that main checkout, none beside the worktree. */
+  function worktreeWorld() {
+    const w = world();
+    const wtKit = makeKit(path.join(w.base, 'wt'));
+    const main = path.join(w.base, 'apps-home', 'desktop-kit');
+    mkdirSync(main, { recursive: true });
+    makeApp(path.join(w.base, 'apps-home', 'rawe_ceek'), raweManifest);
+    makeApp(path.join(w.base, 'apps-home', 'budget-tracker'), brickManifest);
+    return { w, wtKit, main, appsHome: path.join(w.base, 'apps-home') };
+  }
+
+  it('stops with the folders it looked in and --apps-source when the apps are not where it looks (a kit folder that is no worktree)', async () => {
+    const { w, wtKit } = worktreeWorld();
+    const run = miniPc();
+    const x = { ...io(w, run), kitDir: wtKit };
+    expect(await runRemote({ apps: ['rawe-ceek'] }, x)).toBe(1);
+    expect(x.errLines.list[0]).toBe(`Rawe Ceek: no desktop-kit.app.json found on this PC (looked in ${path.join(w.base, 'wt', 'rawe_ceek')})`);
+    expect(x.errLines.list[1]).toBe('say where the apps are with --apps-source <the folder on this PC that holds rawe_ceek>');
+    expect(run.calls.some((c) => c.program === 'ssh' || c.program === 'scp')).toBe(false);
+  });
+
+  it('--apps-source says where the apps are, and the output says which folder each manifest came from', async () => {
+    const { w, wtKit, appsHome } = worktreeWorld();
+    const run = miniPc();
+    const x = { ...io(w, run), kitDir: wtKit };
+    expect(await runRemote({ apps: APPS, appsSource: appsHome, dryRun: true }, x)).toBe(0);
+    expect(x.errLines.list).toEqual([]);
+    expect(x.outLines.list).toContain("the apps' manifests, read on this PC:");
+    expect(x.outLines.list).toContain(`  Rawe Ceek: ${path.join(appsHome, 'rawe_ceek')} (--apps-source)`);
+    expect(x.outLines.list).toContain(`  BrickBudget: ${path.join(appsHome, 'budget-tracker')} (--apps-source)`);
+  });
+
+  it('--apps-source comes first, also where the apps are beside the kit too', async () => {
+    const { w, appsHome } = worktreeWorld();
+    const x = io(w, miniPc());
+    expect(await runRemote({ apps: ['rawe-ceek'], appsSource: appsHome, dryRun: true }, x)).toBe(0);
+    expect(x.outLines.list).toContain(`  Rawe Ceek: ${path.join(appsHome, 'rawe_ceek')} (--apps-source)`);
+    const y = io(w, miniPc());
+    expect(await runRemote({ apps: ['rawe-ceek'], dryRun: true }, y)).toBe(0);
+    expect(y.outLines.list).toContain(`  Rawe Ceek: ${path.join(w.base, 'rawe_ceek')} (beside the kit folder)`);
+  });
+
+  it('a given --apps-source that is not a folder is refused, and an app missing there is looked for elsewhere', async () => {
+    const { w, appsHome } = worktreeWorld();
+    const run = miniPc();
+    const x = io(w, run);
+    const missing = path.join(w.base, 'no-such-folder');
+    expect(await runRemote({ apps: ['rawe-ceek'], appsSource: missing }, x)).toBe(2);
+    expect(x.errLines.text()).toBe(`--apps-source ${missing} is not a folder on this PC (it is the folder that holds the apps' folders, like C:\\git_personal)`);
+    expect(run.calls).toEqual([]);
+    // an --apps-source with only some of the apps: the others are found beside the kit
+    const empty = path.join(w.base, 'only-one');
+    makeApp(path.join(empty, 'rawe_ceek'), raweManifest);
+    const y = io(w, miniPc());
+    expect(await runRemote({ apps: APPS, appsSource: empty, dryRun: true }, y)).toBe(0);
+    expect(y.outLines.list).toContain(`  Rawe Ceek: ${path.join(empty, 'rawe_ceek')} (--apps-source)`);
+    expect(y.outLines.list).toContain(`  BrickBudget: ${path.join(w.base, 'budget-tracker')} (beside the kit folder)`);
+    expect(appsHome).toBeTruthy();
+  });
+
+  it('a kit folder that is a git worktree finds the apps beside its main checkout, with no --apps-source and no setup.json', async () => {
+    const { w, wtKit, main, appsHome } = worktreeWorld();
+    worktreeGitFile(wtKit, main);
+    const x = { ...io(w, miniPc()), kitDir: wtKit };
+    expect(await runRemote({ apps: APPS, dryRun: true }, x)).toBe(0);
+    expect(x.errLines.list).toEqual([]);
+    expect(x.outLines.list).toContain(`  Rawe Ceek: ${path.join(appsHome, 'rawe_ceek')} (beside ${main}, which the kit folder is a worktree of)`);
+  });
+
+  it('an app whose working tree has no manifest yet is read from its clone\'s origin, and the output says so', async () => {
+    const { w, appsHome } = worktreeWorld();
+    rmSync(path.join(appsHome, 'budget-tracker', 'desktop-kit.app.json'));
+    const run = miniPc({ extra: (p, a) => (p === 'git' && a.includes('origin/HEAD:desktop-kit.app.json') ? { stdout: JSON.stringify(brickManifest) } : undefined) });
+    const x = io(w, run);
+    expect(await runRemote({ apps: ['brickbudget'], appsSource: appsHome, dryRun: true }, x)).toBe(0);
+    expect(x.outLines.list).toContain(`  BrickBudget: ${path.join(appsHome, 'budget-tracker')} (--apps-source; the clone's origin, its working tree has no manifest yet)`);
+    expect(run.calls.find((c) => c.program === 'git')?.args.slice(0, 2)).toEqual(['-C', path.join(appsHome, 'budget-tracker')]);
+  });
+
+  it('a wrong manifest in the first folder is reported, not skipped for another folder', async () => {
+    const { w, appsHome } = worktreeWorld();
+    writeFileSync(path.join(appsHome, 'rawe_ceek', 'desktop-kit.app.json'), '{ not json');
+    const x = io(w, miniPc());
+    expect(await runRemote({ apps: ['rawe-ceek'], appsSource: appsHome, dryRun: true }, x)).toBe(1);
+    expect(x.errLines.text()).toContain('is not valid JSON');
+  });
+});
+
 describe('the pieces', () => {
+  it('mainCheckoutOf: the main checkout of a worktree (absolute or relative gitdir), else nothing', () => {
+    const base = tempDir();
+    const main = path.join(base, 'main', 'desktop-kit');
+    const wt = path.join(base, 'wt', 'desktop-kit@X');
+    mkdirSync(wt, { recursive: true });
+    worktreeGitFile(wt, main);
+    expect(mainCheckoutOf(wt)).toBe(path.normalize(main));
+    const text = (t: string) => () => t;
+    expect(mainCheckoutOf(wt, text('gitdir: ../../main/desktop-kit/.git/worktrees/desktop-kit@X\n'))).toBe(path.normalize(main));
+    expect(mainCheckoutOf(wt, text('gitdir: ' + main.replace(/\\/g, '/').toUpperCase() + '/.GIT/WORKTREES/x\r\n'))).toBe(path.normalize(main.toUpperCase()));
+    expect(mainCheckoutOf(wt, text('gitdir: /somewhere/else/.git\n'))).toBeUndefined();
+    expect(mainCheckoutOf(wt, text('not a gitdir file'))).toBeUndefined();
+    // a normal checkout: .git is a folder, so reading it fails
+    mkdirSync(path.join(main, '.git'), { recursive: true });
+    expect(mainCheckoutOf(main)).toBeUndefined();
+    expect(mainCheckoutOf(path.join(base, 'no-such-folder'))).toBeUndefined();
+  });
+
+  it('appFolderCandidates: --apps-source, the app\'s own state folder, beside the kit, beside the main checkout, the state\'s apps folder; none twice', () => {
+    const base = tempDir();
+    const kit = path.join(base, 'wt', 'desktop-kit@X');
+    const main = path.join(base, 'main', 'desktop-kit');
+    const entry = { folder: 'rawe_ceek' };
+    const state = { apps: { 'rawe-ceek': { folder: path.join(base, 'own', 'rawe') } }, appsFolder: path.join(base, 'state-apps') };
+    const readText = () => `gitdir: ${main.replace(/\\/g, '/')}/.git/worktrees/x\n`;
+    const list = appFolderCandidates({ entry, id: 'rawe-ceek', appsSource: path.join(base, 'src'), state, kitDir: kit, readText });
+    expect(list.map((f) => [f.folder, f.why])).toEqual([
+      [path.join(base, 'src', 'rawe_ceek'), '--apps-source'],
+      [path.join(base, 'own', 'rawe'), 'this PC\'s setup state'],
+      [path.join(base, 'wt', 'rawe_ceek'), 'beside the kit folder'],
+      [path.join(base, 'main', 'rawe_ceek'), `beside ${path.normalize(main)}, which the kit folder is a worktree of`],
+      [path.join(base, 'state-apps', 'rawe_ceek'), 'this PC\'s setup state (its apps folder)'],
+    ]);
+    const same = appFolderCandidates({ entry, id: 'rawe-ceek', appsSource: path.join(base, 'wt'), state: null, kitDir: kit, readText: () => { throw new Error('no'); } });
+    expect(same.map((f) => f.why)).toEqual(['--apps-source']);
+  });
+
   it('chooseHost: --host first, then DK_MINIPC_HOST, then DK_MINIPC_IP, with its reasons and refusals', async () => {
     const vars = (v: Record<string, string>) => (n: string) => Promise.resolve(v[n]);
     const resolves = () => Promise.resolve({});

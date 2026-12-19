@@ -335,6 +335,9 @@ describe('the command line', () => {
     expect(parseArgs(['--key', 'C:\\k.json', '--key', 'brickbudget=KEYVAR']).keys).toEqual(['C:\\k.json', 'brickbudget=KEYVAR']);
     expect(parseArgs(['update', '--auto']).flags).toEqual({ '--auto': true });
     expect(parseArgs(['remote', '--host', 'mini', '--apps', 'a,b', '--dry-run']).word).toBe('remote');
+    expect(parseArgs(['remote', '--apps-source', 'C:\\git_personal', '--apps-folder', 'C:\\apps']).flags).toEqual({ '--apps-source': 'C:\\git_personal', '--apps-folder': 'C:\\apps' });
+    expect(() => parseArgs(['--apps-source', 'x'])).toThrow('--apps-source does not go with the setup');
+    expect(() => parseArgs(['remote', '--apps-source'])).toThrow('--apps-source needs a value');
     expect(parseArgs(['--help']).word).toBe('help');
     expect(() => parseArgs(['update', '--check', '--auto'])).toThrow('--check only tells');
     expect(() => parseArgs(['finish', '--plan'])).toThrow('--plan does not go with finish');
