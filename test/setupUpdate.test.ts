@@ -214,6 +214,122 @@ describe('update --auto on the mini PC', () => {
   });
 });
 
+describe('update: an app whose repository cannot be read (a private one, no login on this machine)', () => {
+  const NO_LOGIN = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+  const NO_PROMPT = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+  const HINT = (id: string) => `${id}: its repository cannot be read from this machine (no access), so it is skipped (nothing in it is changed); send its commits from a PC that can read it: desktop-kit-setup.mjs remote --apps ${id}`;
+  /** The reply of git for one app's call (fetch or pull) that fails the way a missing login does. */
+  const failsFor = (folder: string, verb: string, stderr = NO_LOGIN): Reply => (p, a) => (p === 'git' && a[1] === folder && a[2] === verb ? { code: 128, stderr: `${stderr}\n` } : undefined);
+
+  it('a fetch with no access skips that app with a clear line: the run is no failure, the other app still updates, nothing is rolled back', async () => {
+    const w = setUp();
+    const { run } = gitWorld(w.kit, { first: failsFor(w.brick, 'fetch') });
+    const x = io(w, run);
+    expect(await runUpdate({ auto: true }, x)).toBe(0);
+    expect(x.errLines.list).toEqual([]);
+    expect(x.outLines.list).toContain(HINT('brickbudget'));
+    expect(x.outLines.list.at(-1)).toBe('updated');
+    const changes = changesOf(run);
+    expect(changes).toContain(`git -C ${w.rawe} pull --ff-only`);
+    expect(changes.some((l) => l.includes(w.brick))).toBe(false);
+    expect(changes.some((l) => l.includes(' reset ') || l.includes('--hard'))).toBe(false);
+    const state = loadState(w.home);
+    expect(state?.apps?.['rawe-ceek']).toEqual({ folder: w.rawe, commit: AFTER, previousCommit: BEFORE });
+    expect(state?.apps?.brickbudget).toEqual({ folder: w.brick, commit: BEFORE });
+    expect(state?.lastUpdate?.result).toBe('updated');
+    expect(readFileSync(setupLogFile(w.home), 'utf8')).toContain(HINT('brickbudget'));
+  });
+
+  it('git is told not to ask for a login (a scheduled task has nobody to answer), and only those two variables are added', async () => {
+    const w = setUp();
+    const { run } = gitWorld(w.kit);
+    expect(await runUpdate({ auto: true }, io(w, run))).toBe(0);
+    const fetches = run.calls.filter((c) => c.program === 'git' && c.args[2] === 'fetch' && !c.args.includes('--tags'));
+    const pulls = run.calls.filter((c) => c.program === 'git' && c.args[2] === 'pull');
+    expect(fetches.map((c) => c.args[1])).toEqual([w.rawe, w.brick]);
+    expect(pulls.map((c) => c.args[1])).toEqual([w.rawe, w.brick]);
+    for (const c of [...fetches, ...pulls]) expect(c.options.extraEnv).toEqual(NO_PROMPT);
+    // never a whole copy of the environment (it would carry the secrets), never a stored login
+    for (const c of run.calls) expect(c.options.env).toBeUndefined();
+    expect(JSON.stringify(run.calls)).not.toMatch(/credential|password|\btoken\b/i);
+  });
+
+  it('a pull that fails for lack of access in the middle of the run skips that app: the others keep their update and it is no rollback', async () => {
+    const w = setUp();
+    const { run } = gitWorld(w.kit, { first: failsFor(w.brick, 'pull', 'remote: Repository not found.\nfatal: repository \'https://github.com/zgyorkei/budget-tracker/\' not found') });
+    const x = io(w, run);
+    expect(await runUpdate({ auto: true }, x)).toBe(0);
+    expect(x.errLines.list).toEqual([]);
+    expect(x.outLines.list).toContain(HINT('brickbudget'));
+    expect(x.outLines.list.at(-1)).toBe('updated');
+    expect(argv(run).some((l) => l.includes(' reset '))).toBe(false);
+    const service = path.join(w.kit, 'bin', 'desktop-kit-service.mjs');
+    expect(argv(run).filter((l) => l.endsWith(' start'))).toEqual([`${w.node} ${service} start`]);
+    const state = loadState(w.home);
+    expect(state?.apps?.['rawe-ceek']?.commit).toBe(AFTER);
+    expect(state?.apps?.brickbudget?.commit).toBe(BEFORE);
+    expect(state?.kit?.tag).toBe('v0.4.0');
+  });
+
+  it('a pull that fails for another reason is still a failure and rolls back (only no-access is a skip)', async () => {
+    const w = setUp();
+    const { run } = gitWorld(w.kit, { first: failsFor(w.brick, 'pull', 'fatal: Not possible to fast-forward, aborting.') });
+    const x = io(w, run);
+    expect(await runUpdate({ auto: true }, x)).toBe(1);
+    expect(x.errLines.list).toContain(`failed (exit 128): brickbudget: pull (fast-forward only)`);
+    expect(x.errLines.list).toContain('rolling back');
+    expect(argv(run)).toContain(`git -C ${w.rawe} reset --keep ${BEFORE}`);
+    expect(loadState(w.home)?.lastUpdate?.result).toBe('rolled back');
+  });
+
+  it('a fetch that fails for the network is a skip too, named with git\'s first line and no send-it-from-another-PC hint', async () => {
+    const w = setUp();
+    const { run } = gitWorld(w.kit, { first: failsFor(w.brick, 'fetch', 'fatal: unable to access \'https://github.com/zgyorkei/budget-tracker/\': Could not resolve host: github.com') });
+    const x = io(w, run);
+    expect(await runUpdate({ auto: true }, x)).toBe(0);
+    expect(x.outLines.list).toContain("brickbudget: its repository could not be reached (fatal: unable to access 'https://github.com/zgyorkei/budget-tracker/': Could not resolve host: github.com), so it is skipped (nothing in it is changed)");
+    expect(x.outLines.list.some((l) => l.includes('remote --apps'))).toBe(false);
+    expect(x.errLines.list).toEqual([]);
+  });
+
+  it('every app unreadable and the kit current: up to date, exit 0, the service is not even stopped', async () => {
+    const w = setUp();
+    const { run } = gitWorld(w.kit, { tag: 'v0.4.0', first: (p, a, o) => failsFor(w.rawe, 'fetch')(p, a, o) ?? failsFor(w.brick, 'fetch')(p, a, o) });
+    const x = io(w, run);
+    expect(await runUpdate({ auto: true }, x)).toBe(0);
+    expect(x.outLines.list).toContain(HINT('rawe-ceek'));
+    expect(x.outLines.list).toContain(HINT('brickbudget'));
+    expect(x.outLines.list.at(-1)).toBe('up to date: nothing to do');
+    expect(changesOf(run)).toEqual([]);
+    expect(loadState(w.home)?.apps?.['rawe-ceek']?.commit).toBe(BEFORE);
+  });
+
+  it('a credential in git\'s message is never written to the output or the log', async () => {
+    const w = setUp();
+    const { run } = gitWorld(w.kit, { first: failsFor(w.brick, 'fetch', "fatal: unable to access 'https://someone:s3cr3t-value@github.com/zgyorkei/budget-tracker/': Failed to connect") });
+    const x = io(w, run);
+    expect(await runUpdate({ auto: true }, x)).toBe(0);
+    const shown = `${x.outLines.text()}\n${x.errLines.text()}\n${readFileSync(setupLogFile(w.home), 'utf8')}`;
+    expect(shown).not.toContain('s3cr3t-value');
+    expect(shown).not.toContain('someone:');
+    expect(shown).toContain('brickbudget: its repository could not be reached');
+  });
+
+  it('--check names an unreadable app and says what is behind is not known; the others are told as before', async () => {
+    const w = setUp();
+    const { run } = gitWorld(w.kit, { first: failsFor(w.brick, 'fetch') });
+    const x = io(w, run);
+    expect(await updateCheck(x)).toBe(0);
+    expect(x.outLines.list).toEqual([
+      'desktop-kit: v0.3.0, newest v0.4.0',
+      'rawe-ceek: 2 commits behind',
+      'brickbudget: its repository cannot be read from this machine (no access), so what is behind is not known (an update skips it)',
+    ]);
+    expect(x.errLines.list).toEqual([]);
+    expect(run.calls.filter((c) => c.args[2] === 'fetch' && !c.args.includes('--tags')).every((c) => c.options.extraEnv?.GIT_TERMINAL_PROMPT === '0')).toBe(true);
+  });
+});
+
 describe('update by hand', () => {
   it('--to a tag without the setup program changes nothing', async () => {
     const w = setUp('pc');

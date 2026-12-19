@@ -111,6 +111,7 @@
 <ul>
   <li>What I did instead: made a git bundle of each repository's <code>origin/main</code> on this PC, copied it to the mini PC with <code>scp</code>, and created the clones there (<code>git init</code>, <code>fetch</code> from the bundle, <code>origin</code> set to the GitHub address, <code>main</code> tracking <code>origin/main</code>). The bundles were deleted on both machines afterwards. Result: <code>C:\git_personal\budget-tracker</code> at f0e9afa and <code>C:\git_personal\smakmal</code> at 74c94e0, the same commits as on this PC. Nothing in them is set up yet (no <code>npm ci</code>, no services).</li>
   <li><b>You decide:</b> how the mini PC gets read access to those two repositories (for example a read-only deploy key or a GitHub sign-in done by you on the mini PC itself). It is a credential, so it is yours to place.</li>
+  <li><strong>Handled in code (DK.REMOTE.PRIVATE-APP-REPOS):</strong> remote mode now probes each app's repository from the mini PC and, for one it cannot read, makes the same kind of bundle on this PC, copies it with scp and gives the setup its path as the <code>bundle</code> answer (clone from the file, or fetch it into <code>origin/&lt;branch&gt;</code> and fast-forward). The daily <code>update --auto</code> skips an app it cannot read, with a clear line, instead of failing the run and rolling back the others. No credential is sent, stored or needed; the access decision above stays yours. See the README, the remote mode and updates sections.</li>
 </ul>
 
 <h3><span class="tag warn">BrickBudget and SmakMal: no lease key</span></h3>
@@ -179,7 +180,7 @@ node desktop-kit-setup.mjs remote --apps rawe-ceek,brickbudget,smakmal,lego-trac
   <li>It found the apps' manifests only beside the kit folder or through this PC's own setup state. Run from a worktree it needed a scratch setup state (<code>C:\git_personal\_worktree\dk-remote-home\setup.json</code>, pointing at the app folders on this PC). <strong>Fixed (DK.REMOTE.MANIFESTS-AND-APPS-FOLDER):</strong> <code>--apps-source &lt;folder&gt;</code> says where the app folders are, and a kit folder that is a git worktree also looks beside its main checkout; the error names every folder looked in.</li>
   <li>The default apps folder on the mini PC was derived from this PC's path. <strong>Fixed (same item):</strong> without <code>--apps-folder</code> the answers carry no apps folder, so the mini PC uses its own <code>setup.json</code> or the folder beside its kit; a given <code>--apps-folder</code> must be a full Windows path.</li>
   <li><code>chcp 65001</code> has no effect over the mini PC's ssh session; any text with accented letters should come from PowerShell as UTF-8, as the fix does.</li>
-  <li>A private app repository cannot be installed remotely without a GitHub login on the mini PC; remote mode could offer the bundle transfer used here.</li>
+  <li>A private app repository cannot be installed remotely without a GitHub login on the mini PC; remote mode could offer the bundle transfer used here. <strong>Fixed (DK.REMOTE.PRIVATE-APP-REPOS):</strong> remote mode offers the bundle transfer, and the update skips an app it cannot read.</li>
 </ul>
 
 <h2>8. Left behind</h2>

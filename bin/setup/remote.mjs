@@ -1,11 +1,15 @@
 // remote: sets the mini PC up from this PC over ssh, for a Claude session that must never see a secret. The command
 // texts sent to the mini PC carry names and paths only; every variable's value goes over ssh's stdin, and the key
-// files go straight from their place on this PC to the mini PC's profile with scp (never opened here).
+// files go straight from their place on this PC to the mini PC's profile with scp (never opened here). An app whose
+// repository the mini PC cannot read (a private GitHub repository, no login there) goes as a git bundle: a file of
+// commits made here with this PC's own access, so no credential travels either.
 import dnsPromises from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { firstLine } from './access.mjs';
+import { makeBundle } from './bundle.mjs';
 import { DEFAULT_QUIET_HOUR, checkKeyFile, cleanPath, keyVariableOf, leaseKeyFile, loadState, readUserVariable, tailLines } from './core.mjs';
 import { MANIFEST_FILE, fillTemplate, loadCatalog, manifestFromGit, readManifest } from './manifest.mjs';
 
@@ -151,6 +155,7 @@ export async function runRemote(opts, io) {
     const folders = appFolderCandidates({ entry, id, appsSource, state, kitDir, readText: io.readText });
     let manifest = null;
     let from = '';
+    let local = '';
     for (const f of folders) {
       try {
         manifest = readManifest(f.folder, entry);
@@ -160,14 +165,14 @@ export async function runRemote(opts, io) {
           if (manifest) from = `${f.folder} (${f.why}; the clone's origin, its working tree has no manifest yet)`;
         }
       } catch (e) { err(e instanceof Error ? e.message : String(e)); return 1; }
-      if (manifest) break;
+      if (manifest) { local = f.folder; break; }
     }
     if (!manifest) {
       err(`${entry.name}: no ${MANIFEST_FILE} found on this PC (looked in ${folders.map((f) => f.folder).join(', ')})`);
       err(`say where the apps are with --apps-source <the folder on this PC that holds ${entry.folder}>`);
       return 1;
     }
-    apps.push({ id, entry, manifest, from });
+    apps.push({ id, entry, manifest, from, local });
   }
 
   // per app: the asks (from this PC's variables), the key file, the variables' values (kept in memory, never shown)
@@ -229,12 +234,13 @@ export async function runRemote(opts, io) {
   for (const m of missing) out(`note: ${m}`);
   for (const p of problems) err(p);
   if (problems.length) return 2;
+  out('an app whose repository the mini PC cannot read (a private one, no login there) gets its pushed commits as a git bundle made from the folder above and copied with scp (no credential; checked on the mini PC, then deleted)');
   out('then there: the setup with an answers file over stdin (no secret in it), lease preferred on, tray off, autostart on, the daily update task, finish');
   if (opts.dryRun) { out('dry run: nothing was done'); return 0; }
 
   // over ssh
   let onMini = (command) => command; // the first call (the probe) has no tool PATH yet
-  const ssh = (command, input) => run('ssh', [...sshOptions(sshKey), target, onMini(command)], input !== undefined ? { input } : {});
+  const ssh = (command, input, extra) => run('ssh', [...sshOptions(sshKey), target, onMini(command)], { ...(input !== undefined ? { input } : {}), ...extra });
   const fail = (what, r, showOutput = true) => {
     err(`${what} failed (exit ${r.code})`);
     if (showOutput) for (const l of tailLines(r.stderr || r.stdout, 8)) err(`  ${l}`);
@@ -268,6 +274,8 @@ export async function runRemote(opts, io) {
   const nodeExe = await tool('node', 'OpenJS.NodeJS.LTS', DEFAULT_NODE);
   if (!nodeExe) { err(`install Node.js LTS on the mini PC (winget install --id OpenJS.NodeJS.LTS -e), then run this again`); return 1; }
   const setup = path.win32.join(REMOTE_KIT, 'bin', 'desktop-kit-setup.mjs');
+  const bundleOf = {}; // app id -> the bundle file's path on the mini PC, for the apps it cannot read
+  let tempDir; // a folder of its own in this PC's profile (home) for the bundle files, taken away at the end (never the system temp folder)
   try {
     const has = await ssh(`if exist ${quoted(setup)} (echo yes) else (echo no)`);
     if (has.stdout.trim() !== 'yes') {
@@ -276,6 +284,30 @@ export async function runRemote(opts, io) {
       out(`cloning desktop-kit into ${REMOTE_KIT} on the mini PC`);
       const c = await ssh(`${quoted(gitExe)} clone ${KIT_REPO} ${quoted(REMOTE_KIT)}`);
       if (c.code !== 0) return fail('git clone of desktop-kit on the mini PC', c);
+    }
+    // per app: can the mini PC read its repository? (no prompt: a login question would hang in an ssh session) If not, its
+    // pushed commits go as a git bundle: made here with this PC's access, copied with scp, and the setup there fetches from it
+    for (const a of apps) {
+      const probeRepo = await ssh(`set "GIT_TERMINAL_PROMPT=0" & set "GCM_INTERACTIVE=never" & ${quoted(gitExe)} ls-remote --exit-code ${quoted(a.manifest.repo)} HEAD`, undefined, { timeoutMs: 120_000 });
+      if (probeRepo.code === 0) { out(`${a.manifest.name}: the mini PC can read ${a.manifest.repo}: it clones and pulls it itself`); continue; }
+      out(`${a.manifest.name}: the mini PC cannot read ${a.manifest.repo} (${firstLine(`${probeRepo.stderr}\n${probeRepo.stdout}`) || `exit ${probeRepo.code}`}): its pushed commits go as a git bundle`);
+      if (!a.local || !exists(path.join(a.local, '.git'))) {
+        err(`${a.manifest.name}: ${a.local || 'its folder'} on this PC is not a git clone, so there is nothing to make a bundle from: clone it here (this PC can read it), or give the mini PC read access (a deploy key or a sign-in)`);
+        return 1;
+      }
+      if (!tempDir) { fs.mkdirSync(home, { recursive: true }); tempDir = fs.mkdtempSync(path.join(home, 'bundles-')); }
+      const file = path.join(tempDir, `${a.id}.bundle`);
+      const made = await makeBundle({ run, folder: a.local, file });
+      if (!made.ok) { err(`${a.manifest.name}: ${made.reason}`); return 1; }
+      out(`${a.manifest.name}: bundle of origin/${made.branch}${made.commit ? ` at ${made.commit}` : ''} made from ${a.local}`);
+      const bundlesDir = path.win32.join(localAppData, 'desktop-kit', 'bundles');
+      const mk = await ssh(`if not exist ${quoted(bundlesDir)} mkdir ${quoted(bundlesDir)}`);
+      if (mk.code !== 0) return fail('making the bundles folder on the mini PC', mk);
+      const dest = path.win32.join(bundlesDir, `${a.id}.bundle`);
+      const sent = await run('scp', [...sshOptions(sshKey), file, `${target}:${dest.replace(/\\/g, '/')}`], {});
+      if (sent.code !== 0) return fail(`copying the bundle of ${a.manifest.name}`, sent);
+      bundleOf[a.id] = dest;
+      out(`copied the bundle of ${a.manifest.name}`);
     }
     // the keys, straight into the mini PC's profile
     if (copies.length) {
@@ -300,7 +332,7 @@ export async function runRemote(opts, io) {
     // the setup itself, with the answers over stdin
     const answers = {
       role: 'mini', ...(appsFolder !== undefined ? { appsFolder } : {}), tray: false, quietHour, variables: false, start: false,
-      apps: Object.fromEntries(apps.map((a) => [a.id, { ...(copies.some((c) => c.app === a.id) ? { key: 'profile' } : {}), asks: a.asks }])),
+      apps: Object.fromEntries(apps.map((a) => [a.id, { ...(copies.some((c) => c.app === a.id) ? { key: 'profile' } : {}), ...(bundleOf[a.id] ? { bundle: bundleOf[a.id] } : {}), asks: a.asks }])),
     };
     out('running the setup on the mini PC');
     const s = await run('ssh', [...sshOptions(sshKey), target, onMini(`${quoted(nodeExe)} ${quoted(setup)} --answers -`)], { input: JSON.stringify(answers), onOutput: io.onRemoteOutput });
@@ -309,7 +341,11 @@ export async function runRemote(opts, io) {
     const f = await ssh(`${quoted(nodeExe)} ${quoted(setup)} finish --via-task`);
     for (const l of tailLines(f.stdout, 60)) out(`  | ${l}`);
     if (f.code !== 0) return fail('finish on the mini PC', f);
-  } catch (e) { err(e instanceof Error ? e.message : String(e)); return 1; }
+  } catch (e) { err(e instanceof Error ? e.message : String(e)); return 1; } finally {
+    // the bundle files are of no use after the setup: deleted on the mini PC and here (also when a step failed)
+    for (const file of Object.values(bundleOf)) { try { await ssh(`del /q ${quoted(file)}`); } catch { /* left there */ } }
+    if (tempDir) { try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* left in the temp folder */ } }
+  }
   out('the mini PC is set up');
   return 0;
 }

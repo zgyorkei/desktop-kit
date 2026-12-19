@@ -481,6 +481,14 @@ restarts the service and checks `/health`. On the mini PC the setup adds a daily
 questions, and when the service does not answer after the update, it rolls back to the kit tag and app commits from
 before it and starts again. The own PC has no such task: it is updated only when the user runs `update`.
 
+An app whose repository the machine cannot read (a private one, no GitHub login there) is skipped, not failed: its
+fetch or pull is refused for lack of access, so `update` says `<app>: ... so it is skipped (nothing in it is
+changed)` with the way to send its commits (`desktop-kit-setup.mjs remote --apps <id>` from a PC that can read it),
+goes on with the other apps, and ends with exit 0 and no rollback. `update --check` names such an app as not known
+to be behind. A fetch that fails for another reason (no network) skips the app too, with git's first line and no hint
+to send commits. A pull that fails for another reason still fails the run and rolls back as before. git never waits
+for a login there (`GIT_TERMINAL_PROMPT=0`), so a daily task cannot hang on a prompt.
+
 **The mini PC from this PC: the remote mode.** Run on the user's own PC, it sets the mini PC up over OpenSSH: Git and
 Node.js with winget when they are missing, desktop-kit cloned into `C:\desktop-kit`, each leased app's key file copied
 with scp straight from this PC into the mini PC's profile
@@ -518,6 +526,22 @@ node bin/desktop-kit-setup.mjs remote --dry-run
 - **Options.** `--dry-run` shows the host and why, the user, the ssh key, the host key's state, the manifests' folders,
   the files to copy and the variable names, and does nothing. `--apps a,b` chooses the apps (else the ones set up on
   this PC).
+- **An app whose repository the mini PC cannot read (a private one, no GitHub login there).** After the kit is cloned,
+  remote asks the mini PC to read each app's repository once (`git ls-remote`, never a prompt). One it can read is
+  cloned and pulled there as usual. For one it cannot, remote makes a git bundle on this PC from the app's clone (its
+  `origin/main` or `origin/master`, so only what is pushed, never a local commit), copies it with scp to
+  `%LOCALAPPDATA%\desktop-kit\bundles\<app>.bundle` and hands the setup there its path as the `bundle` answer. The
+  setup makes the clone from the file (`git init`, origin set to the app's GitHub address, the bundle's branch
+  fetched and checked out), or, when the clone is there, fetches the file into `origin/<branch>` (refs only) and the
+  plan fast-forwards the branch (`merge --ff-only`, never a reset; a clone with local changes or on another branch is
+  left as it is, with a warning). The bundle is deleted on both machines when the run ends. A bundle is a file of
+  commits: no credential is sent, stored or needed. The app's folder on this PC must be a git clone (remote says so
+  when it is not). `--dry-run` shows the plan line and connects to nothing. The same command later
+  (`remote --apps <id>`) sends the newer commits.
+
+  How the mini PC gets read access itself (a deploy key or a GitHub sign-in there) is the user's decision; neither
+  is set up, asked for or stored by the setup. Until then the bundle is the way, and the daily update skips the
+  app (below).
 
 **Building the exe.** `npm run build:setup-exe` makes `release/desktop-kit-setup.exe` with `node --build-sea`, writes
 `release/SHA256SUMS` and, when the installed 7-Zip 26.03 or newer (`C:\Program Files\7-Zip\7z.exe`) is there, packs

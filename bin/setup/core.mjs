@@ -22,6 +22,8 @@ export const ROLES = ['mini', 'pc', 'solo'];
 /**
  * Runs a program with its arguments (no shell). Resolves with the exit code and the output; never rejects.
  * options.input is written to stdin and the pipe is closed; options.onOutput gets the output as it comes.
+ * options.extraEnv adds variables to the environment the program gets (this process's, or options.env): a call never has
+ * to carry a whole environment (which may hold secrets) just to set a variable or two.
  */
 export function makeRunner() {
   return (program, args, options = {}) => new Promise((resolve) => {
@@ -29,7 +31,7 @@ export function makeRunner() {
     try {
       child = spawn(program, args, {
         cwd: options.cwd,
-        env: options.env,
+        env: options.extraEnv ? { ...(options.env ?? process.env), ...options.extraEnv } : options.env,
         shell: false,
         windowsHide: true,
         stdio: [options.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],

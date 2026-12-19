@@ -6,7 +6,7 @@ import type { KitPosition, PlanStep } from './plan.mjs';
 
 export interface Answers {
   role: Role; appsFolder?: string; tray?: boolean; quietHour: string;
-  apps: Record<string, { folder?: string; key?: string; asks: Record<string, string>; values: Record<string, string> }>;
+  apps: Record<string, { folder?: string; key?: string; bundle?: string; asks: Record<string, string>; values: Record<string, string> }>;
   setVariables: boolean; start: boolean;
 }
 export type Asker = ((question: string, def?: string) => Promise<string>) & { close?: () => void };

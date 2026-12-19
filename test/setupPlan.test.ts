@@ -10,6 +10,7 @@ import {
   setxArgs, updateTaskArgs,
 } from '../bin/setup/core.mjs';
 import type { KeyCheck, Role } from '../bin/setup/core.mjs';
+import { NO_PROMPT } from '../bin/setup/access.mjs';
 import { validateManifest } from '../bin/setup/manifest.mjs';
 import { buildPlan, commandLine, describePlan, secretLine } from '../bin/setup/plan.mjs';
 import type { PlanApp, PlanInput } from '../bin/setup/plan.mjs';
@@ -255,6 +256,40 @@ describe('the kit and the apps in the plan', () => {
     expect(argvOf(fresh).some((a) => a.includes('pull') && a.includes(RAWE))).toBe(false);
   });
 
+  it('an app whose repository cannot be read from here: no pull step, a warning that names the way to update it, the others go on', () => {
+    const plan = buildPlan(input('mini', { apps: [raweApp(), brickApp({ noAccess: true, commit: 'abcdef0123456789' })] }));
+    const argv = argvOf(plan);
+    expect(argv).toContainEqual(['git', '-C', RAWE, 'pull', '--ff-only']);
+    expect(argv.some((a) => a.includes(BRICK) && (a.includes('pull') || a.includes('merge') || a.includes('clone')))).toBe(false);
+    // its npm ci and its services still belong to the plan: only the pull is left out
+    expect(plan.steps.some((s) => s.program === 'npm' && s.cwd === BRICK)).toBe(true);
+    expect(plan.warnings).toContain('BrickBudget: its repository cannot be read from this machine (no access), so it is not pulled and stays at abcdef0; to update it, run "desktop-kit-setup.mjs remote" from a PC that can read it (it sends a git bundle)');
+    expect(buildPlan(input('mini', { apps: [brickApp({ noAccess: true })] })).warnings.join('\n')).toContain('stays as it is;');
+  });
+
+  it('an app updated from a bundle: a fast-forward merge of origin/<branch> replaces the pull, and nothing is reset', () => {
+    const plan = buildPlan(input('mini', { apps: [raweApp(), brickApp({ bundle: { branch: 'main', current: 'main' } })] }));
+    const argv = argvOf(plan);
+    expect(argv).toContainEqual(['git', '-C', BRICK, 'merge', '--ff-only', '--quiet', 'origin/main']);
+    expect(argv.some((a) => a.includes(BRICK) && (a.includes('pull') || a.includes('reset') || a.includes('checkout')))).toBe(false);
+    expect(argv).toContainEqual(['git', '-C', RAWE, 'pull', '--ff-only']);
+  });
+
+  it('a bundle for a clone that is on another branch (or none) is fetched but not merged, and the plan says so', () => {
+    const other = buildPlan(input('mini', { apps: [brickApp({ bundle: { branch: 'main', current: 'feature' } })] }));
+    expect(argvOf(other).some((a) => a.includes(BRICK) && a.includes('merge'))).toBe(false);
+    expect(other.warnings).toContain(`BrickBudget: ${BRICK} is on feature, not main, so the bundle's commits are fetched (origin/main) but not merged`);
+    const detached = buildPlan(input('mini', { apps: [brickApp({ bundle: { branch: 'main' } })] }));
+    expect(detached.warnings).toContain(`BrickBudget: ${BRICK} is on no branch, not main, so the bundle's commits are fetched (origin/main) but not merged`);
+  });
+
+  it('local changes come first: a dirty app is neither merged from a bundle nor pulled, whatever else is known of it', () => {
+    const plan = buildPlan(input('mini', { apps: [brickApp({ dirty: true, bundle: { branch: 'main', current: 'main' }, noAccess: true })] }));
+    expect(argvOf(plan).some((a) => a.includes(BRICK) && (a.includes('merge') || a.includes('pull')))).toBe(false);
+    expect(plan.warnings).toContain(`BrickBudget: ${BRICK} has local changes, so it is not pulled (nothing in it is reset)`);
+    expect(plan.warnings.some((w) => w.includes('no access'))).toBe(false);
+  });
+
   it('describePlan shows the steps and the variables by name, and finish when it does not start', () => {
     const i = input('mini');
     const text = describePlan(buildPlan(i), i).join('\n');
@@ -366,6 +401,14 @@ describe('the answers file', () => {
     expect(() => normalizeAnswers({ role: 'pc', apps: ['nope'] }, catalog)).toThrow('"nope" is not in the catalog');
     expect(() => normalizeAnswers({ role: 'pc', apps: { 'rawe-ceek': { key: 'AI' + 'za' + 'C'.repeat(35) } } }, catalog)).toThrow('the answers hold something that looks like a key');
     expect(() => normalizeAnswers({ role: 'pc', quietHour: '25:00', apps: [] }, catalog)).toThrow('quietHour must be like 04:00');
+  });
+
+  it('a bundle is the full path of a git bundle file, and nothing else', () => {
+    const file = path.join(tempDir(), 'rawe-ceek.bundle');
+    expect(normalizeAnswers({ role: 'mini', apps: { 'rawe-ceek': { bundle: file } } }, catalog).apps['rawe-ceek']).toMatchObject({ bundle: file });
+    expect(normalizeAnswers({ role: 'mini', apps: { 'rawe-ceek': {} } }, catalog).apps['rawe-ceek']).not.toHaveProperty('bundle');
+    expect(() => normalizeAnswers({ role: 'mini', apps: { 'rawe-ceek': { bundle: 'rawe.bundle' } } }, catalog)).toThrow('apps.rawe-ceek.bundle must be the full path of a git bundle file');
+    expect(() => normalizeAnswers({ role: 'mini', apps: { 'rawe-ceek': { bundle: 5 } } }, catalog)).toThrow('apps.rawe-ceek.bundle must be the full path of a git bundle file');
   });
 });
 
@@ -520,6 +563,158 @@ describe('runSetup with an answers file', () => {
     const y = io(w, fakeRunner(gitWorld({ tag: 'v0.4.0' })));
     expect(await runSetup({ answers: { role: 'pc', appsFolder: w.apps, apps: { 'rawe-ceek': { key: 'profile' } } } }, y)).toBe(2);
     expect(y.errLines.text()).toContain('Rawe Ceek: there is no key in the profile yet');
+  });
+});
+
+describe('runSetup: an app whose repository this machine cannot read (a private one, no login)', () => {
+  const DENIED = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+  const BRICK_REPO = 'https://github.com/zgyorkei/budget-tracker.git';
+  const SHA = '0123456789abcdef0123456789abcdef01234567';
+  const callsIn = (run: ReturnType<typeof fakeRunner>, folder: string) => run.calls.filter((c) => c.program === 'git' && c.args[0] === '-C' && c.args[1] === folder);
+
+  /** gitWorld plus the parts a bundle needs: git init makes the clone, a bundle holds origin/main, the app is on main. */
+  function bundleWorld(folderOnMain?: string, more: Reply = () => undefined): Reply {
+    const base = gitWorld({ tag: 'v0.3.0' });
+    return (program, args, options) => {
+      const own = more(program, args, options);
+      if (own) return own;
+      // git init makes the .git folder; the checkout of the bundle's branch brings the files (the manifest)
+      if (program === 'git' && args[0] === 'init') { mkdirSync(path.join(args[2], '.git'), { recursive: true }); return undefined; }
+      if (program === 'git' && args.includes('list-heads')) return { stdout: `${SHA} refs/remotes/origin/main\n` };
+      if (program === 'git' && args.includes('--track')) { makeApp(args[1], brickManifest); return undefined; }
+      if (program === 'git' && folderOnMain && args[1] === folderOnMain && args.includes('symbolic-ref')) return { stdout: 'main\n' };
+      return base(program, args, options);
+    };
+  }
+
+  it('a clone that is refused for lack of access: exit 1, git\'s words, and the way out named; git never waits for a login', async () => {
+    const w = world();
+    const parent = path.join(w.base, 'empty-apps');
+    mkdirSync(parent);
+    const run = fakeRunner((program, args) => (program === 'git' && args[0] === 'clone' ? { code: 128, stderr: `${DENIED}\n` } : gitWorld({ tag: 'v0.3.0' })(program, args, {})));
+    const x = io(w, run);
+    expect(await runSetup({ answers: { role: 'mini', appsFolder: parent, apps: { brickbudget: {} }, variables: false, start: false } }, x)).toBe(1);
+    const err = x.errLines.text();
+    expect(err).toContain(`git clone ${BRICK_REPO} failed:`);
+    expect(err).toContain(DENIED);
+    expect(err).toContain('BrickBudget: its repository cannot be read from this machine (no access). Run "desktop-kit-setup.mjs remote" from a PC that can read it (it sends a git bundle), or give "bundle" (the path of a git bundle file) in the answers.');
+    const clone = run.calls.find((c) => c.args[0] === 'clone');
+    expect(clone?.options.extraEnv).toEqual(NO_PROMPT);
+    expect(clone?.options.env).toBeUndefined();
+  });
+
+  it('a clone that fails for another reason does not claim there is no access', async () => {
+    const w = world();
+    const parent = path.join(w.base, 'empty-apps');
+    mkdirSync(parent);
+    const run = fakeRunner((program, args) => (program === 'git' && args[0] === 'clone' ? { code: 128, stderr: "fatal: unable to access 'https://github.com/zgyorkei/budget-tracker/': Could not resolve host: github.com\n" } : gitWorld({ tag: 'v0.3.0' })(program, args, {})));
+    const x = io(w, run);
+    expect(await runSetup({ answers: { role: 'mini', appsFolder: parent, apps: { brickbudget: {} }, variables: false, start: false } }, x)).toBe(1);
+    expect(x.errLines.text()).toContain('Could not resolve host');
+    expect(x.errLines.text()).toContain(`git clone ${BRICK_REPO} failed:`);
+    expect(x.errLines.text()).not.toContain('no access');
+  });
+
+  it('a "bundle" answer makes the clone from the file: git init, origin = the GitHub address, no git clone, nothing read from GitHub', async () => {
+    const w = world();
+    const parent = path.join(w.base, 'empty-apps');
+    mkdirSync(parent);
+    const folder = path.join(parent, 'budget-tracker');
+    const bundle = path.join(w.base, 'bundles', 'brickbudget.bundle');
+    const run = fakeRunner(bundleWorld());
+    const x = io(w, run);
+    expect(await runSetup({ answers: { role: 'mini', appsFolder: parent, apps: { brickbudget: { bundle } }, variables: false, start: false } }, x)).toBe(0);
+    expect(x.errLines.list).toEqual([]);
+    expect(run.calls.some((c) => c.program === 'git' && c.args[0] === 'clone')).toBe(false);
+    expect(callsIn(run, folder).map((c) => c.args.slice(2).join(' '))).toEqual(expect.arrayContaining([
+      `remote add origin ${BRICK_REPO}`,
+      `bundle verify ${bundle}`,
+      `fetch --quiet ${bundle} +refs/remotes/origin/main:refs/remotes/origin/main`,
+      'checkout --quiet -B main --track origin/main',
+    ]));
+    expect(run.calls.some((c) => c.program === 'git' && c.args[0] === 'init' && c.args[2] === folder)).toBe(true);
+    // a fresh clone has nothing to pull or merge
+    expect(callsIn(run, folder).some((c) => c.args.includes('pull') || c.args.includes('merge'))).toBe(false);
+    expect(x.outLines.text()).toContain(`making the clone of BrickBudget in ${folder} from the bundle ${bundle} (nothing is read from GitHub)`);
+    expect(x.outLines.text()).toContain(`BrickBudget: main at abc1234, origin is ${BRICK_REPO}`);
+    expect(run.calls.some((c) => c.args[0] === npmCli(w.node) && c.args[1] === 'ci' && c.options.cwd === folder)).toBe(true);
+  });
+
+  it('a bundle that is no good ends the setup with the app named and the reason, and leaves no clone behind', async () => {
+    const w = world();
+    const parent = path.join(w.base, 'empty-apps');
+    mkdirSync(parent);
+    const folder = path.join(parent, 'budget-tracker');
+    const bundle = path.join(w.base, 'bundles', 'brickbudget.bundle');
+    const run = fakeRunner(bundleWorld(undefined, (program, args) => (program === 'git' && args.includes('verify') ? { code: 1, stderr: 'error: the bundle is damaged\n' } : undefined)));
+    const x = io(w, run);
+    expect(await runSetup({ answers: { role: 'mini', appsFolder: parent, apps: { brickbudget: { bundle } }, variables: false, start: false } }, x)).toBe(1);
+    expect(x.errLines.text()).toContain('BrickBudget: the bundle is not usable: error: the bundle is damaged');
+    expect(existsSync(folder)).toBe(false);
+  });
+
+  it('a clone that is there, with a "bundle" answer: the bundle is fetched (refs only) instead of GitHub, and a fast-forward merge follows', async () => {
+    const w = world();
+    const brickFolder = path.join(w.apps, 'budget-tracker');
+    const bundle = path.join(w.base, 'bundles', 'brickbudget.bundle');
+    const run = fakeRunner(bundleWorld(brickFolder));
+    const x = io(w, run);
+    expect(await runSetup({ answers: { role: 'mini', appsFolder: w.apps, apps: { 'rawe-ceek': { key: w.key }, brickbudget: { bundle } }, variables: false, start: false } }, x)).toBe(0);
+    expect(x.errLines.list).toEqual([]);
+    const brick = callsIn(run, brickFolder).map((c) => c.args.slice(2));
+    expect(brick).toContainEqual(['fetch', '--quiet', bundle, '+refs/remotes/origin/main:refs/remotes/origin/main']);
+    expect(brick).not.toContainEqual(['fetch', '--quiet']);
+    expect(brick).toContainEqual(['merge', '--ff-only', '--quiet', 'origin/main']);
+    expect(brick.some((a) => a.includes('pull') || a.includes('reset'))).toBe(false);
+    // the other app is pulled as before
+    expect(callsIn(run, path.join(w.apps, 'rawe_ceek')).map((c) => c.args.slice(2))).toContainEqual(['pull', '--ff-only']);
+    expect(x.outLines.text()).toContain("BrickBudget: the bundle's main is fetched (nothing is read from GitHub)");
+  });
+
+  it('a clone that is there and cannot be read: the fetch says no access, the app is left as it is, the others update, exit 0', async () => {
+    const w = world();
+    const brickFolder = path.join(w.apps, 'budget-tracker');
+    const raweFolder = path.join(w.apps, 'rawe_ceek');
+    const base = gitWorld({ tag: 'v0.3.0' });
+    const run = fakeRunner((program, args, options) => (program === 'git' && args[1] === brickFolder && args[2] === 'fetch' ? { code: 128, stderr: `${DENIED}\n` } : base(program, args, options)));
+    const x = io(w, run);
+    expect(await runSetup({ answers: { role: 'mini', appsFolder: w.apps, apps: { 'rawe-ceek': { key: w.key }, brickbudget: {} }, variables: false, start: false } }, x)).toBe(0);
+    expect(x.errLines.list).toEqual([]);
+    const out = x.outLines.text();
+    expect(out).toContain(`BrickBudget: its repository cannot be read from this machine (no access): ${DENIED}`);
+    expect(out).toContain('BrickBudget: its repository cannot be read from this machine (no access), so it is not pulled and stays at c0ffee1; to update it, run "desktop-kit-setup.mjs remote" from a PC that can read it (it sends a git bundle)');
+    const brick = callsIn(run, brickFolder).map((c) => c.args.slice(2));
+    expect(brick.some((a) => a.includes('pull') || a.includes('merge') || a.includes('reset'))).toBe(false);
+    expect(callsIn(run, raweFolder).map((c) => c.args.slice(2))).toContainEqual(['pull', '--ff-only']);
+    // its packages are still installed, and git was never allowed to ask for a login
+    expect(run.calls.some((c) => c.args[0] === npmCli(w.node) && c.args[1] === 'ci' && c.options.cwd === brickFolder)).toBe(true);
+    const fetches = callsIn(run, brickFolder).filter((c) => c.args[2] === 'fetch');
+    expect(fetches.length).toBe(1);
+    expect(fetches[0].options.extraEnv).toEqual(NO_PROMPT);
+    expect(fetches[0].options.env).toBeUndefined();
+  });
+
+  it('a fetch that fails for another reason (no network) is not "no access": the pull stays in the plan, as before', async () => {
+    const w = world();
+    const brickFolder = path.join(w.apps, 'budget-tracker');
+    const base = gitWorld({ tag: 'v0.3.0' });
+    const run = fakeRunner((program, args, options) => (program === 'git' && args[1] === brickFolder && args[2] === 'fetch' ? { code: 128, stderr: "fatal: unable to access 'https://github.com/zgyorkei/budget-tracker/': Could not resolve host: github.com\n" } : base(program, args, options)));
+    const x = io(w, run);
+    expect(await runSetup({ answers: { role: 'mini', appsFolder: w.apps, apps: { brickbudget: {} }, variables: false, start: false } }, x)).toBe(0);
+    expect(x.outLines.text()).not.toContain('no access');
+    expect(callsIn(run, brickFolder).map((c) => c.args.slice(2))).toContainEqual(['pull', '--ff-only']);
+  });
+
+  it('carries no credential: no env copy in a git call, no value in the output or the log', async () => {
+    const w = world();
+    const brickFolder = path.join(w.apps, 'budget-tracker');
+    const base = gitWorld({ tag: 'v0.3.0' });
+    const run = fakeRunner((program, args, options) => (program === 'git' && args[1] === brickFolder && args[2] === 'fetch' ? { code: 128, stderr: `${DENIED}\n` } : base(program, args, options)));
+    const x = io(w, run, SECRET_ENV);
+    await runSetup({ answers: { role: 'mini', appsFolder: w.apps, apps: { brickbudget: {} }, variables: false, start: false } }, x);
+    for (const c of run.calls.filter((k) => k.program === 'git')) expect(c.options.env).toBeUndefined();
+    const everything = [x.outLines.text(), x.errLines.text(), JSON.stringify(run.calls), readFileSync(setupLogFile(w.home), 'utf8')].join('\n');
+    for (const v of SECRET_VALUES) expect(everything).not.toContain(v);
   });
 });
 

@@ -2,6 +2,8 @@
 // secrets, then start or leave "finish" for a new window. An answers file gives the same answers without questions.
 import fs from 'node:fs';
 import path from 'node:path';
+import { NO_PROMPT, firstLine, isAccessFailure } from './access.mjs';
+import { cloneFromBundle, fetchBundle } from './bundle.mjs';
 import {
   DEFAULT_QUIET_HOUR, ROLES, VARIABLE, appendLog, checkKeyFile, cleanPath, keyVariableOf, leaseKeyFile, loadState,
   looksLikeKeyMaterial, npmCommand, readUserVariable, saveState, tailLines,
@@ -15,7 +17,9 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /**
  * An answers file checked: { role, appsFolder?, kitFolder?, tray?, quietHour?, apps: [ids] | { id: { folder?, key?,
- * asks?, values? } }, variables?, start? }. Never a secret: a value that looks like key material is refused.
+ * bundle?, asks?, values? } }, variables?, start? }. Never a secret: a value that looks like key material is refused.
+ * bundle is the full path of a git bundle file (the remote mode copies one there for an app whose repository this
+ * machine cannot read): the app's clone is made from it, or its branch is fetched from it, instead of from GitHub.
  */
 export function normalizeAnswers(raw, catalog) {
   const problems = [];
@@ -36,11 +40,12 @@ export function normalizeAnswers(raw, catalog) {
     if (!isObject(a)) { problems.push(`apps.${id} must be an object`); continue; }
     if (a.folder !== undefined && !(typeof a.folder === 'string' && path.isAbsolute(cleanPath(a.folder)))) problems.push(`apps.${id}.folder must be a full path`);
     if (a.key !== undefined && typeof a.key !== 'string') problems.push(`apps.${id}.key must be a path, a variable name or "profile"`);
+    if (a.bundle !== undefined && !(typeof a.bundle === 'string' && path.isAbsolute(cleanPath(a.bundle)))) problems.push(`apps.${id}.bundle must be the full path of a git bundle file`);
     for (const k of ['asks', 'values']) {
       if (a[k] !== undefined && !(isObject(a[k]) && Object.values(a[k]).every((v) => typeof v === 'string'))) problems.push(`apps.${id}.${k} must map names to text`);
     }
     for (const n of Object.keys(a.values ?? {})) if (!VARIABLE.test(n)) problems.push(`apps.${id}.values: ${JSON.stringify(n)} is not a variable name`);
-    apps[id] = { ...(a.folder ? { folder: path.resolve(cleanPath(a.folder)) } : {}), ...(a.key ? { key: a.key } : {}), asks: { ...(a.asks ?? {}) }, values: { ...(a.values ?? {}) } };
+    apps[id] = { ...(a.folder ? { folder: path.resolve(cleanPath(a.folder)) } : {}), ...(a.key ? { key: a.key } : {}), ...(a.bundle ? { bundle: path.resolve(cleanPath(a.bundle)) } : {}), asks: { ...(a.asks ?? {}) }, values: { ...(a.values ?? {}) } };
   }
   if (problems.length) throw new Error(problems.join('\n'));
   return {
@@ -177,26 +182,54 @@ export async function runSetup(opts, io) {
     const folder = a.folder ?? state?.apps?.[id]?.folder ?? path.join(appsFolder, entry.folder);
     let co = await checkout(folder, run, exists);
     let fresh = false;
+    let noAccess = false;
+    let fromBundle;
+    // an answers file has nobody to answer a prompt (an ssh session, a task): git must never wait for a login there
+    const gitEnv = interactive ? {} : { extraEnv: NO_PROMPT };
     if (!co.exists) {
       if (exists(folder) && fs.readdirSync(folder).length) { err(`${folder} is there and is not a git clone: give ${entry.name} another folder`); return 1; }
       if (opts.plan) { say(`${entry.name}: ${folder} is not cloned yet; its manifest is read after the clone, so the plan cannot show its steps`); continue; }
       if (interactive && !yes(await ask(`${entry.name} is not cloned yet. Clone it into ${folder} now, to read its manifest? [y/N]`, 'n'))) { say(`${entry.name} left out`); continue; }
-      say(`cloning ${entry.name} into ${folder}`);
       // a drive root (C:\) is there already, and Node's mkdir of it throws EPERM on Windows
       if (!exists(path.dirname(folder))) fs.mkdirSync(path.dirname(folder), { recursive: true });
-      const r = await git(run, ['clone', entry.repo, folder]);
-      if (r.code !== 0) { err(`git clone ${entry.repo} failed:`); for (const l of tailLines(r.stderr)) err(`  ${l}`); return 1; }
+      if (a.bundle) {
+        say(`making the clone of ${entry.name} in ${folder} from the bundle ${a.bundle} (nothing is read from GitHub)`);
+        const b = await cloneFromBundle({ run, folder, repo: entry.repo, bundle: a.bundle, exists });
+        if (!b.ok) { err(`${entry.name}: ${b.reason}`); return 1; }
+        say(`${entry.name}: ${b.branch}${b.commit ? ` at ${b.commit}` : ''}, origin is ${entry.repo}`);
+      } else {
+        say(`cloning ${entry.name} into ${folder}`);
+        const r = await run('git', ['clone', entry.repo, folder], gitEnv);
+        if (r.code !== 0) {
+          err(`git clone ${entry.repo} failed:`); for (const l of tailLines(r.stderr)) err(`  ${l}`);
+          if (isAccessFailure(`${r.stderr}\n${r.stdout}`)) err(`${entry.name}: its repository cannot be read from this machine (no access). Run "desktop-kit-setup.mjs remote" from a PC that can read it (it sends a git bundle), or give "bundle" (the path of a git bundle file) in the answers.`);
+          return 1;
+        }
+      }
       co = await checkout(folder, run, exists);
       fresh = true;
     } else if (!co.dirty) {
-      await git(run, ['-C', folder, 'fetch', '--quiet']);
+      if (a.bundle) {
+        const b = await fetchBundle({ run, folder, bundle: a.bundle });
+        if (!b.ok) { err(`${entry.name}: ${b.reason}`); return 1; }
+        const on = await git(run, ['-C', folder, 'symbolic-ref', '--quiet', '--short', 'HEAD']);
+        fromBundle = { branch: b.branch, ...(on.code === 0 ? { current: on.stdout.trim() } : {}) };
+        say(`${entry.name}: the bundle's ${b.branch} is fetched (nothing is read from GitHub)`);
+      } else {
+        const f = await run('git', ['-C', folder, 'fetch', '--quiet'], gitEnv);
+        // no access is a state to report, not a failure: the app is left as it is (no pull) and the others go on
+        if (f.code !== 0 && isAccessFailure(`${f.stderr}\n${f.stdout}`)) {
+          noAccess = true;
+          say(`${entry.name}: its repository cannot be read from this machine (no access): ${firstLine(f.stderr || f.stdout)}`);
+        }
+      }
     }
     let manifest;
     try {
       manifest = readManifest(folder, entry) ?? await manifestFromGit(folder, entry, run);
     } catch (e) { err(e instanceof Error ? e.message : String(e)); return 1; }
     if (!manifest) { say(`${entry.name}: ${folder} has no desktop-kit.app.json yet, so it is left out`); continue; }
-    apps.push({ id, name: manifest.name, folder, exists: co.exists, dirty: !!co.dirty, fresh, commit: co.commit, manifest, asks: { ...a.asks }, values: { ...a.values }, key: a.key });
+    apps.push({ id, name: manifest.name, folder, exists: co.exists, dirty: !!co.dirty, fresh, noAccess, ...(fromBundle ? { bundle: fromBundle } : {}), commit: co.commit, manifest, asks: { ...a.asks }, values: { ...a.values }, key: a.key });
   }
 
   // what is set already (plain and key path values; for a secret only whether it is there)

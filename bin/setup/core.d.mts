@@ -1,6 +1,6 @@
 // Types for core.mjs (the tests are TypeScript; the setup itself is plain .mjs so it runs before npm ci).
 export interface RunResult { code: number; stdout: string; stderr: string }
-export interface RunOptions { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeoutMs?: number; onOutput?: (chunk: string) => void; inherit?: boolean }
+export interface RunOptions { cwd?: string; env?: NodeJS.ProcessEnv; extraEnv?: Record<string, string>; input?: string; timeoutMs?: number; onOutput?: (chunk: string) => void; inherit?: boolean }
 export type Runner = (program: string, args: string[], options?: RunOptions) => Promise<RunResult>;
 export type Env = Record<string, string | undefined>;
 export type Out = (line: string) => void;

@@ -3,7 +3,7 @@ import type { Role } from './core.mjs';
 import type { Manifest } from './manifest.mjs';
 
 export interface PlanApp {
-  id: string; name: string; folder: string; exists: boolean; dirty?: boolean; fresh?: boolean; manifest: Manifest;
+  id: string; name: string; folder: string; exists: boolean; dirty?: boolean; fresh?: boolean; noAccess?: boolean; bundle?: { branch: string; current?: string }; commit?: string; manifest: Manifest;
   asks?: Record<string, string>; values?: Record<string, string>; key?: string;
 }
 export interface KitPosition { track: 'tag' | 'branch' | 'none'; current?: string; target?: string; built?: boolean; fromExe?: boolean; note?: string }

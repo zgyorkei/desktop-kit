@@ -56,7 +56,10 @@ export function variableActions(app, { known = {}, keyFile }) {
 
 /**
  * The steps for the answers. input: { role, kitDir, node, home, kit: { track, current, target, built, fromExe, note },
- * tray, quietHour, apps: [{ id, name, folder, exists, dirty, manifest, asks, values, key }], known, setVariables, start }.
+ * tray, quietHour, apps: [{ id, name, folder, exists, dirty, fresh, noAccess, commit, manifest, asks, values, key }], known,
+ * setVariables, start }. fresh: just cloned (or made from a bundle), so nothing to pull; bundle: { branch, current }, a
+ * bundle's branch was fetched into origin/<branch>, so a fast-forward merge replaces the pull; noAccess: its repository
+ * cannot be read from this machine, so no pull step (a note says so) and the others go on.
  * An app's key is a file path (copied into the profile by lease app add; solo has no such step, so there it stays where
  * it is), "profile" (the copy already there) or none. The step that copies a key names it as copiesKey.
  */
@@ -90,6 +93,13 @@ export function buildPlan(input) {
       add('apps', `${app.name}: clone into ${app.folder}`, { program: 'git', args: ['clone', app.manifest.repo, app.folder] });
     } else if (app.dirty) {
       warnings.push(`${app.name}: ${app.folder} has local changes, so it is not pulled (nothing in it is reset)`);
+    } else if (app.bundle) {
+      // the bundle's branch was fetched into origin/<branch> (refs only); the branch moves here, fast-forward only
+      const { branch, current } = app.bundle;
+      if (current !== branch) warnings.push(`${app.name}: ${app.folder} is on ${current ?? 'no branch'}, not ${branch}, so the bundle's commits are fetched (origin/${branch}) but not merged`);
+      else add('apps', `${app.name}: the newest commits from the bundle (fast-forward only)`, { program: 'git', args: ['-C', app.folder, 'merge', '--ff-only', '--quiet', `origin/${branch}`] });
+    } else if (app.noAccess) {
+      warnings.push(`${app.name}: its repository cannot be read from this machine (no access), so it is not pulled and stays ${app.commit ? `at ${app.commit.slice(0, 7)}` : 'as it is'}; to update it, run "desktop-kit-setup.mjs remote" from a PC that can read it (it sends a git bundle)`);
     } else if (!app.fresh) {
       add('apps', `${app.name}: the newest commits (fast-forward only)`, { program: 'git', args: ['-C', app.folder, 'pull', '--ff-only'] });
     }

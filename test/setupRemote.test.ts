@@ -1,7 +1,7 @@
 // remote: the mini PC set up from this PC over ssh with a mocked runner. The host (name, else DK_MINIPC_IP), the user
 // (non-ASCII, one argv element), the ssh key, the key files copied with scp (never opened), every variable's value only
 // on ssh's stdin (never in argv, a command text, the output or an error), then the setup with its answers over stdin.
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { saveState } from '../bin/setup/core.mjs';
@@ -25,6 +25,9 @@ const WINAPPS = '%LOCALAPPDATA%\\Microsoft\\WindowsApps'; // left to the mini PC
 /** Every call after the first carries the tool PATH (an ssh session there lacks WindowsApps, Node and Git). */
 const onMini = (command: string) => withToolPath(command);
 const TOOL_PATH = /^set "PATH=%PATH%;[^"]*" & /;
+/** The read check per app: git there, no login question (a prompt would hang an ssh session). */
+const probe = (repo: string) => `set "GIT_TERMINAL_PROMPT=0" & set "GCM_INTERACTIVE=never" & "${GIT}" ls-remote --exit-code "${repo}" HEAD`;
+const isProbe = (command: string) => command.includes(' ls-remote --exit-code ');
 
 function world() {
   const base = tempDir();
@@ -114,6 +117,8 @@ describe('remote: the whole run', () => {
         `if exist "${SETUP}" (echo yes) else (echo no)`,
         'if exist "C:\\desktop-kit\\.git" (echo yes) else (echo no)',
         `"${GIT}" clone https://github.com/zgyorkei/desktop-kit.git "C:\\desktop-kit"`,
+        probe('https://github.com/zgyorkei/rawe_ceek.git'),
+        probe('https://github.com/zgyorkei/budget-tracker'),
         `if not exist "${LAD}\\desktop-kit\\service\\lease\\keys" mkdir "${LAD}\\desktop-kit\\service\\lease\\keys"`,
         setVariablesCommand('pwsh', ['RAWE_CEEK_FIREBASE_KEY_FILE', 'RAWE_CEEK_FIRESTORE_DATABASE', 'RAWE_CEEK_LOCAL_KEY', 'RAWE_CEEK_GEMINI_API_KEY', 'BRICKBUDGET_URL', 'BRICKBUDGET_CRON_SECRET']),
         `"${NODE}" "${SETUP}" --answers -`,
@@ -357,6 +362,179 @@ describe('remote: the apps\' folder on the mini PC is never taken from this PC',
       expect(run.calls).toEqual([]);
     }
     for (const good of ['C:\\', 'C:/apps', 'D:\\git_personal\\apps', '\\\\nas\\share']) expect(isFullWindowsPath(good)).toBe(true);
+  });
+});
+
+describe('remote: an app whose repository the mini PC cannot read (a private one, no login there)', () => {
+  const NO_LOGIN = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+  const BUNDLES = `${LAD}\\desktop-kit\\bundles`;
+  const BRICK_BUNDLE = `${BUNDLES}\\brickbudget.bundle`;
+  /** The mini PC reads rawe_ceek but not budget-tracker; this PC's git knows origin/main at abc1234; `more` answers first. */
+  const privateBrick = (more: Reply = () => undefined, o: { origin?: boolean } = {}): FakeRunner => miniPc({
+    extra: (p, a, options) => {
+      const forced = more(p, a, options);
+      if (forced) return forced;
+      const last = a.at(-1) ?? '';
+      if (p === 'ssh' && isProbe(last) && last.includes('budget-tracker')) return { code: 128, stderr: `${NO_LOGIN}\n` };
+      if (p === 'git' && a.includes('symbolic-ref')) return o.origin === false ? { code: 1 } : { stdout: 'origin/main\n' };
+      if (p === 'git' && a.includes('--verify')) return { code: 1 };
+      if (p === 'git' && a.includes('--short')) return { stdout: 'abc1234\n' };
+      return undefined;
+    },
+  });
+  const sshCommands = (run: FakeRunner) => run.calls.filter((c) => c.program === 'ssh').map((c) => (c.args.at(-1) ?? '').replace(TOOL_PATH, ''));
+  const gitOnThisPc = (run: FakeRunner) => run.calls.filter((c) => c.program === 'git');
+  const leftOver = (w: ReturnType<typeof world>) => (existsSync(w.home) ? readdirSync(w.home).filter((n) => n.startsWith('bundles-')) : []);
+
+  it('asks the mini PC (no login question) whether it can read each repository, and bundles only what it cannot', async () => {
+    const w = world();
+    let madeAt = '';
+    let folderThere = false;
+    const run = privateBrick((p, a) => {
+      if (p === 'scp' && a.at(-1)?.endsWith('brickbudget.bundle')) { madeAt = a.at(-2) ?? ''; folderThere = existsSync(path.dirname(madeAt)); }
+      return undefined;
+    });
+    const x = io(w, run);
+    expect(await runRemote({ apps: APPS }, x)).toBe(0);
+    expect(x.errLines.list).toEqual([]);
+
+    // the probes: rawe_ceek and budget-tracker, with the no-login variables set in the command (no prompt hangs ssh)
+    const probes = run.calls.filter((c) => c.program === 'ssh' && isProbe(c.args.at(-1) ?? ''));
+    expect(probes.map((c) => (c.args.at(-1) ?? '').replace(TOOL_PATH, ''))).toEqual([
+      probe('https://github.com/zgyorkei/rawe_ceek.git'),
+      probe('https://github.com/zgyorkei/budget-tracker'),
+    ]);
+    expect(probes.every((c) => c.options.timeoutMs === 120_000)).toBe(true);
+    expect(x.outLines.list).toContain('Rawe Ceek: the mini PC can read https://github.com/zgyorkei/rawe_ceek.git: it clones and pulls it itself');
+    expect(x.outLines.list).toContain(`BrickBudget: the mini PC cannot read https://github.com/zgyorkei/budget-tracker (${NO_LOGIN}): its pushed commits go as a git bundle`);
+
+    // this PC (which has the access) makes the bundle from origin's default branch: pushed commits only
+    const file = path.join(w.base, 'budget-tracker');
+    const gitArgs = gitOnThisPc(run).map((c) => c.args);
+    expect(gitArgs).toEqual([
+      ['-C', file, 'fetch', '--quiet', 'origin'],
+      ['-C', file, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'],
+      ['-C', file, 'bundle', 'create', '--quiet', madeAt, 'refs/remotes/origin/main'],
+      ['-C', file, 'rev-parse', '--short', 'refs/remotes/origin/main'],
+    ]);
+    expect(gitOnThisPc(run)[0].options).toEqual({ extraEnv: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } });
+    expect(x.outLines.list).toContain(`BrickBudget: bundle of origin/main at abc1234 made from ${file}`);
+
+    // the file is made in a folder of its own under this PC's service home (never the system temp folder), then taken away
+    expect(path.basename(madeAt)).toBe('brickbudget.bundle');
+    expect(path.dirname(path.dirname(madeAt))).toBe(w.home);
+    expect(path.basename(path.dirname(madeAt)).startsWith('bundles-')).toBe(true);
+    expect(folderThere).toBe(true);
+    expect(leftOver(w)).toEqual([]);
+
+    // scp carries the file into the mini PC's profile (the key copy after it), ssh makes the folder first and deletes the file at the end
+    const scp = run.calls.filter((c) => c.program === 'scp').map((c) => c.args);
+    expect(scp).toEqual([
+      [...sshOptions(w.sshKey), madeAt, `${USER}@minipc:C:/Users/${USER}/AppData/Local/desktop-kit/bundles/brickbudget.bundle`],
+      [...sshOptions(w.sshKey), w.key, `${USER}@minipc:C:/Users/${USER}/AppData/Local/desktop-kit/service/lease/keys/rawe-ceek.json`],
+    ]);
+    const commands = sshCommands(run);
+    expect(commands.filter((c) => c.includes('bundles'))).toEqual([`if not exist "${BUNDLES}" mkdir "${BUNDLES}"`, `del /q "${BRICK_BUNDLE}"`]);
+    expect(commands.at(-1)).toBe(`del /q "${BRICK_BUNDLE}"`);
+    expect(commands.findIndex(isProbe)).toBeLessThan(commands.findIndex((c) => c.includes('bundles')));
+    expect(x.outLines.list).toContain('copied the bundle of BrickBudget');
+
+    // the setup there is told the bundle's path (brickbudget only), nothing else about it
+    expect(answersOf(run)).toEqual({
+      role: 'mini', tray: false, quietHour: '04:00', variables: false, start: false,
+      apps: { 'rawe-ceek': { key: 'profile', asks: {} }, brickbudget: { bundle: BRICK_BUNDLE, asks: { site: 'https://brickbudget.gykovacszoltan.hu' } } },
+    });
+  });
+
+  it('carries no credential: not a token, not a secret value, not a stored login, in any command, input or line shown', async () => {
+    const w = world();
+    const run = privateBrick();
+    const x = io(w, run);
+    expect(await runRemote({ apps: APPS }, x)).toBe(0);
+    // (the plan's own line says "no credential", so the words are checked in what runs, and the tokens' shapes in everything)
+    expect(JSON.stringify(run.calls)).not.toMatch(/credential|password|\btoken\b/i);
+    const everything = `${JSON.stringify(run.calls)}\n${x.outLines.text()}\n${x.errLines.text()}`;
+    expect(everything).not.toMatch(/ghp_|github_pat_|gho_|ghs_|password|\btoken\b/i);
+    expect(everything).not.toContain('@github.com');
+    // the local git calls and the scp of the bundle take no value from the environment: the setup's variable values stay out of them
+    for (const c of run.calls.filter((k) => k.program === 'git' || (k.program === 'scp' && k.args.at(-1)?.endsWith('.bundle')))) {
+      for (const v of SECRET_VALUES) expect(JSON.stringify(c)).not.toContain(v);
+      expect(c.options.env).toBeUndefined();
+    }
+  });
+
+  it('when the mini PC can read every repository nothing is bundled: no git here, no bundle there', async () => {
+    const w = world();
+    const run = miniPc();
+    const x = io(w, run);
+    expect(await runRemote({ apps: APPS }, x)).toBe(0);
+    expect(gitOnThisPc(run)).toEqual([]);
+    expect(run.calls.filter((c) => c.program === 'scp' && c.args.at(-1)?.endsWith('.bundle'))).toEqual([]);
+    expect(sshCommands(run).some((c) => c.includes('bundles'))).toBe(false);
+    expect(JSON.stringify(answersOf(run))).not.toContain('bundle');
+    expect(x.outLines.list.filter((l) => l.includes('the mini PC can read'))).toHaveLength(2);
+    expect(leftOver(w)).toEqual([]);
+  });
+
+  it('the file there is deleted and the folder here removed also when a later step fails', async () => {
+    const w = world();
+    const run = privateBrick((p, a) => (p === 'ssh' && a.at(-1)?.endsWith('--answers -') ? { code: 1, stdout: 'setup stopped\r\n' } : undefined));
+    const x = io(w, run);
+    expect(await runRemote({ apps: APPS }, x)).toBe(1);
+    expect(sshCommands(run).at(-1)).toBe(`del /q "${BRICK_BUNDLE}"`);
+    expect(leftOver(w)).toEqual([]);
+  });
+
+  it('a folder here that is no git clone cannot make a bundle: said, with the two ways out, and stopped before anything is sent', async () => {
+    const w = world();
+    rmSync(path.join(w.base, 'budget-tracker', '.git'), { recursive: true, force: true });
+    const run = privateBrick();
+    const x = io(w, run);
+    expect(await runRemote({ apps: APPS }, x)).toBe(1);
+    expect(x.errLines.text()).toContain(`BrickBudget: ${path.join(w.base, 'budget-tracker')} on this PC is not a git clone, so there is nothing to make a bundle from`);
+    expect(x.errLines.text()).toContain('a deploy key or a sign-in');
+    expect(run.calls.some((c) => c.program === 'scp' || c.program === 'git')).toBe(false);
+    expect(sshCommands(run).some((c) => c.includes('--answers'))).toBe(false);
+    expect(leftOver(w)).toEqual([]);
+  });
+
+  it('a clone with no origin/main or origin/master to send is a stop with the reason, and nothing is copied', async () => {
+    const w = world();
+    const run = privateBrick(undefined, { origin: false });
+    const x = io(w, run);
+    expect(await runRemote({ apps: APPS }, x)).toBe(1);
+    expect(x.errLines.text()).toContain(`BrickBudget: ${path.join(w.base, 'budget-tracker')} has no origin/main or origin/master to send`);
+    expect(run.calls.some((c) => c.program === 'scp')).toBe(false);
+    expect(leftOver(w)).toEqual([]);
+  });
+
+  it('a failed git bundle create is said (its first line only) and stops the run', async () => {
+    const w = world();
+    const run = privateBrick((p, a) => (p === 'git' && a.includes('bundle') ? { code: 128, stderr: 'fatal: Refusing to create empty bundle.\nmore\n' } : undefined));
+    const x = io(w, run);
+    expect(await runRemote({ apps: APPS }, x)).toBe(1);
+    expect(x.errLines.text()).toBe('BrickBudget: git bundle create failed: fatal: Refusing to create empty bundle.');
+    expect(leftOver(w)).toEqual([]);
+  });
+
+  it('a failed scp of the bundle stops the run and names the app, not a value', async () => {
+    const w = world();
+    const run = privateBrick((p, a) => (p === 'scp' && a.at(-1)?.endsWith('.bundle') ? { code: 1, stderr: 'scp: connection lost' } : undefined));
+    const x = io(w, run);
+    expect(await runRemote({ apps: APPS }, x)).toBe(1);
+    expect(x.errLines.text()).toContain('copying the bundle of BrickBudget');
+    expect(sshCommands(run).some((c) => c.includes('--answers'))).toBe(false);
+    expect(leftOver(w)).toEqual([]);
+  });
+
+  it('--dry-run says the bundle path exists and connects to nothing', async () => {
+    const w = world();
+    const run = privateBrick();
+    const x = io(w, run);
+    expect(await runRemote({ apps: APPS, dryRun: true }, x)).toBe(0);
+    expect(x.outLines.list).toContain('an app whose repository the mini PC cannot read (a private one, no login there) gets its pushed commits as a git bundle made from the folder above and copied with scp (no credential; checked on the mini PC, then deleted)');
+    expect(run.calls.filter((c) => c.program !== 'reg').map((c) => [c.program, ...c.args])).toEqual([['ssh-keygen', '-F', 'minipc']]);
+    expect(leftOver(w)).toEqual([]);
   });
 });
 
