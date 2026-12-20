@@ -19,6 +19,8 @@ describe('isAccessFailure: what git says when it has no right to read a reposito
     'remote: HTTP Basic: Access denied',
     'Please make sure you have the correct access rights\nand the repository exists.',
     'fatal: could not authenticate to the server',
+    'git@github.com: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).\nfatal: Could not read from remote repository.',
+    'git@host: Permission denied, please try again.',
   ];
   it.each(access)('is a lack of access: %s', (text) => {
     expect(isAccessFailure(text)).toBe(true);
@@ -32,6 +34,10 @@ describe('isAccessFailure: what git says when it has no right to read a reposito
     'error: Your local changes to the following files would be overwritten by merge:',
     "fatal: unable to access 'https://github.com/x/y/': The requested URL returned error: 500",
     'fatal: not a git repository (or any of the parent directories): .git',
+    // a local error that says Permission denied (a file held open on Windows, a read-only folder): no sign of lack of access
+    "error: unable to unlink old 'src/app.js': Permission denied",
+    "fatal: Unable to create 'C:/repo/.git/index.lock': Permission denied",
+    'error: cannot open .git/FETCH_HEAD: Permission denied',
     '',
   ];
   it.each(other)('is not: %j', (text) => {

@@ -17,7 +17,11 @@ const ACCESS = [
   /could not authenticate/i,
   /Repository not found/i,
   /repository '[^']*' not found/i,
-  /Permission denied/i,
+  // ssh's refusals only: "Permission denied (publickey)" (a list of methods follows) and "Permission denied, please try
+  // again". Never the bare words: git prints them for a local error too ("unable to unlink old 'x': Permission denied",
+  // an index.lock, FETCH_HEAD), and a pull that failed locally may have left the tree half updated: that is a failure.
+  /Permission denied \([a-z][a-z,-]*\)/i,
+  /Permission denied, please try again/i,
   /Permission to \S+ denied/i,
   /Access denied/i,
   /\(publickey\)/i,

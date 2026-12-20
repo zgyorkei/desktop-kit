@@ -282,6 +282,19 @@ describe('update: an app whose repository cannot be read (a private one, no logi
     expect(loadState(w.home)?.lastUpdate?.result).toBe('rolled back');
   });
 
+  it('a pull that fails locally with Permission denied (its fetch worked) is a failure and rolls back, never a skip', async () => {
+    const w = setUp();
+    const { run } = gitWorld(w.kit, { first: failsFor(w.brick, 'pull', "error: unable to unlink old 'src/app.js': Permission denied") });
+    const x = io(w, run);
+    expect(await runUpdate({ auto: true }, x)).toBe(1);
+    expect(x.errLines.list).toContain('failed (exit 128): brickbudget: pull (fast-forward only)');
+    expect(x.errLines.list).toContain('rolling back');
+    expect(argv(run)).toContain(`git -C ${w.rawe} reset --keep ${BEFORE}`);
+    expect(x.outLines.list.some((l) => l.startsWith('brickbudget:') && l.includes('skipped'))).toBe(false);
+    expect(x.outLines.list.some((l) => l.includes('cannot be read from this machine'))).toBe(false);
+    expect(loadState(w.home)?.lastUpdate?.result).toBe('rolled back');
+  });
+
   it('a fetch that fails for the network is a skip too, named with git\'s first line and no send-it-from-another-PC hint', async () => {
     const w = setUp();
     const { run } = gitWorld(w.kit, { first: failsFor(w.brick, 'fetch', 'fatal: unable to access \'https://github.com/zgyorkei/budget-tracker/\': Could not resolve host: github.com') });
