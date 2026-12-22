@@ -37,6 +37,18 @@ describe('the jobs protocol', () => {
     expect(isDesktopOnline('not a date', NOW)).toBe(false);
   });
 
+  it('beats every 4 minutes and counts a desktop online for 10, above a beat plus a page read every 5', () => {
+    const PAGE_READ_MS = 5 * 60 * 1000; // LEGO Tracker's page reads the heartbeat at most this often while shown
+    expect(JOB_TIMING.heartbeatMs).toBe(4 * 60 * 1000);
+    expect(JOB_TIMING.onlineWindowMs).toBe(10 * 60 * 1000);
+    expect(JOB_TIMING.onlineWindowMs).toBeGreaterThan(JOB_TIMING.heartbeatMs + PAGE_READ_MS);
+    // The newest beat the page can read is at most a beat old; it is read up to a read interval later: still online.
+    expect(isDesktopOnline(iso(NOW - JOB_TIMING.heartbeatMs - PAGE_READ_MS), NOW)).toBe(true);
+    // Just inside the window is online, at the window is not.
+    expect(isDesktopOnline(iso(NOW - JOB_TIMING.onlineWindowMs + 1), NOW)).toBe(true);
+    expect(isDesktopOnline(iso(NOW - JOB_TIMING.onlineWindowMs), NOW)).toBe(false);
+  });
+
   it('claims only a fresh pending job', () => {
     expect(shouldClaim({ status: 'pending', requestedAt: iso(NOW - 1000) }, NOW)).toBe(true);
     expect(shouldClaim({ status: 'pending', requestedAt: iso(NOW - stalePendingMs()) }, NOW)).toBe(false);

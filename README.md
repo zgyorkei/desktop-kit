@@ -257,6 +257,15 @@ LEGO Tracker's handshake, made general:
 A desktop whose services are switched off on that machine (`enabled`) neither beats nor claims, so pages never wait
 for it. When the switch changes, start `serve` again.
 
+**Timing** (`JOB_TIMING`; pass `timing` to `createJobs` to change any of it for one app): the heartbeat is every
+**4 minutes** and a desktop counts as online for **10 minutes** after its last beat (they were 2 and 5 minutes; the kit
+keeps no separate changelog file, so this paragraph is the record of the change). A beat is one Firestore write, so
+4 minutes makes 360 a day instead of 720 against the free 20,000, and a page that reads the heartbeat on demand (when
+it is shown, at most every 5 minutes while shown) instead of through `watchDesktop`'s listener pays no read per beat. Keep
+`onlineWindowMs` above `heartbeatMs` plus the page's read interval (4 + 5 = 9 minutes, under 10), so a beat up to 4
+minutes old that the page read up to 5 minutes ago is still inside the window. A page's "online" can therefore lag by
+its read interval; read the heartbeat again right before a hand-off.
+
 ```ts
 import { createJobs } from 'desktop-kit/sync/jobs';
 const jobs = createJobs<{ setIds: string[] }>(firestore, db, { jobsCollection: 'refreshRequests', appVersion });

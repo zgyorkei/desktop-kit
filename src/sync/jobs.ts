@@ -3,7 +3,7 @@ import type { Db, FirestoreApi } from './api';
 // The desktop's background services as jobs through Firestore (LEGO Tracker's src/lib/desktopWorker.ts and
 // src/hooks/useDesktopWorker.ts, its domain taken out). Editing never waits for them: only the job does.
 //
-//   desktop   <status>/{uid}            heartbeat {lastSeenAt, appVersion?} every 2 min, while its services are on
+//   desktop   <status>/{uid}            heartbeat {lastSeenAt, appVersion?} every 4 min, while its services are on
 //   page      <jobs>/{id}  "pending"    {userId, kind, status, requestedAt, ...payload}
 //   desktop   claims it    "running"    in a transaction, so exactly one desktop runs it
 //   desktop   finishes it  "done" | "failed"
@@ -29,9 +29,14 @@ export interface JobTiming {
   dailyRetryMs: number;
 }
 
+// The heartbeat is one Firestore write per beat (360 a day at 4 min, 720 at 2 min), against the free 20,000 a day, and
+// pages read it on demand rather than through a listener (LEGO Tracker: when the page is shown, then at most every
+// 5 min while it stays shown). So onlineWindowMs must stay above heartbeatMs plus that read cadence: 4 + 5 = 9 min is
+// under the 10 min window, which means a heartbeat up to 4 min old that a page read up to 5 min ago still counts as
+// online. Slow the heartbeat or the read cadence and move the window with it (test/syncJobs.test.ts holds the sum).
 export const JOB_TIMING: JobTiming = {
-  heartbeatMs: 2 * 60 * 1000,
-  onlineWindowMs: 5 * 60 * 1000,
+  heartbeatMs: 4 * 60 * 1000,
+  onlineWindowMs: 10 * 60 * 1000,
   claimTimeoutMs: 45 * 1000,
   runTimeoutMs: 45 * 60 * 1000,
   dailyRetryMs: 30 * 60 * 1000,

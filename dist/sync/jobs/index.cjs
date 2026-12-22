@@ -38,8 +38,8 @@ module.exports = __toCommonJS(jobs_exports);
 var DEFAULT_STATUS_COLLECTION = "desktopStatus";
 var DEFAULT_JOBS_COLLECTION = "desktopJobs";
 var JOB_TIMING = {
-  heartbeatMs: 2 * 60 * 1e3,
-  onlineWindowMs: 5 * 60 * 1e3,
+  heartbeatMs: 4 * 60 * 1e3,
+  onlineWindowMs: 10 * 60 * 1e3,
   claimTimeoutMs: 45 * 1e3,
   runTimeoutMs: 45 * 60 * 1e3,
   dailyRetryMs: 30 * 60 * 1e3
