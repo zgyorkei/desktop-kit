@@ -4,9 +4,10 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  DATASTORE_SCOPE, TOKEN_URL, assertKeyFileOutsideRepository, createFirestoreLease, defineService, failClosed, firestoreLease,
+  DATASTORE_SCOPE, HAND_BACK_TIMEOUT_MS, LEASE_MARGIN_MS, LEASE_RENEW_MS, LEASE_RETRY_MS, LEASE_TTL_MS, TOKEN_URL,
+  assertKeyFileOutsideRepository, createFirestoreLease, defineService, failClosed, firestoreLease,
   firestoreStore, leaseFromSetting, leasePath, loadSettings, memoryLogger, parseServiceAccountKey, parseSettings, registerService,
   runPath, serviceAccountToken, soloLease, startServiceHost,
   type DocData, type FirestoreLease, type FirestoreLeaseOptions, type Lease, type LeaseStore, type ServiceHost,
@@ -16,7 +17,9 @@ import { main } from '../src/service/cli.ts';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const APP = 'lego-tracker';
 const T0 = Date.UTC(2026, 10, 20, 12, 0, 0);
-const TTL = 180_000;
+// the defaults (LT.FIRESTORE-QUOTA.FIX-10: renew every 5 minutes, hold 15; a spec below pins them to the exports)
+const TTL = 900_000;
+const RENEW = 300_000;
 const MARGIN = 15_000;
 
 const dirs: string[] = [];
@@ -55,6 +58,7 @@ class FakeFirestore {
   readonly docs = new Map<string, { data: DocData; version: string }>();
   down = false;
   writes = 0;
+  reads = 0;
   private v = 0;
 
   store(): LeaseStore {
@@ -62,6 +66,7 @@ class FakeFirestore {
     const check = () => { if (this.down) throw new Error('fetch failed (offline)'); };
     return {
       get: async (p) => {
+        this.reads++;
         const d = this.down ? undefined : this.docs.get(p);
         const snapshot = d ? { data: copy(d.data), version: d.version } : null;
         await turn();
@@ -142,7 +147,7 @@ describe('the shared lease (Firestore faked)', () => {
 
     // a stops renewing (its PC slept); b looks while the hold is live
     b.want(APP);
-    c.t = T0 + 60_000;
+    c.t = T0 + RENEW;
     await b.check(APP);
     expect(b.state(APP)).toMatchObject({ holds: false, holder: { id: 'pc-a', name: 'PC-A' }, role: 'standby' });
 
@@ -193,7 +198,7 @@ describe('the shared lease (Firestore faked)', () => {
     expect(other.state(APP)).toMatchObject({ holds: false, role: 'standby' });
 
     // nobody takes it while it is live, however often they look
-    for (const t of [T0 + 100_000, T0 + 150_000, T0 + TTL + MARGIN - 1]) {
+    for (const t of [T0 + RENEW, T0 + 2 * RENEW, T0 + TTL + MARGIN - 1]) {
       c.t = t;
       await mini.check(APP);
       await other.check(APP);
@@ -237,13 +242,13 @@ describe('the shared lease (Firestore faked)', () => {
     expect(mini.state(APP).role).toBe('asking');
 
     // the PC's next renewal finds the ask
-    c.t = T0 + 60_000;
+    c.t = T0 + RENEW;
     const handing = pc.check(APP);
     await until(() => roles.includes('handing-back'), 'the hand-back to start');
     expect(pc.state(APP)).toMatchObject({ holds: false, role: 'handing-back' });
     // still the PC's while its services stop: the mini PC does not take it yet
     expect(db.data(leasePath(APP))?.holder).toBe('pc');
-    c.t = T0 + 60_500;
+    c.t = T0 + RENEW + 500;
     await mini.check(APP);
     expect(mini.state(APP).holds).toBe(false);
 
@@ -254,7 +259,7 @@ describe('the shared lease (Firestore faked)', () => {
     expect(pc.log.lines.join('\n')).toContain('handed the lease of lego-tracker over');
 
     // the PC does not take back the free lease the mini PC asked for
-    c.t = T0 + 61_000;
+    c.t = T0 + RENEW + 1000;
     await pc.check(APP);
     expect(pc.state(APP).holds).toBe(false);
     expect(db.data(leasePath(APP))?.holder).toBe(null);
@@ -276,7 +281,7 @@ describe('the shared lease (Firestore faked)', () => {
     await pc.check(APP);
     mini.want(APP);
     await mini.check(APP);
-    c.t = T0 + 60_000;
+    c.t = T0 + RENEW;
     await pc.check(APP);
     expect(db.data(leasePath(APP))?.holder).toBe(null);
     expect(pc.log.lines.join('\n')).toContain('took longer than 30 ms');
@@ -308,7 +313,7 @@ describe('the shared lease (Firestore faked)', () => {
     expect(db2.data(leasePath(APP))?.wantedBy).toBe('mini');
     await mini2.release(APP);
     expect(db2.data(leasePath(APP))).toMatchObject({ holder: 'pc', wantedBy: null });
-    c.t += 60_000;
+    c.t += RENEW;
     await pc2.check(APP);
     expect(pc2.state(APP)).toMatchObject({ holds: true, role: 'holder' });
   });
@@ -377,7 +382,7 @@ describe('the shared lease (Firestore faked)', () => {
     await mini.check(APP);
     expect(mini.state(APP).holds).toBe(true);
     db.down = true;
-    c.t = T0 + 60_000;
+    c.t = T0 + RENEW;
     await mini.check(APP);
     expect(mini.state(APP)).toMatchObject({ holds: true, role: 'holder' });
     expect(mini.log.lines.join('\n')).toContain(`stop at ${new Date(T0 + TTL - MARGIN).toISOString()}`);
@@ -421,6 +426,197 @@ describe('the shared lease (Firestore faked)', () => {
     await until(() => told.at(-1) === true, 'the lease to be taken again', 3000);
     await lease.close();
     expect(db.data(leasePath(APP))?.holder).toBe(null);
+  });
+});
+
+// ---- the slow defaults (LT.FIRESTORE-QUOTA.FIX-10): renew every 5 minutes, hold 15 ----
+
+describe('the lease\'s default times', () => {
+  it('are a 5 minute renewal and a 15 minute hold, which still leaves room for a missed renewal and a stopped job', () => {
+    expect(LEASE_RENEW_MS).toBe(RENEW);
+    expect(LEASE_TTL_MS).toBe(TTL);
+    expect(LEASE_MARGIN_MS).toBe(MARGIN);
+    expect(LEASE_RETRY_MS).toBe(20_000);
+    expect(HAND_BACK_TIMEOUT_MS).toBe(60_000);
+    // the holder believes in its hold until the margin before its end: one renewal may fail and the next still lands in time
+    expect(LEASE_TTL_MS - LEASE_MARGIN_MS).toBeGreaterThanOrEqual(2 * LEASE_RENEW_MS);
+    // the preferred machine's ask, renewed each renewal, counts for a hold's length, so it never lapses between renewals
+    expect(LEASE_TTL_MS).toBeGreaterThanOrEqual(LEASE_RENEW_MS + LEASE_RETRY_MS);
+    // the wait for the leased services to stop is short next to a renewal
+    expect(HAND_BACK_TIMEOUT_MS).toBeLessThan(LEASE_RENEW_MS);
+  });
+
+  it('keep a live holder holding with one write in each renewal, and a machine that waits never takes or writes', async () => {
+    const db = new FakeFirestore();
+    const c = clock();
+    const holder = machine(db, 'pc', { clock: c });
+    const waiter = machine(db, 'pc-2', { clock: c });
+    holder.want(APP);
+    waiter.want(APP);
+    await holder.check(APP);
+    const writes = db.writes;
+    for (let k = 1; k <= 12; k++) { // an hour
+      c.t = T0 + k * RENEW - 1;
+      // just before a renewal the hold is still there, with more than the margin to spare
+      expect(holder.state(APP).holds).toBe(true);
+      expect(holder.state(APP).expiresAt! - c.t).toBeGreaterThan(MARGIN);
+      await waiter.check(APP);
+      c.t = T0 + k * RENEW;
+      await holder.check(APP);
+      expect(holder.state(APP)).toMatchObject({ holds: true, role: 'holder', expiresAt: c.t + TTL });
+      await waiter.check(APP);
+      expect(waiter.state(APP)).toMatchObject({ holds: false, holder: { id: 'pc' }, role: 'standby' });
+    }
+    expect(db.writes).toBe(writes + 12);
+    expect(db.data(leasePath(APP))?.holder).toBe('pc');
+    expect(holder.log.lines.join('\n')).not.toContain('again');
+
+    // one renewal missed (the PC was busy or the network dropped for five minutes): the next still finds the hold
+    const db2 = new FakeFirestore();
+    const c2 = clock();
+    const late = machine(db2, 'pc', { clock: c2 });
+    late.want(APP);
+    await late.check(APP);
+    c2.t = T0 + 2 * RENEW - 1;
+    expect(late.state(APP).holds).toBe(true);
+    c2.t = T0 + 2 * RENEW;
+    await late.check(APP);
+    expect(late.state(APP)).toMatchObject({ holds: true, expiresAt: c2.t + TTL });
+    expect(db2.data(leasePath(APP))).toMatchObject({ holder: 'pc', expiresAt: new Date(c2.t + TTL) });
+  });
+
+  it('replace a holder that stopped renewing only 15 minutes and a margin after its last renewal', async () => {
+    const db = new FakeFirestore();
+    const c = clock();
+    const dead = machine(db, 'dead', { clock: c });
+    const pc = machine(db, 'pc', { clock: c });
+    dead.want(APP);
+    await dead.check(APP);
+    c.t = T0 + RENEW;
+    await dead.check(APP); // its last renewal: the PC goes off after it
+    const hold = c.t + TTL;
+    pc.want(APP);
+    for (const t of [c.t + 1000, c.t + RENEW, c.t + 2 * RENEW, hold + MARGIN - 1]) {
+      c.t = t;
+      await pc.check(APP);
+      expect(pc.state(APP)).toMatchObject({ holds: false, holder: { id: 'dead' }, role: 'standby' });
+    }
+    // the dead holder's own services would have stopped a margin before the hold's end
+    c.t = hold - MARGIN;
+    expect(dead.state(APP).holds).toBe(false);
+    c.t = hold + MARGIN;
+    await pc.check(APP);
+    expect(pc.state(APP)).toMatchObject({ holds: true, role: 'holder', expiresAt: hold + MARGIN + TTL });
+    expect(db.data(leasePath(APP))).toMatchObject({ holder: 'pc' });
+  });
+
+  it('honour an ask for 15 minutes: a lease handed to the preferred machine is not taken by another until the ask is stale', async () => {
+    const db = new FakeFirestore();
+    const c = clock();
+    const pc = machine(db, 'pc', { clock: c });
+    const mini = machine(db, 'mini', { clock: c, preferred: true });
+    pc.want(APP);
+    await pc.check(APP);
+    mini.want(APP);
+    c.t = T0 + 1000;
+    await mini.check(APP); // the ask; the mini PC then goes away
+    expect(db.data(leasePath(APP))).toMatchObject({ holder: 'pc', wantedBy: 'mini', wantedAt: new Date(T0 + 1000) });
+
+    // the PC's next renewal (up to five minutes on) finds the ask and hands the lease back
+    c.t = T0 + RENEW;
+    await pc.check(APP);
+    expect(db.data(leasePath(APP))).toMatchObject({ holder: null, wantedBy: 'mini' });
+
+    // the ask counts until a hold's length after it was written
+    c.t = T0 + 1000 + TTL - 1;
+    await pc.check(APP);
+    expect(pc.state(APP).holds).toBe(false);
+    expect(db.data(leasePath(APP))?.holder).toBe(null);
+    c.t = T0 + 1000 + TTL;
+    await pc.check(APP);
+    expect(pc.state(APP)).toMatchObject({ holds: true, role: 'holder' });
+    expect(db.data(leasePath(APP))).toMatchObject({ holder: 'pc', wantedBy: null });
+  });
+});
+
+describe('the lease on its own timers with the default times (fake clock)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const nowClock = { now: () => Date.now() };
+
+  it('looks once in five minutes: a holder renews and a waiting machine reads 13 times in the first hour, not 61', async () => {
+    vi.useFakeTimers({ now: T0 });
+    const db = new FakeFirestore();
+    const holder = machine(db, 'pc', { schedule: true, clock: nowClock });
+    const waiter = machine(db, 'pc-2', { schedule: true, clock: nowClock });
+    holder.want(APP);
+    await vi.advanceTimersByTimeAsync(1000);
+    waiter.want(APP);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(holder.state(APP)).toMatchObject({ holds: true, role: 'holder' });
+    expect(waiter.state(APP)).toMatchObject({ holds: false, holder: { id: 'pc' }, role: 'standby' });
+    // the holder: the take, then a renewal each 5 minutes; the waiter: a look at its start, then one each 5 minutes
+    expect(db.writes).toBe(13);
+    expect(db.reads).toBe(26);
+  });
+
+  it('stops a holder that cannot reach Firestore 14 minutes 45 seconds after its last renewal', async () => {
+    vi.useFakeTimers({ now: T0 });
+    const db = new FakeFirestore();
+    const lease = machine(db, 'mini', { preferred: true, schedule: true, clock: nowClock });
+    const told: boolean[] = [];
+    lease.onChange((app) => { told.push(lease.state(app).holds); });
+    lease.want(APP);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lease.state(APP).holds).toBe(true);
+    await vi.advanceTimersByTimeAsync(RENEW); // renewed at T0 + RENEW
+    const renewedAt = T0 + RENEW;
+    expect(db.data(leasePath(APP))?.expiresAt).toEqual(new Date(renewedAt + TTL));
+
+    db.down = true;
+    await vi.advanceTimersByTimeAsync(renewedAt + TTL - MARGIN - 1000 - Date.now());
+    expect(lease.state(APP).holds).toBe(true);
+    expect(told.at(-1)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(lease.state(APP)).toMatchObject({ holds: false, role: 'unreachable' });
+    expect(told.at(-1)).toBe(false);
+    expect(lease.log.lines.join('\n')).toContain(`stop at ${new Date(renewedAt + TTL - MARGIN).toISOString()}`);
+  });
+
+  it('takes a dead holder\'s lease a margin after its hold, which a waiting machine finds on its own', async () => {
+    const db = new FakeFirestore();
+    const dead = machine(db, 'dead', { clock: { now: () => T0 } });
+    dead.want(APP);
+    await dead.check(APP); // holds until T0 + 15 minutes; its PC then goes off
+    vi.useFakeTimers({ now: T0 + 1000 });
+    const pc = machine(db, 'pc', { schedule: true, clock: nowClock });
+    pc.want(APP);
+    await vi.advanceTimersByTimeAsync(TTL + MARGIN - 2000);
+    expect(pc.state(APP)).toMatchObject({ holds: false, holder: { id: 'dead' }, role: 'standby' });
+    expect(db.data(leasePath(APP))?.holder).toBe('dead');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pc.state(APP)).toMatchObject({ holds: true, role: 'holder' });
+    expect(db.data(leasePath(APP))?.holder).toBe('pc');
+  });
+
+  it('hands the lease to the preferred machine at the PC\'s next renewal, at most five minutes after the ask', async () => {
+    vi.useFakeTimers({ now: T0 });
+    const db = new FakeFirestore();
+    const pc = machine(db, 'pc', { schedule: true, clock: nowClock });
+    pc.want(APP);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pc.state(APP).holds).toBe(true);
+    const mini = machine(db, 'mini', { schedule: true, preferred: true, clock: nowClock });
+    mini.want(APP);
+    await vi.advanceTimersByTimeAsync(RENEW - 2000); // T0 + 5 minutes less a second: the PC has not looked again
+    expect(db.data(leasePath(APP))).toMatchObject({ holder: 'pc', wantedBy: 'mini' });
+    expect(mini.state(APP)).toMatchObject({ holds: false, role: 'asking' });
+    await vi.advanceTimersByTimeAsync(1000 + 21_000); // the PC's renewal finds the ask; the mini PC, looking each 20 s, takes the lease
+    expect(mini.state(APP)).toMatchObject({ holds: true, role: 'holder' });
+    expect(pc.state(APP).holds).toBe(false);
+    expect(db.data(leasePath(APP))).toMatchObject({ holder: 'mini', preferred: true, wantedBy: null });
+    await vi.advanceTimersByTimeAsync(2 * RENEW);
+    expect(db.data(leasePath(APP))?.holder).toBe('mini');
+    expect(pc.state(APP)).toMatchObject({ holds: false, holder: { id: 'mini' }, role: 'standby' });
   });
 });
 

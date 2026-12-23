@@ -696,6 +696,9 @@ describe('timed jobs', () => {
     expect(dueDay(at(4, 0), '04:00', undefined)).toBe('2026-11-20');
     // asleep at four, awake at nine: due then
     expect(dueDay(at(9, 0), '04:00', '2026-11-19')).toBe('2026-11-20');
+    // still due after a shared lease's hold (15 minutes) that ran out at four has been taken over, and at the day's end
+    expect(dueDay(at(4, 14), '04:00', undefined)).toBe('2026-11-20');
+    expect(dueDay(at(23, 59), '04:00', '2026-11-19')).toBe('2026-11-20');
     expect(dueDay(at(9, 0), '04:00', '2026-11-20')).toBeNull();
     expect(() => dueDay(at(9, 0), '4:00', undefined)).toThrow();
     expect(() => dueDay(at(9, 0), '24:00', undefined)).toThrow();

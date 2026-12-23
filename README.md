@@ -1002,16 +1002,25 @@ them at a time. Each app's lease is one Firestore document, `leases/<app>`, in t
 - **One winner.** A machine that finds the lease free or run out takes it with a compare-and-set: a Firestore
   commit that holds only if the document is still the version it read (or still missing). Of two machines starting
   together exactly one wins; the other reads the winner and waits.
-- **Three minutes, renewed each minute.** A hold lasts 3 minutes and the holder renews it every 60 seconds. The
-  holder stops its leased services 15 seconds before its hold runs out if it could not renew, and another machine
-  takes a lease only 15 seconds after it ran out, so the two never overlap even with clocks a few seconds apart.
+- **Fifteen minutes, renewed every five.** A hold lasts 15 minutes and the holder renews it every 5 minutes
+  (`LEASE_TTL_MS`, `LEASE_RENEW_MS`; LT.FIRESTORE-QUOTA.FIX-10, from 3 minutes and 1 minute). A renewal is one read
+  and one write, and a machine that waits looks as often, so a PC on the lease costs 288 reads a day and the holder
+  288 writes (1,440 of each before), against Firestore's free 50,000 reads and 20,000 writes a day for the whole
+  project. The holder stops its leased services 15 seconds before its hold runs out if it could not renew (so when
+  Firestore is out, about 14 minutes 45 seconds after the last renewal), and another machine takes a lease only 15
+  seconds after it ran out, so the two never overlap even with clocks a few seconds apart. The cost is a slower
+  hand-over: a holder that dies (its PC off or asleep) is replaced up to 15 minutes and 15 seconds after its last
+  renewal, not 3 minutes and 15 seconds. A timed job still runs: a daily job stays due for the whole day after its
+  time, and is marked done only by the machine that claimed it, so a holder lost just before 04:00 delays the run
+  by up to that long, it does not lose it. The times are the defaults of `firestoreLease`'s `ttlMs` and `renewMs`
+  options; the lease is one object for all the apps a host runs, so they cannot differ per app.
 - **No stealing.** A live lease is never taken, by either machine.
 - **The mini PC is preferred** (`lease preferred on`, on the mini PC only). When the user's PC holds the lease, the
-  mini PC writes an ask into the document (`wantedBy`) and renews it each minute. The user's PC sees the ask at its
-  next renewal, stops the app's leased services (each `stop` is waited for, up to a minute), and then frees the
-  lease, keeping the ask; the mini PC, which looks every 20 seconds while it asks, takes it. While a fresh ask is
-  there, the user's PC does not take a free lease either. So the user's PC runs the jobs only while the mini PC is
-  off, asleep or cut off.
+  mini PC writes an ask into the document (`wantedBy`) and renews it every 5 minutes, and an ask counts for 15
+  minutes. The user's PC sees the ask at its next renewal (up to 5 minutes later), stops the app's leased services
+  (each `stop` is waited for, up to a minute), and then frees the lease, keeping the ask; the mini PC, which looks
+  every 20 seconds while it asks, takes it. While a fresh ask is there, the user's PC does not take a free lease
+  either. So the user's PC runs the jobs only while the mini PC is off, asleep or cut off.
 - **Switched off, let go.** When the user switches an app's last leased service off on a machine (or removes the
   app from the shared lease, or stops the service), that machine frees the lease at once instead of letting it run
   out.

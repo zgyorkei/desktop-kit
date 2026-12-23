@@ -9,17 +9,21 @@ import type { FirestoreLeaseSetting } from './profile';
 // - Every write is a compare-and-set: a create that fails when the document exists, or an update that fails when the
 //   document changed since it was read. Two machines that start together read the same document and write together;
 //   exactly one write lands, and the other machine reads again and finds the lease held.
-// - The holder renews every minute and a hold lasts three minutes. It stops believing it holds the lease a margin
-//   before the hold runs out; another machine takes it only a margin after, so a clock that is a little off on either
-//   side does not put both machines on.
+// - The holder renews every 5 minutes and a hold lasts 15 minutes (LT.FIRESTORE-QUOTA.FIX-10: a renewal is a read and a
+//   write, and a machine that waits looks as often, so every PC on the lease cost 288 reads a day, and the holder 288
+//   writes, against Firestore's free 50,000 and 20,000; a minute and three minutes cost five times that). It stops
+//   believing it holds the lease a margin before the hold runs out; another machine takes it only a margin after, so a
+//   clock that is a little off on either side does not put both machines on. The price is a slower hand-over: a holder
+//   that dies is replaced up to 15 minutes (and a margin) after its last renewal, and a holder that is not preferred
+//   sees the preferred machine's ask at its next renewal, up to 5 minutes later.
 // - The preferred machine (the mini PC) never takes a live lease either: it writes an ask into the document. The holder
 //   that is not preferred sees the ask at its next renewal, stops its leased services, then frees the document, and the
 //   preferred machine takes it. A machine that is not preferred never takes a free lease the preferred one asked for.
 // - Fail closed: a machine that cannot reach Firestore takes nothing, and one that holds stops its leased services when
 //   its hold would run out. A timed job claims its run (jobs/<app>/<job>/<slot>) before it runs, so a run is made once.
 
-export const LEASE_TTL_MS = 180_000;
-export const LEASE_RENEW_MS = 60_000;
+export const LEASE_TTL_MS = 900_000;
+export const LEASE_RENEW_MS = 300_000;
 export const LEASE_MARGIN_MS = 15_000;
 export const LEASE_RETRY_MS = 20_000;
 export const HAND_BACK_TIMEOUT_MS = 60_000;
@@ -33,9 +37,9 @@ export interface FirestoreLeaseOptions {
   preferred?: boolean;
   /** The store of an app's lease, or undefined when the app has none set on this machine (its lease is never held). */
   storeFor(app: string): LeaseStore | undefined;
-  /** How long a hold lasts unless renewed (default 3 min). */
+  /** How long a hold lasts unless renewed (default 15 min). */
   ttlMs?: number;
-  /** How often the holder renews and the others look (default 1 min). */
+  /** How often the holder renews and the others look (default 5 min). */
   renewMs?: number;
   /** Room for clocks that are a little off (default 15 s). */
   marginMs?: number;
