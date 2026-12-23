@@ -789,8 +789,8 @@ interface FirestoreStoreOptions {
 /** The lease's store in one Firestore database, over REST. */
 declare function firestoreStore(o: FirestoreStoreOptions): LeaseStore;
 
-declare const LEASE_TTL_MS = 180000;
-declare const LEASE_RENEW_MS = 60000;
+declare const LEASE_TTL_MS = 900000;
+declare const LEASE_RENEW_MS = 300000;
 declare const LEASE_MARGIN_MS = 15000;
 declare const LEASE_RETRY_MS = 20000;
 declare const HAND_BACK_TIMEOUT_MS = 60000;
@@ -803,9 +803,9 @@ interface FirestoreLeaseOptions {
     preferred?: boolean;
     /** The store of an app's lease, or undefined when the app has none set on this machine (its lease is never held). */
     storeFor(app: string): LeaseStore | undefined;
-    /** How long a hold lasts unless renewed (default 3 min). */
+    /** How long a hold lasts unless renewed (default 15 min). */
     ttlMs?: number;
-    /** How often the holder renews and the others look (default 1 min). */
+    /** How often the holder renews and the others look (default 5 min). */
     renewMs?: number;
     /** Room for clocks that are a little off (default 15 s). */
     marginMs?: number;

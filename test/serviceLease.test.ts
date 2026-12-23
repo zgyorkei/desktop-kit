@@ -554,9 +554,10 @@ describe('the lease on its own timers with the default times (fake clock)', () =
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(holder.state(APP)).toMatchObject({ holds: true, role: 'holder' });
     expect(waiter.state(APP)).toMatchObject({ holds: false, holder: { id: 'pc' }, role: 'standby' });
-    // the holder: the take, then a renewal each 5 minutes; the waiter: a look at its start, then one each 5 minutes
+    // the holder: the take, then a renewal each 5 minutes (13 writes, a read before each); the waiter, starting
+    // a second later: a look at its start, then one each 5 minutes that fits in the hour (1 + 11 reads)
     expect(db.writes).toBe(13);
-    expect(db.reads).toBe(26);
+    expect(db.reads).toBe(13 + 12);
   });
 
   it('stops a holder that cannot reach Firestore 14 minutes 45 seconds after its last renewal', async () => {
@@ -568,9 +569,11 @@ describe('the lease on its own timers with the default times (fake clock)', () =
     lease.want(APP);
     await vi.advanceTimersByTimeAsync(1000);
     expect(lease.state(APP).holds).toBe(true);
-    await vi.advanceTimersByTimeAsync(RENEW); // renewed at T0 + RENEW
-    const renewedAt = T0 + RENEW;
-    expect(db.data(leasePath(APP))?.expiresAt).toEqual(new Date(renewedAt + TTL));
+    await vi.advanceTimersByTimeAsync(RENEW); // renewed five minutes after the take (a few milliseconds of the store's own turns on)
+    const expiresAt = (db.data(leasePath(APP))?.expiresAt as Date).getTime();
+    const renewedAt = expiresAt - TTL;
+    expect(renewedAt).toBeGreaterThanOrEqual(T0 + RENEW);
+    expect(renewedAt).toBeLessThan(T0 + RENEW + 100);
 
     db.down = true;
     await vi.advanceTimersByTimeAsync(renewedAt + TTL - MARGIN - 1000 - Date.now());
@@ -1037,5 +1040,44 @@ describe('the host on the shared lease', () => {
     expect(runs).toEqual(['ran']);
     expect(claims).toEqual([`${APP} lt-daily.daily-0400 2026-11-20`, `${APP} lt-daily.daily-0400 2026-11-20`]);
     expect(log.lines.filter((l) => l.includes('could not be claimed'))).toHaveLength(1);
+  });
+
+  it('still runs the 04:00 daily job when the holder dies just before it: the run waits for the 15 minute hold to lapse, and is not lost', async () => {
+    const db = new FakeFirestore();
+    const c = clock(new Date(2026, 10, 20, 3, 58).getTime());
+    const dead = machine(db, 'dead', { clock: c });
+    dead.want(APP);
+    await dead.check(APP); // its last renewal, at 03:58; the PC then goes off
+    const holdEnds = c.t + TTL; // 04:13
+    expect(db.data(leasePath(APP))).toMatchObject({ holder: 'dead', expiresAt: new Date(holdEnds) });
+
+    const home = tempDir();
+    const me = loadSettings(home).machine;
+    const pc = machine(db, me.id, { clock: c, machine: me });
+    const runs: string[] = [];
+    const def = defineService({ name: 'lt-daily', app: APP, kind: 'leased', start: (ctx) => { ctx.daily('04:00', () => { runs.push('ran'); }); } });
+    registerService(home, 'lt-daily', { on: true });
+    c.t = new Date(2026, 10, 20, 4, 0, 5).getTime();
+    await startHost(home, pc, [def], { now: () => new Date(c.t) });
+    await pc.check(APP);
+    expect(pc.state(APP)).toMatchObject({ holds: false, holder: { id: 'dead' }, role: 'standby' });
+
+    // the job is due (after 04:00) and the host checks every 40 ms here, but the dead holder's hold still stands
+    await wait(200);
+    expect(runs).toEqual([]);
+    c.t = holdEnds + MARGIN - 1000;
+    await pc.check(APP);
+    expect(pc.state(APP).holds).toBe(false);
+    await wait(150);
+    expect(runs).toEqual([]);
+
+    // a margin after the hold the machine takes the lease, starts the service, claims the day and runs it once
+    c.t = holdEnds + MARGIN;
+    await pc.check(APP);
+    expect(pc.state(APP)).toMatchObject({ holds: true, role: 'holder' });
+    await until(() => runs.length > 0, 'the daily run');
+    await wait(150);
+    expect(runs).toEqual(['ran']);
+    expect(db.data(`jobs/${APP}/lt-daily.daily-0400/2026-11-20`)).toMatchObject({ state: 'done', holder: me.id });
   });
 });

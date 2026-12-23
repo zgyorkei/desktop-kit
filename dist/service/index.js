@@ -801,8 +801,8 @@ function memoryLogger(lines = []) {
 }
 
 // src/service/lease-firestore.ts
-var LEASE_TTL_MS = 18e4;
-var LEASE_RENEW_MS = 6e4;
+var LEASE_TTL_MS = 9e5;
+var LEASE_RENEW_MS = 3e5;
 var LEASE_MARGIN_MS = 15e3;
 var LEASE_RETRY_MS = 2e4;
 var HAND_BACK_TIMEOUT_MS = 6e4;
