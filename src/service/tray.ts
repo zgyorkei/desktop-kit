@@ -109,14 +109,16 @@ export const trayStatusText = (text: string): string => text.replace(/\p{Cc}+/gu
  * "BrickBudget: 0 new (none) (quit)", or with the app's own status line (CHROME.LT.TRAY-MENU) "Brick Tracker: 57 sets in
  * Firebase, prices 1 Dec, 04:02"; 63 characters at most. `status` is a service's short state (ServiceTray.setStatus).
  */
-export function trayTip(name: string, s: TrayAppState, status?: string): string {
+export function trayTip(name: string, s: TrayAppState, status?: string, update?: TrayUpdate): string {
   const n = trayCount(s);
   const pending = whole(s.pending);
   const line = s.status ? s.status : `${n} new${n ? '' : ' (none)'}`;
+  // the update note is the one thing the tooltip never cuts: the rest gives way to it
+  const note = update ? updateTip(update) : '';
   return cut(
     `${name}: ${line}${pending ? `, ${pending} changes waiting` : ''}${s.paused ? ' (timed jobs paused)' : ''}${s.quit ? ' (quit)' : ''}${status && !s.quit ? ` - ${status}` : ''}`,
-    TIP_MAX,
-  );
+    TIP_MAX - note.length,
+  ) + note;
 }
 
 /** A menu text: an ampersand shown as itself (Windows Forms takes a single one as a mnemonic). */
@@ -125,12 +127,31 @@ const menuText = (text: string): string => cut(text, TITLE_MAX).replace(/&/g, '&
 export const SERVICE_ENTRY_MAX = 12;
 
 /**
+ * The service's own code on disk is newer than what it runs (DK.SERVICE.RELOAD-ON-UPDATE), shown on every icon.
+ * `ready`: the menu offers "Restart to update". `waiting`: a restart is asked and a job is still running, so no new job
+ * starts and the restart follows the last one. `restarting`: everything has stopped or is stopping.
+ */
+export interface TrayUpdate { state: 'ready' | 'waiting' | 'restarting' }
+
+/** The menu entry's id and text for an update; the entry sits last on every app's menu, custom or not. */
+export const UPDATE_ID = 'update';
+export const updateEntry = (u: TrayUpdate): TrayMenuItem =>
+  u.state === 'ready' ? { id: UPDATE_ID, text: 'Restart to update', bold: true }
+    : { id: UPDATE_ID, text: u.state === 'waiting' ? 'Restarting when the running jobs finish...' : 'Restarting...', disabled: true };
+
+/** The words the tooltip ends with while an update is there. */
+export const updateTip = (u: TrayUpdate): string => (u.state === 'ready' ? ' - update ready' : u.state === 'waiting' ? ' - update waits for jobs' : ' - restarting');
+
+/**
  * The app's menu, in its own order (`s.menu`) or DEFAULT_MENU's; each entry once, a separator only between two entries.
  * Open, the page's quick actions, the services' entries (`services`: ids svc:<service>:<id>, by service name; none while
  * the app is quit), Changes waiting, Pause timed jobs, Start with Windows, Hide, Quit. `entries` are the services' own,
- * by service name; a custom menu without `services` shows none.
+ * by service name; a custom menu without `services` shows none. While an update waits, "Restart to update" is the last
+ * entry whatever the menu is.
  */
-export function trayMenu(name: string, s: TrayAppState, entries: Record<string, readonly TrayEntry[]> = {}, autostart = false): TrayMenuItem[] {
+export function trayMenu(
+  name: string, s: TrayAppState, entries: Record<string, readonly TrayEntry[]> = {}, autostart = false, update?: TrayUpdate,
+): TrayMenuItem[] {
   const pending = whole(s.pending);
   const items: TrayMenuItem[] = [];
   const placed = new Set<string>();
@@ -162,6 +183,7 @@ export function trayMenu(name: string, s: TrayAppState, entries: Record<string, 
     else if (entry === 'hide') add({ id: 'hide', text: 'Hide this icon until next close' });
     else if (entry === 'quit') add({ id: 'quit', text: 'Quit' });
   }
+  if (update) { items.push({ sep: true }); items.push(updateEntry(update)); }
   return items.filter((item, i) => !item.sep || (i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep)));
 }
 
@@ -169,18 +191,18 @@ export const trayName = (app: string, conf: TrayApp): string => conf.name?.trim(
 
 export function trayView(
   app: string, conf: TrayApp, s: TrayAppState, hidden: boolean, entries: Record<string, readonly TrayEntry[]> = {}, status?: string,
-  autostart = false,
+  autostart = false, update?: TrayUpdate,
 ): TrayView {
   const name = trayName(app, conf);
   return {
     app,
-    tip: trayTip(name, s, status),
+    tip: trayTip(name, s, status, update),
     label: trayLabel(trayCount(s)),
     visible: !hidden,
     ...(conf.icon ? { icon: conf.icon } : {}),
     ...(conf.color ? { color: conf.color } : {}),
     letter: (name.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase(),
-    menu: trayMenu(name, s, entries, autostart),
+    menu: trayMenu(name, s, entries, autostart, update),
   };
 }
 
@@ -389,6 +411,11 @@ export interface TrayOptions {
    * host passes it. Default (a Tray built alone): the service's Startup shortcut, read only for a menu that has the entry.
    */
   autostart?: AutostartControl;
+  /**
+   * What "Restart to update" does (the host's request for a restart when no job is running). None: the host cannot restart
+   * itself (a foreground `run`, a case), so the tray never offers the entry.
+   */
+  restart?: () => void;
 }
 
 export interface TrayAppStatus { count: number; pending: number; paused: boolean; quit: boolean; hidden: boolean; open: boolean }
@@ -445,6 +472,9 @@ export class Tray {
   private warnedLauncher = false;
   private launcher?: Promise<TrayLauncher | undefined>;
   private readonly platform: NodeJS.Platform;
+  private update?: TrayUpdate;
+  /** Clicks on a service's entry that have not finished: work the host lets end before it restarts. */
+  private clicking = 0;
 
   constructor(private readonly o: TrayOptions) {
     this.state = readTrayState(o.home);
@@ -463,6 +493,23 @@ export class Tray {
     if (!this.shouldRun()) { this.endHost(); return; }
     if (!this.child && !this.restartTimer) { this.gaveUp = false; this.restarts = 0; this.startHost(); return; }
     this.renderAll();
+  }
+
+  /** Shows (or, with undefined, clears) the update note on every icon: the tooltip's ending and the menu's last entry. */
+  setUpdate(update: TrayUpdate | undefined): void {
+    if (update === undefined ? this.update === undefined : this.update?.state === update.state) return;
+    this.update = update;
+    this.renderAll();
+  }
+
+  /** Whether the menu offers "Restart to update" (the host can restart itself). */
+  get canRestart(): boolean {
+    return this.o.restart !== undefined;
+  }
+
+  /** Clicks on a service's entry still being handled (a click may start work the host must not cut off). */
+  busy(): number {
+    return this.clicking;
   }
 
   /** Whether the tray has an icon for this app (the switch on, the app named in the setting). */
@@ -623,6 +670,11 @@ export class Tray {
     const conf = this.enabled(app) ? this.setting.apps[app] : undefined;
     if (!conf) return;
     if (id.startsWith('svc:')) { await this.serviceClick(app, id.slice('svc:'.length)); return; }
+    if (id === UPDATE_ID) {
+      // only while the menu offers it: a stale click on the entry after the update went away does nothing
+      if (this.update?.state === 'ready') this.o.restart?.();
+      return;
+    }
     // opening the app from the tray (the icon, Open, Changes waiting, a quick action) ends "quit"
     if (id === 'open' || id === 'pending' || id.startsWith('action:')) this.unquit(app, 'opened from the tray');
     if (id === 'open' || id === 'pending') { await this.launch(app, conf); return; }
@@ -684,7 +736,7 @@ export class Tray {
       if (b.entries.length) entries[service] = b.entries;
       if (b.status) statuses.push(b.status);
     }
-    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join('; ') || undefined, s.menu?.includes('autostart') ? this.autostartIsOn() : false);
+    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join('; ') || undefined, s.menu?.includes('autostart') ? this.autostartIsOn() : false, this.update);
   }
 
   async stop(): Promise<void> {
@@ -720,10 +772,13 @@ export class Tray {
     const entry = rest.slice(i + 1);
     const b = i > 0 ? this.svc.get(app)?.get(service) : undefined;
     if (!b?.click || !b.entries.some((e) => 'id' in e && e.id === entry)) return;
+    this.clicking++;
     try {
       await b.click(entry);
     } catch (err) {
       this.o.log.error(`${service}: the tray entry ${entry} failed`, err);
+    } finally {
+      this.clicking--;
     }
   }
 
