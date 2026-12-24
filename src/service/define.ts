@@ -179,7 +179,7 @@ export function retryAtOf(x: unknown): number | undefined {
 export const DAILY_RETRY_BACKOFF_MS: readonly number[] = [15 * 60_000, 30 * 60_000, 60 * 60_000];
 
 export function retryDelayMs(failures: number): number {
-  return DAILY_RETRY_BACKOFF_MS[Math.max(0, Math.min(failures, DAILY_RETRY_BACKOFF_MS.length) - 1)] as number;
+  return DAILY_RETRY_BACKOFF_MS[Math.max(0, Math.min(failures, DAILY_RETRY_BACKOFF_MS.length) - 1)];
 }
 
 /** A retry time a job names is at least this far from now (a job that names a moment already gone is not asked again at once). */

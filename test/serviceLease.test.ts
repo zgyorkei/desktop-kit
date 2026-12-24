@@ -429,7 +429,7 @@ describe('the shared lease (Firestore faked)', () => {
 
     // the options go through failClosed to the lease
     const seen: unknown[] = [];
-    const wrapped = failClosed({ ...soloLease({ id: 'solo', name: 'SOLO' }), claimRun: async (_a, _j, _s, options) => { seen.push(options); return true; } }, memoryLogger());
+    const wrapped = failClosed({ ...soloLease({ id: 'solo', name: 'SOLO' }), claimRun: (_a, _j, _s, options) => { seen.push(options); return Promise.resolve(true); } }, memoryLogger());
     expect(await wrapped.claimRun(APP, JOB, DAY, { again: true, maxAttempts: 24 })).toBe(true);
     expect(seen).toEqual([{ again: true, maxAttempts: 24 }]);
   });
