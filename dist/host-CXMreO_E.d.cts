@@ -1,0 +1,827 @@
+import http from 'node:http';
+
+interface Logger {
+    info(message: string): void;
+    warn(message: string): void;
+    error(message: string, err?: unknown): void;
+    /** The same log, its lines marked with a scope (a service's name). */
+    child(scope: string): Logger;
+}
+/** The text with anything that looks like a credential replaced by [redacted]. */
+declare function redact(text: string): string;
+/** An error's message for a response or the health route: redacted, one line, no folders of this PC, short. */
+declare function publicMessage(err: unknown): string;
+interface FileLoggerOptions {
+    /** Rotate when the file is past this size (default about a megabyte). */
+    maxBytes?: number;
+    /** Old files kept: service.log.1 to service.log.<keep> (default 3). */
+    keep?: number;
+    /** Also writes each line here (the CLI's `run` passes the console). */
+    echo?: (line: string) => void;
+    now?: () => Date;
+}
+/** A logger writing to `file`, synchronously (a line is on disk before the next one, even if the process dies). */
+declare function fileLogger(file: string, o?: FileLoggerOptions): Logger;
+/** A logger that keeps its lines in memory (tests), redacted like the file's. */
+declare function memoryLogger(lines?: string[]): Logger & {
+    lines: string[];
+};
+
+type ServiceKind = 'leased' | 'local';
+/** A service an app registered on this machine. */
+interface ServiceEntry {
+    /** The module that defines it (an absolute path), imported only while the service is on. */
+    module?: string;
+    /** The app it belongs to and its kind, as the module declared them when it was added (shown by `services list`). */
+    app?: string;
+    kind?: ServiceKind;
+    /** The per-machine switch. Missing or anything but true: off. */
+    on: boolean;
+}
+/** An app's Firebase project, where the shared lease keeps the app's lease document and its job runs. */
+interface FirestoreLeaseApp {
+    /** The app's Firebase project (its Google Cloud project id). */
+    projectId: string;
+    /** The service account key file the service signs in with: an absolute path in the profile, never a repository. */
+    keyFile: string;
+    /** Default "(default)". */
+    databaseId?: string;
+}
+/** The shared lease: a Firestore document per app (leases/<app>) in the app's own project. */
+interface FirestoreLeaseSetting {
+    /** This machine is the preferred holder (the mini PC): it asks for the lease back from a machine that is not. */
+    preferred: boolean;
+    apps: Record<string, FirestoreLeaseApp>;
+}
+/**
+ * Which lease the leased services wait for. 'none' (the default): no lease, so no leased service runs (fail closed).
+ * 'solo': this machine always holds it (one machine only, never on two). { firestore }: the shared lease, one machine
+ * at a time across the mini PC and the user's PC (README, "The shared lease"). { module }: a module of your own whose
+ * createLease(context) returns the Lease.
+ */
+type LeaseSetting = 'none' | 'solo' | {
+    module: string;
+} | {
+    firestore: FirestoreLeaseSetting;
+};
+/** A Chrome app the tray shows an icon for (CHROME.TRAY): its installed app id, the name on its tooltip, its face. */
+interface TrayApp {
+    /** Chrome's id of the installed app (32 letters a to p), as chrome://apps or pwa-kit's install shows it. */
+    appId: string;
+    /** The name on the tooltip and the menu (default the app's name in the settings). */
+    name?: string;
+    /** An .ico or .png file (an absolute path) drawn as the icon; without one, a tile with the name's first letter. */
+    icon?: string;
+    /** The letter tile's colour, #rrggbb. */
+    color?: string;
+}
+/** The tray on this machine: one icon per app while the service runs, the switch off on a machine without a desktop. */
+interface TraySetting {
+    /** The per-machine switch (default on; no app named means no tray either). */
+    on: boolean;
+    apps: Record<string, TrayApp>;
+    /** The folder of a built pwa-kit (its dist/browser holds openApp), when desktop-kit cannot import pwa-kit itself. */
+    pwaKit?: string;
+}
+declare const APP_ID: RegExp;
+interface ServiceSettings {
+    /** This machine as the lease and the health route name it: a random id kept for good, and the computer's name. */
+    machine: {
+        id: string;
+        name: string;
+    };
+    port: number;
+    /** The web apps' own origins that may call the service (https, e.g. https://lego-tracker.vercel.app). */
+    origins: string[];
+    services: Record<string, ServiceEntry>;
+    lease: LeaseSetting;
+    /** The tray (read settings always have it; a file without it reads as on with no app, so no tray). */
+    tray?: TraySetting;
+}
+declare const DEFAULT_PORT = 47380;
+declare const SETTINGS_FILE = "service.json";
+/**
+ * The service's folder in the user's profile: DESKTOP_KIT_SERVICE_HOME if set, else %LOCALAPPDATA%\desktop-kit\service
+ * on Windows and ~/.local/state/desktop-kit/service elsewhere.
+ */
+declare function serviceHome(env?: NodeJS.ProcessEnv): string;
+/** Throws when the folder is inside a git repository: the switch and the origins are this machine's, never committed. */
+declare function assertOutsideRepository(home: string): void;
+/** A Google Cloud project id, and a Firestore database id. */
+declare const PROJECT_ID: RegExp;
+declare const DATABASE_ID: RegExp;
+/** Checks one tray app entry; a reason when it is not one. */
+declare function trayAppProblem(e: TrayApp): string | undefined;
+/** Whether the setting is the shared (Firestore) lease. */
+declare const isFirestoreLease: (s: LeaseSetting) => s is {
+    firestore: FirestoreLeaseSetting;
+};
+/**
+ * The settings as read from the file, checked. Anything doubtful about a service makes it off, never on. A "host" in
+ * the file other than 127.0.0.1 is refused outright: the service listens on loopback only.
+ */
+declare function parseSettings(raw: unknown, warn?: (message: string) => void): ServiceSettings;
+/** Fresh settings for this machine: a new id, the computer's name, nothing registered, nothing on. */
+declare const defaultSettings: () => ServiceSettings;
+declare const settingsFile: (home: string) => string;
+/** Reads the settings, writing fresh ones the first time. Throws on a file it cannot read as settings (fail closed). */
+declare function loadSettings(home: string, warn?: (message: string) => void): ServiceSettings;
+declare function saveSettings(home: string, settings: ServiceSettings): void;
+/** Reads, changes and writes the settings in one step. */
+declare function updateSettings(home: string, change: (s: ServiceSettings) => void): ServiceSettings;
+/** Whether the switch has the service on. Off unless the file says "on": true. */
+declare const isOn: (settings: ServiceSettings, name: string) => boolean;
+/** Registers a service by name (off unless `on`), or updates its module, app and kind; its switch is kept. */
+declare function registerService(home: string, name: string, entry: Omit<ServiceEntry, 'on'> & {
+    on?: boolean;
+}): ServiceSettings;
+declare function unregisterService(home: string, name: string): boolean;
+/** Turns a registered service on or off on this machine. */
+declare function setServiceOn(home: string, name: string, on: boolean): ServiceSettings;
+declare function addOrigin(home: string, origin: string): string;
+/** Makes the lease the shared one (keeping its apps and the preferred flag when it already is). */
+declare function setFirestoreLease(home: string): ServiceSettings;
+/** Sets an app's Firebase project for the shared lease, and makes the lease the shared one. */
+declare function setLeaseApp(home: string, app: string, entry: FirestoreLeaseApp): ServiceSettings;
+/** Takes an app out of the shared lease; returns its entry as it was, or undefined. */
+declare function removeLeaseApp(home: string, app: string): FirestoreLeaseApp | undefined;
+/** Makes this machine the shared lease's preferred holder, or not. Throws unless the lease is the shared one. */
+declare function setLeasePreferred(home: string, preferred: boolean): ServiceSettings;
+declare function removeOrigin(home: string, origin: string): boolean;
+/** The tray's per-machine switch (off on the mini PC, which has no desktop to show it on). */
+declare function setTrayOn(home: string, on: boolean): ServiceSettings;
+/** Names an app the tray shows an icon for, or changes its entry. */
+declare function setTrayApp(home: string, app: string, entry: TrayApp): ServiceSettings;
+declare function removeTrayApp(home: string, app: string): boolean;
+/** Names the folder of a built pwa-kit for the tray's clicks (absolute), or clears it (undefined). */
+declare function setTrayPwaKit(home: string, folder: string | undefined): ServiceSettings;
+
+interface LeaseHolder {
+    id: string;
+    name: string;
+}
+/**
+ * This machine's part in an app's lease, for the health route. 'holder': it holds the lease. 'standby': another
+ * machine holds it, or it is free and about to be taken. 'asking': the preferred machine has asked the holder to hand it
+ * over. 'handing-back': stopping its leased services to hand the lease to the preferred machine. 'unreachable': the
+ * lease's store cannot be reached (nothing leased starts; a running one stops when the lease would run out).
+ * 'unconfigured': no store is set for the app on this machine. 'off': no leased service of the app is on here.
+ */
+type LeaseRole = 'holder' | 'standby' | 'asking' | 'handing-back' | 'unreachable' | 'unconfigured' | 'off';
+/** An app's lease as this machine last knew it. */
+interface LeaseState {
+    /** This machine holds it: its leased services of the app may run. */
+    holds: boolean;
+    /** Who holds it, when known (this machine or another). */
+    holder?: LeaseHolder;
+    /** When the holder's hold runs out unless renewed (ms since 1970). */
+    expiresAt?: number;
+    /** This machine's part in it, when the lease tells. */
+    role?: LeaseRole;
+}
+interface Lease {
+    /** 'none', 'solo', 'firestore', or the plug-in's own name. */
+    readonly mode: string;
+    /** Whether this machine is the preferred holder (the shared lease tells; the others do not). */
+    readonly preferred?: boolean;
+    /** The app's lease as last known. Never throws, never waits. */
+    state(app: string): LeaseState;
+    /** This machine has a leased service of the app on: take the lease when it is free and keep it. */
+    want(app: string): void;
+    /** No leased service of the app is on here any more: let the lease go. */
+    release(app: string): Promise<void>;
+    /**
+     * Claims one run of a timed job (a day's run of a daily job, an interval's run of an every() job), so that across a
+     * hand-over it runs once, not on both machines. True: this machine runs it. False: it is or was run elsewhere. Throws
+     * when it cannot tell (the store unreachable): the run is not made, and is tried again later.
+     */
+    claimRun(app: string, job: string, slot: string): Promise<boolean>;
+    /** Tells how a claimed run ended. A failed run may be claimed once more (the next holder tries it again). */
+    finishRun?(app: string, job: string, slot: string, ok: boolean): Promise<void>;
+    /**
+     * Calls back whenever an app's state changes (the host then starts or stops the app's leased services). A listener
+     * may return a promise: the lease waits for it (within a time limit) before it hands the lease to another machine,
+     * so the services here have stopped before the other machine starts its own.
+     */
+    onChange(listener: (app: string) => void | Promise<unknown>): () => void;
+    close(): Promise<void>;
+}
+/** What a lease module's createLease gets. */
+interface LeaseContext {
+    machine: LeaseHolder;
+    log: Logger;
+    /** A folder of the lease's own in the profile. */
+    dataDir: string;
+}
+/** A lease module (CHROME.LEASE): `export function createLease(context) { ... }`. */
+type CreateLease = (context: LeaseContext) => Lease | Promise<Lease>;
+/** No lease: no machine holds one, so no leased service runs here. The default until a lease is set. */
+declare function noLease(): Lease;
+/** This machine always holds every app's lease. For a single machine only: two machines on solo both run the jobs. */
+declare function soloLease(machine: LeaseHolder): Lease;
+/**
+ * A lease that never throws out of state(): anything doubtful there reads as not held. claimRun's "cannot tell" still
+ * throws (the caller then neither runs the job nor marks it as run elsewhere); a claim that answers anything but true is
+ * not a claim.
+ */
+declare function failClosed(lease: Lease, log: Logger): Lease;
+/** The lease the settings name. A lease that fails to load or start leaves no lease (nothing leased runs). */
+declare function leaseFromSetting(setting: LeaseSetting, context: LeaseContext): Promise<Lease>;
+
+/** A route handler in the Express shape: the request, the response and `next` for a request it does not answer. */
+type ApiHandler = (req: http.IncomingMessage, res: http.ServerResponse, next: (err?: unknown) => void) => void;
+/** One entry a service puts on its app's tray menu: a plain item, a check box (`checked` set), or a separator. */
+type TrayEntry = {
+    id: string;
+    text: string;
+    checked?: boolean;
+    disabled?: boolean;
+} | {
+    sep: true;
+};
+/**
+ * A service's part of its app's tray menu (CHROME.BT.TRAY-MENU). Every call does nothing when the tray is off or does not
+ * name the app. The entries sit on the menu between the page's quick actions and "Changes waiting", and go when the
+ * service stops; they are not kept across a restart, so start() sets them again.
+ */
+interface ServiceTray {
+    /** Replaces this service's entries (at most 12, ids of letters, digits, "_", "." and "-" up to 40 long, each id once). */
+    setEntries(entries: TrayEntry[]): void;
+    /** The one handler of a click on one of this service's entries (given the entry's id); a check box is not toggled by the menu, so set the entries again. */
+    onClick(cb: (id: string) => unknown): void;
+    /** A balloon from the app's icon (Windows' own notification area); an empty or blank text shows no balloon. */
+    notify(title: string, text: string): void;
+    /** A short state in the icon's tooltip ("checking wishlist prices"); undefined clears it. */
+    setStatus(text: string | undefined): void;
+    /** Whether a window of the app has its stream open (pwa-kit's connectService). */
+    windowOpen(): boolean;
+    /** Called when the first window of the app opens (true) and when the last one closes (false). */
+    onWindow(cb: (open: boolean) => void): void;
+    /**
+     * Quit the app's part of the service on this PC: its timed jobs are held (paused is a separate check box), its service
+     * entries hide and the tooltip says so, until the tray's Open, or a window of the app opening, ends it. Kept across restarts.
+     */
+    quit(): void;
+    /** Start at sign-in (the service's Startup shortcut); set throws where the host has no autostart. */
+    autostart: AutostartControl;
+}
+/** Whether the service starts at sign-in on this PC, and the switch for it (the host's: the Startup shortcut `autostart on` writes). */
+interface AutostartControl {
+    get(): boolean;
+    set(on: boolean): void | Promise<void>;
+}
+interface ServiceContext {
+    name: string;
+    app: string;
+    kind: ServiceKind;
+    machine: LeaseHolder;
+    /** The service's lines in the service's log. */
+    log: Logger;
+    /** Aborted when the service is stopped (switched off, the lease lost, the service stopping). */
+    signal: AbortSignal;
+    /** A folder of the service's own in the profile (its state, a scraper's browser profiles). */
+    dataDir: string;
+    /** A folder shared by every service of the app (a setting several of them read), in the profile. */
+    appDataDir: string;
+    /** The host's own address (http://127.0.0.1:<port>), for a service that calls another service's routes. */
+    hostUrl: string;
+    /** The app's tray menu, its notifications, its window and quit (see ServiceTray). */
+    tray: ServiceTray;
+    /**
+     * Runs `job` every `ms` (at least a second), never two at once, until the service stops. For a leased service `ms` is
+     * at least a minute: the job runs once per interval of the clock (the same intervals on every machine), and each run
+     * is claimed through the lease first, so a hand-over between machines neither repeats nor doubles a run. The job's
+     * name (lower case letters, digits, hyphens; default "every-<ms>") names its runs in the lease.
+     */
+    every(ms: number, job: (signal: AbortSignal) => unknown, options?: {
+        name?: string;
+    }): void;
+    /**
+     * Runs `job` once a day at or after `at` (local "HH:MM"), also on the first check after the PC wakes past it. For a
+     * leased service each day's run is claimed through the lease first, so a hand-over between machines runs it once; a
+     * run that fails may be made once more by the next machine. The job's name defaults to "daily-HHMM".
+     */
+    daily(at: string, job: (signal: AbortSignal) => unknown, options?: {
+        name?: string;
+    }): void;
+    /**
+     * Sets the service's one-line note, shown next to its state by `status` and by the health route (a job that cannot
+     * run says why here, for example a missing setting). The note is redacted like an error (no credential, no folder of
+     * this PC) and cut to 200 characters; no argument (or an empty one) clears it. It is cleared when the service stops
+     * or fails, and ignored once the service has been told to stop. Name what is missing, never a value.
+     */
+    status(note?: string): void;
+    /**
+     * Sets this service's share of its app's count on the tray icon (a whole number, 0 clears it), e.g. the new films a
+     * timed job found while no window is open. The app's count is the page's own count plus every service's share; a
+     * page that reports its count takes the shares as seen (they go back to 0). Nothing happens when the tray is off.
+     */
+    setCount(n: number): void;
+    /** Adds to this service's share of its app's tray count (see setCount). */
+    addCount(n: number): void;
+    /**
+     * Runs `fn` as work the host lets finish: while it runs, the host does not restart itself to load updated code
+     * (DK.SERVICE.RELOAD-ON-UPDATE). Timed jobs (`every`, `daily`) and the service's route requests count already; wrap what
+     * a service starts by itself, such as a scrape a timer or an event starts, so a restart waits for it. Returns what `fn` returns.
+     */
+    work<T>(fn: () => T | Promise<T>): Promise<T>;
+}
+/**
+ * A service's route handler: an ApiHandler that may also be async. A throw, or a rejected promise, is logged and answers
+ * 500 (the answer is ended when it had begun); it never ends the host.
+ */
+type ServiceHttpHandler = (...args: Parameters<ApiHandler>) => void | Promise<void>;
+/** A started service: what to call to stop it, and its routes (mounted at /services/<name>/). */
+interface RunningService {
+    stop?(): void | Promise<void>;
+    http?: ServiceHttpHandler;
+}
+interface ServiceDefinition {
+    /** The name it is registered and switched by (lower case, digits, hyphens). */
+    name: string;
+    /** The app it belongs to: its lease is the app's. */
+    app: string;
+    /** 'leased': a timed job or a scraper, runs only where the app's lease is held. 'local': answers on this PC, never leased. */
+    kind: ServiceKind;
+    description?: string;
+    start(context: ServiceContext): RunningService | void | Promise<RunningService | void>;
+}
+/** Checks a definition and returns it (a service module's default export). */
+declare function defineService<T extends ServiceDefinition>(definition: T): T;
+declare function assertDefinition(d: unknown): asserts d is ServiceDefinition;
+/** The definition a service module exports (its default export, or `service`). */
+declare function definitionOf(mod: unknown): ServiceDefinition;
+/** The local day ("YYYY-MM-DD") of a moment. */
+declare function localDay(at: Date): string;
+/** The day whose run of a daily job at `at` is due at `now`, or null (before the time, or the day's run done). */
+declare function dueDay(now: Date, at: string, lastDay: string | undefined): string | null;
+
+declare const TRAY_STATE_FILE = "tray.json";
+/** The longest status an app may report (the tooltip shows what fits in TIP_MAX). */
+declare const STATUS_MAX = 120;
+declare const MENU_MAX = 16;
+/**
+ * An entry of an app's own menu: '-' is a separator, `actions` all its quick actions, `action:<id>` one of them,
+ * `services` the entries its services set (ServiceTray.setEntries), `autostart` Start with Windows, `quit` Quit.
+ */
+declare const MENU_TOKEN: RegExp;
+/** The menu of an app that names none. */
+declare const DEFAULT_MENU: readonly string[];
+/** A quick action a page offers on its tray menu: opened in the app at `url` (the page's own origin). */
+interface TrayAction {
+    id: string;
+    title: string;
+    url: string;
+}
+/** What the tray keeps per app (tray.json in the service's folder), so a count survives a restart of the service. */
+interface TrayAppState {
+    /** The page's own count, as it last reported it. */
+    page: number;
+    /** Each service's share (ServiceContext.setCount); a page report takes them as seen. */
+    services: Record<string, number>;
+    /** Changes waiting for the desktop. */
+    pending: number;
+    actions: TrayAction[];
+    /** The app's timed jobs are paused (the menu's check box). */
+    paused: boolean;
+    /** The app is quit on this PC (ServiceTray.quit): its timed jobs are held until the tray's Open or a window of the app ends it. */
+    quit: boolean;
+    /** The app's own tooltip line (CHROME.LT.TRAY-MENU), in place of "N new". */
+    status?: string;
+    /** The app's own menu (MENU_TOKEN entries); none: DEFAULT_MENU. */
+    menu?: string[];
+}
+interface TrayMenuItem {
+    id?: string;
+    text?: string;
+    bold?: boolean;
+    disabled?: boolean;
+    checked?: boolean;
+    sep?: boolean;
+}
+/** One icon as the host draws it. */
+interface TrayView {
+    app: string;
+    tip: string;
+    /** The red number: '' (none), '1' to '99', '99+'. */
+    label: string;
+    visible: boolean;
+    icon?: string;
+    color?: string;
+    /** The letter on the tile drawn when there is no icon file. */
+    letter: string;
+    menu: TrayMenuItem[];
+}
+/** The app's count: the page's own plus every service's share. */
+declare const trayCount: (s: TrayAppState) => number;
+declare const trayLabel: (count: number) => string;
+/** A reported status as one line: control characters and runs of spaces made one space, STATUS_MAX at most. */
+declare const trayStatusText: (text: string) => string;
+/**
+ * "BrickBudget: 3 new, 2 changes waiting (timed jobs paused) - checking wishlist prices", "SmakMal: 0 new (none)",
+ * "BrickBudget: 0 new (none) (quit)", or with the app's own status line (CHROME.LT.TRAY-MENU) "Brick Tracker: 57 sets in
+ * Firebase, prices 1 Dec, 04:02"; 63 characters at most. `status` is a service's short state (ServiceTray.setStatus).
+ */
+declare function trayTip(name: string, s: TrayAppState, status?: string, update?: TrayUpdate): string;
+declare const SERVICE_ENTRY_MAX = 12;
+/**
+ * The service's own code on disk is newer than what it runs (DK.SERVICE.RELOAD-ON-UPDATE), shown on every icon.
+ * `ready`: the menu offers "Restart to update". `waiting`: a restart is asked and a job is still running, so no new job
+ * starts and the restart follows the last one. `restarting`: everything has stopped or is stopping.
+ */
+interface TrayUpdate {
+    state: 'ready' | 'waiting' | 'restarting';
+}
+/** The menu entry's id and text for an update; the entry sits last on every app's menu, custom or not. */
+declare const UPDATE_ID = "update";
+declare const updateEntry: (u: TrayUpdate) => TrayMenuItem;
+/** The words the tooltip ends with while an update is there. */
+declare const updateTip: (u: TrayUpdate) => string;
+/**
+ * The app's menu, in its own order (`s.menu`) or DEFAULT_MENU's; each entry once, a separator only between two entries.
+ * Open, the page's quick actions, the services' entries (`services`: ids svc:<service>:<id>, by service name; none while
+ * the app is quit), Changes waiting, Pause timed jobs, Start with Windows, Hide, Quit. `entries` are the services' own,
+ * by service name; a custom menu without `services` shows none. While an update waits, "Restart to update" is the last
+ * entry whatever the menu is.
+ */
+declare function trayMenu(name: string, s: TrayAppState, entries?: Record<string, readonly TrayEntry[]>, autostart?: boolean, update?: TrayUpdate): TrayMenuItem[];
+declare function trayView(app: string, conf: TrayApp, s: TrayAppState, hidden: boolean, entries?: Record<string, readonly TrayEntry[]>, status?: string, autostart?: boolean, update?: TrayUpdate): TrayView;
+/** JSON with every character past ASCII escaped: the host's reader and Windows PowerShell's console agree on ASCII only. */
+declare function asciiJson(v: unknown): string;
+/** The counts the tray keeps (tray.json in the service's folder); an unreadable file reads as none. */
+declare function readTrayState(home: string): Record<string, TrayAppState>;
+/**
+ * The host's fixed script, one line (stdin's -Command - runs it as it reads it), single quotes only. It answers `ready`
+ * once its own reader holds stdin, so the next line (the start: the service's pid) is not taken as a command; a Forms
+ * timer polls the next line, so the message loop never blocks. The face (the app's icon or a letter tile, with the red
+ * number) is a 32 px bitmap made into an icon by GetHicon, kept per app and label (a few at most), so no handle is made
+ * twice. A taskbar window that changes (Explorer started again) has every shown icon added again.
+ */
+declare const TRAY_SCRIPT: string;
+/** Windows' own signed PowerShell 5.1, never one found on the PATH. */
+declare const powershellPath: (env?: NodeJS.ProcessEnv) => string;
+/** Hidden, no profile, single-threaded apartment (Windows Forms needs it), the script on stdin. */
+declare const trayArgs: () => string[];
+/** The host's environment: only what Windows and PowerShell need; none of the service's own keys or settings. */
+declare function trayEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+/** The running host as the tray sees it (a fake in the cases). */
+interface TrayChild {
+    write(line: string): void;
+    /** Closes its stdin: the host ends. */
+    end(): void;
+    kill(): void;
+    onLine(cb: (line: string) => void): void;
+    onExit(cb: (code: number | null, detail?: string) => void): void;
+}
+type TraySpawn = () => TrayChild;
+/** The real host: the signed powershell.exe, hidden, its script written on stdin. */
+declare function spawnTrayHost(): TrayChild;
+/** Opens an installed Chrome app: pwa-kit/browser's openApp, or a fake in the cases. */
+type TrayLauncher = (o: {
+    appId: string;
+    extraArgs?: string[];
+}) => unknown;
+/**
+ * pwa-kit/browser's openApp: the package when this folder can import it, else the built kit in the `pwaKit` folder the
+ * tray setting names. Undefined when neither loads (the tray stays; a click is logged).
+ */
+declare function loadOpenApp(pwaKit: string | undefined, importModule: (spec: string) => Promise<unknown>): Promise<TrayLauncher | undefined>;
+interface TrayOptions {
+    /** The service's folder: tray.json is kept there. */
+    home: string;
+    log: Logger;
+    /** Default: Windows' PowerShell (spawnTrayHost). */
+    spawn?: TraySpawn;
+    /** Default: pwa-kit/browser's openApp (loadOpenApp). */
+    openApp?: TrayLauncher;
+    /** How loadOpenApp imports (the cases make it fail). */
+    importModule?: (spec: string) => Promise<unknown>;
+    /** Default process.platform; the tray draws on Windows only. */
+    platform?: NodeJS.Platform;
+    /** The process the host watches (it ends when that one is gone); default process.pid. */
+    pid?: number;
+    restartDelayMs?: number;
+    /**
+     * The menu's Start with Windows: the service's start at sign-in (the host's own, `ServiceContext.tray.autostart`); the
+     * host passes it. Default (a Tray built alone): the service's Startup shortcut, read only for a menu that has the entry.
+     */
+    autostart?: AutostartControl;
+    /**
+     * What "Restart to update" does (the host's request for a restart when no job is running). None: the host cannot restart
+     * itself (a foreground `run`, a case), so the tray never offers the entry.
+     */
+    restart?: () => void;
+}
+interface TrayAppStatus {
+    count: number;
+    pending: number;
+    paused: boolean;
+    quit: boolean;
+    hidden: boolean;
+    open: boolean;
+}
+/** A page's report as it came in (POST /tray/<app>), checked by report(). An empty status clears it. */
+interface TrayReport {
+    count?: number;
+    pending?: number;
+    actions?: TrayAction[];
+    status?: string;
+    menu?: string[];
+}
+/** The entries a service sets, checked: a list of 12 at most, each id once, each text there. */
+declare function checkEntries(entries: unknown): TrayEntry[];
+declare class Tray {
+    private readonly o;
+    private setting;
+    private readonly state;
+    /** app -> service -> what the service has on the menu */
+    private readonly svc;
+    private readonly hidden;
+    private autostart?;
+    private readonly streams;
+    private child?;
+    private up;
+    private readonly sent;
+    private restarts;
+    private startedAt;
+    private restartTimer?;
+    private gaveUp;
+    private stopped;
+    private warnedPlatform;
+    private warnedLauncher;
+    private launcher?;
+    private readonly platform;
+    private update?;
+    /** Clicks on a service's entry that have not finished: work the host lets end before it restarts. */
+    private clicking;
+    constructor(o: TrayOptions);
+    /** Takes the tray setting (at the start and on each reload): the host starts, follows or ends with it. */
+    configure(setting: TraySetting | undefined): void;
+    /** Shows (or, with undefined, clears) the update note on every icon: the tooltip's ending and the menu's last entry. */
+    setUpdate(update: TrayUpdate | undefined): void;
+    /** Whether the menu offers "Restart to update" (the host can restart itself). */
+    get canRestart(): boolean;
+    /** Clicks on a service's entry still being handled (a click may start work the host must not cut off). */
+    busy(): number;
+    /** Whether the tray has an icon for this app (the switch on, the app named in the setting). */
+    enabled(app: string): boolean;
+    /** The menu's Pause timed jobs: the host skips the app's every() and daily() runs while it is checked. */
+    paused(app: string): boolean;
+    /** The app is quit on this PC (ServiceTray.quit). */
+    quit(app: string): boolean;
+    /** The app's timed jobs are held back: paused from the menu, or the app is quit. */
+    held(app: string): boolean;
+    /** A service's part of its app's tray (ServiceContext.tray); `release` ends it when the service stops. */
+    forService(app: string, service: string, autostart: AutostartControl): ServiceTray;
+    /** The service stopped: its entries, status, click and window handlers go. */
+    release(app: string, service: string): void;
+    /** A balloon from the app's icon: only while the host draws it (Windows, the icon shown). */
+    notify(app: string, title: string, text: string): void;
+    /** A service's share of its app's count (ServiceContext.setCount). */
+    setCount(app: string, service: string, n: number): void;
+    addCount(app: string, service: string, n: number): void;
+    /** A page's report. Returns an error for a body that is not a report; actions not of the page's origin are dropped. */
+    report(app: string, body: unknown, origin?: string): {
+        ok: true;
+    } | {
+        error: string;
+    };
+    /**
+     * GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next
+     * close"; its start clears Quit.
+     */
+    connect(app: string, req: http.IncomingMessage, res: http.ServerResponse, headers: Record<string, string>): void;
+    /** Whether a page of the app has its stream open. */
+    open(app: string): boolean;
+    /** A click on the icon (`open`) or on a menu entry. */
+    click(app: string, id: string): Promise<void>;
+    /** What `tray status` and the cases read. */
+    status(): {
+        on: boolean;
+        drawing: boolean;
+        apps: Record<string, TrayAppStatus>;
+    };
+    /** The view of an app's icon as it is now (undefined when the tray has none for it). */
+    view(app: string): TrayView | undefined;
+    stop(): Promise<void>;
+    private shouldRun;
+    /** A click on a service's entry (`<service>:<entry id>`); ignored while the app is quit (the entries are hidden then). */
+    private serviceClick;
+    private quitApp;
+    private unquit;
+    private tellWindows;
+    private appState;
+    private startup;
+    /** Whether the service starts at sign-in now (the check mark of Start with Windows). */
+    private autostartIsOn;
+    /** An `action` event to every open page of the app. */
+    private send;
+    private change;
+    private save;
+    private render;
+    private renderAll;
+    private closeStreams;
+    private startHost;
+    private line;
+    private exited;
+    private endHost;
+    private launch;
+}
+
+/** What the host knows of a body of code: the key tells whether it changed, the rest is shown to the user. */
+interface CodeStamp {
+    /** Changes when a watched file's size or time, the version or the commit changes. */
+    key: string;
+    version?: string;
+    /** The checked-out commit (40 hex digits) of the repository the code is in. */
+    commit?: string;
+    /** The newest modified time of a watched file, ISO. */
+    fileTime: string;
+}
+/** The part of a stamp the health route and the log show. */
+interface CodeInfo {
+    version?: string;
+    commit?: string;
+    fileTime?: string;
+}
+/** The nearest folder up from `from` that holds a `.git` (a folder, or a file in a worktree), or undefined. */
+declare function gitRootOf(from: string): string | undefined;
+/**
+ * The commit a repository has checked out: HEAD read from the files, no git program. A branch's ref may be a file or
+ * a line of packed-refs; a worktree's `.git` file points at its own folder, whose `commondir` holds the shared refs.
+ */
+declare function commitOf(from: string): string | undefined;
+/**
+ * The kit's code as it is on disk: the built files under dist (the host is dist/service/cli.js, an app's `desktop-kit`
+ * imports the rest), the CLI bin, the version in package.json and the checked-out commit. Throws when the built CLI is
+ * missing (a build is writing dist just now): the caller takes that as no answer yet.
+ */
+declare function stampKit(root: string): CodeStamp;
+/**
+ * An app's service module as it is on disk: the module file and the code files in its folder (the TypeScript a thin
+ * `.mjs` loads lives beside it), without tests, type files and node_modules; the version of the package it is in and the
+ * checked-out commit of its repository, which also tells of a change in a folder next to the module's. Throws when
+ * the module file is not there.
+ */
+declare function stampModule(file: string): CodeStamp;
+declare const codeInfo: (s: CodeStamp) => CodeInfo;
+/** "0.2.1 (ebc957e), files of 2026-12-23T11:42:00Z": the one line the log and `status` show for a body of code. */
+declare function describeCode(c: CodeInfo): string;
+
+type ServiceState = 'off' | 'waiting' | 'starting' | 'running' | 'stopping' | 'failed';
+interface ServiceHostOptions {
+    /** The settings folder in the profile (default serviceHome()). */
+    home?: string;
+    /** Overrides the settings' port (0: any free port, for tests). */
+    port?: number;
+    /** Only "127.0.0.1" is accepted; anything else is refused before a socket is opened. */
+    host?: string;
+    /** Overrides the lease the settings name. */
+    lease?: Lease;
+    /** Default: the log file in the settings folder (logs/service.log). */
+    log?: Logger;
+    /** Services defined in this process; the switch still decides whether each runs. */
+    definitions?: ServiceDefinition[];
+    /** The kit's version, shown by the health route. */
+    version?: string;
+    /** How a registered module is loaded (tests count the imports). */
+    importModule?: (file: string) => Promise<unknown>;
+    /** Write control.json (the CLI's stop and reload use it). Default true. */
+    control?: boolean;
+    /** Called after a stop the CLI asked for, once everything is stopped (`run` exits the process there). */
+    onStopped?: () => void;
+    stopTimeoutMs?: number;
+    /** How often daily jobs check the clock (default 30 s). */
+    dailyCheckMs?: number;
+    /** The shortest every() interval of a leased service, whose every run is claimed through the lease (default 1 min; tests set less). */
+    leasedEveryMinMs?: number;
+    now?: () => Date;
+    execArgv?: readonly string[];
+    nodeOptions?: string;
+    /**
+     * The tray (CHROME.TRAY): its host, launcher and platform for the cases. Default: the settings' tray, drawn by
+     * Windows' PowerShell, a click opening the app through pwa-kit's openApp. false: no tray whatever the settings say.
+     */
+    tray?: Partial<Omit<TrayOptions, 'home' | 'log'>> | false;
+    /**
+     * Start at sign-in, as a service's ctx.tray.autostart reads and switches it (CHROME.BT.TRAY-MENU). The CLI's `run`
+     * passes the Startup shortcut (autostartOn and autostartOff); the default has none (get is false, set throws), so a
+     * case never touches the Startup folder.
+     */
+    autostart?: AutostartControl;
+    /** The kit's folder (package.json, dist): its built code is watched for an update. Absent: the kit's own code is not watched. */
+    kitRoot?: string;
+    /** The stamp of the kit's code as this process loaded it (taken once when the process started; default: stamped now). */
+    loadedKit?: CodeStamp;
+    /** How often the code on disk is looked at (default 1 minute; 0: never). */
+    updateCheckMs?: number;
+    /** A change must be the same this long before it counts (default 30 s: a build writes dist for a while). */
+    updateSettleMs?: number;
+    /** Restart by itself once an update is there and no job runs (default true; false: only the tray's or the CLI's request restarts). */
+    autoRestart?: boolean;
+    /** After this long an update waits, an automatic restart also holds the next jobs, so it can come (default 10 minutes). */
+    updateDrainMs?: number;
+    /** No automatic restart, and no holding of jobs for one, until this moment (ms since the epoch): a successor that did not come up. */
+    holdUpdatesUntil?: number;
+    /**
+     * Called once a restart has stopped everything, to start the successor (`run --quiet` spawns a new process there and
+     * exits). Absent: this host cannot restart itself, so the tray offers no restart and the CLI's restart is refused.
+     */
+    onRestart?: () => void;
+    /** How an app module's code is stamped (tests; default stampModule). */
+    stampModule?: (file: string) => CodeStamp;
+}
+/** Where a restart for an update stands: `manual`: it is not offered (the host has no onRestart). */
+type RestartState = 'ready' | 'waiting' | 'restarting' | 'manual';
+interface HealthLease {
+    holds: boolean;
+    holder?: LeaseHolder;
+    expiresAt?: string;
+    /** This machine's part in the lease, when the lease tells (the shared lease does). */
+    role?: LeaseRole;
+}
+interface HealthService {
+    name: string;
+    app?: string;
+    kind?: ServiceKind;
+    state: ServiceState;
+    since: string;
+    /** Why it failed: redacted, without this PC's folders. */
+    error?: string;
+    /** The note the running service set with ctx.status(): redacted, without this PC's folders. */
+    note?: string;
+    /** The code of its module as it was when the host loaded it (version, commit, newest file time), none for a service defined in process. */
+    loaded?: CodeInfo;
+}
+/** What the host runs and whether the disk holds newer code. */
+interface HealthCode {
+    /** The kit's own code as this process loaded it. */
+    host: CodeInfo;
+    /** There when a changed host or module file is on disk: what changed (`desktop-kit` or a service's name), and where the restart stands. */
+    update?: {
+        since: string;
+        what: string[];
+        restart: RestartState;
+        jobs: number;
+    };
+}
+/** The health route's answer. Holds no settings, no module paths, no origins and no token. */
+interface Health {
+    ok: true;
+    service: 'desktop-kit-service';
+    version: string;
+    machine: LeaseHolder;
+    startedAt: string;
+    code: HealthCode;
+    /**
+     * The lease of each app with a leased service on here (and of the app the request asked about). `preferred`: this
+     * machine is the shared lease's preferred holder.
+     */
+    lease: {
+        mode: string;
+        preferred?: boolean;
+        apps: Record<string, HealthLease>;
+    };
+    services: HealthService[];
+    /** With ?app=<name>: that app's lease, as the page asks it ("does this machine run my jobs?"). */
+    app?: {
+        name: string;
+        holdsLease: boolean;
+        holder?: LeaseHolder;
+        expiresAt?: string;
+        role?: LeaseRole;
+    };
+}
+interface ServiceHost {
+    readonly home: string;
+    readonly port: number;
+    readonly url: string;
+    readonly server: http.Server;
+    health(app?: string): Health;
+    stateOf(name: string): ServiceState | undefined;
+    /** Reads the settings again: services switched on start, those switched off stop, a failed one is tried again. */
+    reload(): Promise<void>;
+    stop(): Promise<void>;
+    /** Looks at the code on disk now (the host does it every `updateCheckMs`); a change counts once it has stayed the same for `updateSettleMs`. */
+    checkUpdate(): void;
+    /** Settles once the host has stopped. */
+    readonly stopped: Promise<void>;
+    /** The tray (its status and views; the cases click it). */
+    readonly tray: Tray;
+}
+declare const CONTROL_HEADER = "x-desktop-kit-control";
+/** What control.json holds: for the CLI on this PC, never served. */
+interface ControlInfo {
+    pid: number;
+    port: number;
+    token: string;
+    startedAt: string;
+    version: string;
+}
+/** Starts the service host on 127.0.0.1 and resolves once it listens and the services that are on have started. */
+declare function startServiceHost(o?: ServiceHostOptions): Promise<ServiceHost>;
+/** The control file a running host wrote (for the CLI), or null. */
+declare function readControl(home: string): ControlInfo | null;
+
+export { CONTROL_HEADER as C, DATABASE_ID as D, MENU_MAX as M, TRAY_STATE_FILE as O, PROJECT_ID as P, Tray as Q, TRAY_SCRIPT as T, trayView as a$, UPDATE_ID as a6, addOrigin as a7, asciiJson as a8, assertDefinition as a9, registerService as aA, removeLeaseApp as aB, removeOrigin as aC, removeTrayApp as aD, saveSettings as aE, serviceHome as aF, setFirestoreLease as aG, setLeaseApp as aH, setLeasePreferred as aI, setServiceOn as aJ, setTrayApp as aK, setTrayOn as aL, setTrayPwaKit as aM, settingsFile as aN, soloLease as aO, spawnTrayHost as aP, stampKit as aQ, stampModule as aR, startServiceHost as aS, trayAppProblem as aT, trayArgs as aU, trayCount as aV, trayEnv as aW, trayLabel as aX, trayMenu as aY, trayStatusText as aZ, trayTip as a_, assertOutsideRepository as aa, checkEntries as ab, codeInfo as ac, commitOf as ad, defaultSettings as ae, defineService as af, definitionOf as ag, describeCode as ah, dueDay as ai, failClosed as aj, fileLogger as ak, gitRootOf as al, isFirestoreLease as am, isOn as an, leaseFromSetting as ao, loadOpenApp as ap, loadSettings as aq, localDay as ar, memoryLogger as as, noLease as at, parseSettings as au, powershellPath as av, publicMessage as aw, readControl as ax, readTrayState as ay, redact as az, unregisterService as b0, updateEntry as b1, updateSettings as b2, updateTip as b3, APP_ID as f, DEFAULT_MENU as k, DEFAULT_PORT as l, MENU_TOKEN as u, SERVICE_ENTRY_MAX as w, SETTINGS_FILE as x, STATUS_MAX as y };
+export type { TrayMenuItem as $, ApiHandler as A, ServiceEntry as B, ServiceHost as E, FirestoreLeaseSetting as F, ServiceHttpHandler as G, Health as H, ServiceKind as I, ServiceSettings as J, ServiceState as K, Lease as L, ServiceTray as N, RestartState as R, ServiceHostOptions as S, TrayAction as U, TrayApp as V, TrayAppState as W, TrayAppStatus as X, TrayChild as Y, TrayEntry as Z, TrayLauncher as _, LeaseContext as a, TrayOptions as a0, TrayReport as a1, TraySetting as a2, TraySpawn as a3, TrayUpdate as a4, TrayView as a5, LeaseHolder as b, Logger as c, ServiceContext as d, AutostartControl as e, CodeInfo as g, CodeStamp as h, ControlInfo as i, CreateLease as j, FileLoggerOptions as m, FirestoreLeaseApp as n, HealthCode as o, HealthLease as p, HealthService as q, LeaseRole as r, LeaseSetting as s, LeaseState as t, RunningService as v, ServiceDefinition as z };

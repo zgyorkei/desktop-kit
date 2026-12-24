@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   codeInfo, commitOf, defineService, describeCode, memoryLogger, registerService, setTrayApp, soloLease, stampKit, stampModule, startServiceHost,
-  trayMenu, trayTip, updateSettings, UPDATE_ID, type Health, type ServiceDefinition, type ServiceHost, type ServiceHostOptions, type TrayAppState,
+  trayMenu, trayTip, updateSettings, UPDATE_ID, type Health, type LeaseHolder, type ServiceDefinition, type ServiceHost, type ServiceHostOptions, type TrayAppState,
 } from '../src/service/index.ts';
 import { main, type SpawnService } from '../src/service/cli.ts';
 
@@ -218,9 +218,10 @@ async function startApp(defs: ServiceDefinition[], o: Partial<ServiceHostOptions
   const log = memoryLogger();
   const { restartable, clock: _clock, ...rest } = o;
   void _clock;
+  const saved = JSON.parse(readFileSync(path.join(home, 'service.json'), 'utf8')) as { machine: LeaseHolder };
   const host = await startServiceHost({
     home, port: 0, log, version: '9.9.9', execArgv: [], nodeOptions: '', dailyCheckMs: 30,
-    lease: soloLease(JSON.parse(readFileSync(path.join(home, 'service.json'), 'utf8')).machine),
+    lease: soloLease(saved.machine),
     importModule: (file) => Promise.resolve({ default: byFile.get(file) }),
     updateCheckMs: 0, updateSettleMs: 0, now: () => new Date(clock.at), tray: false,
     ...(restartable === false ? {} : { onRestart: () => { count++; atRestart.push(!host.server.listening); } }),
