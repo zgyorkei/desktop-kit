@@ -92,6 +92,12 @@ export interface ServiceContext {
   setCount(n: number): void;
   /** Adds to this service's share of its app's tray count (see setCount). */
   addCount(n: number): void;
+  /**
+   * Runs `fn` as work the host lets finish: while it runs, the host does not restart itself to load updated code
+   * (DK.SERVICE.RELOAD-ON-UPDATE). Timed jobs (`every`, `daily`) and the service's route requests count already; wrap what
+   * a service starts by itself, such as a scrape a timer or an event starts, so a restart waits for it. Returns what `fn` returns.
+   */
+  work<T>(fn: () => T | Promise<T>): Promise<T>;
 }
 
 /**

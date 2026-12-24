@@ -373,7 +373,7 @@ describe('the health route', () => {
     expect(token.length).toBeGreaterThan(20);
     const r = await request(host.port, { path: '/health', headers: { origin: VERCEL } });
     for (const secret of [token, mod.file, path.dirname(mod.file), home, VERCEL, os.homedir()].flatMap(bothForms)) expect(r.text, secret).not.toContain(secret);
-    expect(Object.keys(healthOf(r)).sort()).toEqual(['lease', 'machine', 'ok', 'service', 'services', 'startedAt', 'version']);
+    expect(Object.keys(healthOf(r)).sort()).toEqual(['code', 'lease', 'machine', 'ok', 'service', 'services', 'startedAt', 'version']);
     const broken = healthOf(r).services.find((s) => s.name === 'lt-broken');
     expect(broken).toMatchObject({ state: 'failed', error: expect.stringContaining('someone-else') as unknown });
   });

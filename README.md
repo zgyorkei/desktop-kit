@@ -647,9 +647,10 @@ node bin/desktop-kit-service.mjs services off lt-prices
 ```
 
 `services add` imports the module to read its name, app and kind, without calling its `start`. It registers the
-service off; `--on` switches it on at once. Each change tells a running service to read its settings again, and
-`reload` also loads a module that changed on disk. The other commands are `run` (the service in the foreground),
-`stop`, `status`, `reload`, `services remove <name>`, `log [lines]`, `where` and `help`.
+service off; `--on` switches it on at once. Each change tells a running service to read its settings again. `reload`
+reads the settings and tries a service that failed again (its module is imported afresh); it does not load changed
+code into a service that runs: that is what the restart below does. The other commands are `run` (the service in the
+foreground), `stop`, `status`, `reload`, `restart`, `services remove <name>`, `log [lines]`, `where` and `help`.
 
 ### Origins, and Chrome's prompt
 
@@ -689,8 +690,12 @@ redacted, with paths replaced by `<path>`.
   "version": "0.1.0",
   "machine": { "id": "5f0c1a2e-...", "name": "MINI-PC" },
   "startedAt": "2026-11-20T06:00:00.000Z",
+  "code": {
+    "host": { "version": "0.2.2", "commit": "ebc957e", "fileTime": "2026-12-23T11:42:00.000Z" },
+    "update": { "since": "2026-12-24T09:15:00.000Z", "what": ["desktop-kit", "lt-prices"], "restart": "waiting", "jobs": 1 }
+  },
   "lease": { "mode": "solo", "apps": { "lego-tracker": { "holds": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" } } } },
-  "services": [{ "name": "lt-prices", "app": "lego-tracker", "kind": "leased", "state": "running", "since": "2026-11-20T06:00:01.000Z", "note": "the price list is not set" }],
+  "services": [{ "name": "lt-prices", "app": "lego-tracker", "kind": "leased", "state": "running", "since": "2026-11-20T06:00:01.000Z", "note": "the price list is not set", "loaded": { "version": "1.4.0", "commit": "9f2c1ab", "fileTime": "2026-12-22T18:03:00.000Z" } }],
   "app": { "name": "lego-tracker", "holdsLease": true, "holder": { "id": "5f0c1a2e-...", "name": "MINI-PC" } }
 }
 ```
@@ -702,17 +707,84 @@ redacted, with paths replaced by `<path>`.
 - `starting`, `running` or `stopping`;
 - `failed`: tried again on the next `reload`.
 
+`code` is what the service runs (see [Updated code](#updated-code-the-service-restarts-itself)): `host` is the kit's
+version, checked-out commit and newest file time as the process loaded them, each service's `loaded` the same for its
+module (no folder of the PC), and `update` is there only while the disk holds newer code. `restart` in it is `ready`
+(offered), `waiting` (asked, `jobs` still running), `restarting` or `manual` (this service runs in a window and cannot
+restart itself).
+
 A service may carry a `note` (the one line it set with `ctx.status`, shown after the state by `status`): a running
 service that cannot do its job says why there. It is gone when the service stops or fails.
 
 `/services/<name>/...` reaches a running service's own routes; while the service is not running it answers 503 with
-the state. `/control/stop` and `/control/reload` are for the CLI only. They take POST only, need the token from
+the state. `/control/stop`, `/control/reload` and `/control/restart` are for the CLI only. They take POST only, need the token from
 `control.json` (in the profile folder, written at each start), and refuse any request from a page (one with an
 `Origin` or `Sec-Fetch-Site` header).
 
 A service's `http` handler may be `async`. A throw, or a rejected promise, is logged and answers 500
 `{"error":"Server error"}` when nothing was sent yet (the answer is ended when it had begun), and the host and its
 other services go on.
+
+### Updated code: the service restarts itself
+
+A service that runs for days must not keep running code that was fixed meanwhile (DK.SERVICE.RELOAD-ON-UPDATE: the
+service that ran from 21 December kept the 0.2.0 code and the apps' pre-fix modules for three days). The host stamps
+its own code and each app module it loads, and looks again every minute:
+
+- **The kit:** the built files under `dist`, `bin/desktop-kit-service.mjs`, the version in `package.json` and the
+  checked-out commit (`.git/HEAD` read from the files; a worktree and packed refs are followed).
+- **An app's module:** the module and the code files beside it (`.js`, `.mjs`, `.cjs`, `.ts` up to three folders down,
+  never tests, `.d.ts` files or `node_modules`: a thin `prices.mjs` that loads `pricesService.ts` is covered), the
+  version of the package it is in, and its repository's checked-out commit, which also shows a change in a folder next to
+  the service's.
+
+A stamp is built from file sizes and times, a version and a commit, never from contents. A change counts once it has
+stayed the same for 30 seconds (a build writes `dist` for a while; a change that moves on starts the wait again, and one
+that goes back to what was loaded is no update). A kit that is being rebuilt (`dist/service/cli.js` missing for a
+moment) and a module file that is gone for a moment give no answer, so the next look decides.
+
+**What is done about it: a restart of the whole process, not a reload of one module.** Node keeps every module a loaded
+file imports, so reloading an app's entry file (`?v=<time>`) loads nothing of what it imports, a thin loader such as
+`prices.mjs` keeps running the old `pricesService.ts`, and the host's own `dist` cannot be loaded again in the process
+at all. A fresh process loads everything. The restart waits for a moment with nothing to cut off:
+
+1. A job counts as running from its start to its end: `every()` and `daily()` runs of local and leased services (a leased
+   run counts from before its claim), a request to a service's own routes until its answer is over, and what a
+   service wraps in `ctx.work(fn)` (a scrape its own timer or an event starts; `work` also returns what `fn` returns).
+   A tray click on a service's entry counts while it is handled.
+2. With an update there and nothing running, the host stops every service (each one's `stop()` and abort signal, the lease
+   handed back, the port and `control.json` let go of) and only then starts its successor: no job is cut off, and none
+   runs in both processes.
+3. If a job runs, the restart waits for it. Jobs that start meanwhile are not held, so a gap shows soon, until the update
+   has waited 10 minutes: from then on no new job starts (a `daily()` day stays unmarked and a leased run unclaimed, so the
+   successor runs it), and the restart comes when the last running job ends.
+4. `desktop-kit-service run --quiet` (what `start`, the Startup shortcut and the broker run) starts the successor
+   itself: it spawns `run --quiet` detached, waits up to 20 seconds for it to answer its health route and then ends. If the
+   successor does not come up (it ended, or no answer), this process starts the service again with the code it has, logs
+   the failure and tries no further automatic restart for 30 minutes. `run` without `--quiet` (a window) never
+   restarts itself: it logs and shows the update, and the user stops it and runs it again.
+
+`restart` asks for it by hand: `node bin/desktop-kit-service.mjs restart` answers `restart asked: 1 job still running, ...`
+(and from then on no new job starts) or, when idle, waits for the new process and prints its status. A service from
+before the restart existed answers 404 to it; stop and start that one once. The options of `startServiceHost` (for the
+cases): `kitRoot`, `loadedKit`, `updateCheckMs` (60 s, 0 off), `updateSettleMs` (30 s), `autoRestart` (true),
+`updateDrainMs` (10 min), `holdUpdatesUntil` and `onRestart` (without it the host never restarts itself and the tray
+offers no restart).
+
+**What you see.** `status` and the log show the host's code (`code: 0.2.2 (ebc957e), files of 2026-12-23T11:42:00Z`) and,
+under each service, `loaded: <version> (<commit>), files of <time>`; while the disk holds newer code, `status` adds
+`update: newer code on disk (desktop-kit, lt-prices) since ...; run "restart" (or use the tray) to load it` (or `restarting
+when the 1 running job finishes`). The log says `code: host ...` at the start, `loaded <name>: ...` for each module,
+`the code on disk is newer than the code loaded (...)` and `restarting to load ...`. On the tray, every icon's menu ends,
+after a separator, with **Restart to update** (bold) and the tooltip ends ` - update ready`; after a click, or while a job
+is still running, the entry reads *Restarting when the running jobs finish...* (greyed, tooltip ` - update waits for jobs`)
+and then *Restarting...* (` - restarting`). The icon of the new process replaces it. With `autoRestart` on the host
+restarts by itself as soon as nothing runs, so the entry shows mostly while a long job runs.
+
+A restart gives the lease back and takes it again in the successor (a few seconds); a leased `every()` run whose interval
+passes meanwhile is claimed by whichever machine holds the lease then. A service that holds a long-lived open response
+(an event stream on its own routes) keeps the restart waiting for as long as it is open, because a request counts until its
+answer is over: a service's routes answer and end (a page polls), and its own work goes through `ctx.work`.
 
 ### Writing a service
 

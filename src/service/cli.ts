@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { autostartFile, autostartOff, autostartOn, hostAutostart, serviceBin } from './autostart';
 import { LOOPBACK } from './bind';
 import { definitionOf } from './define';
-import { CONTROL_HEADER, readControl, startServiceHost, type Health } from './host';
+import { CONTROL_HEADER, readControl, startServiceHost, type Health, type ServiceHostOptions } from './host';
 import { assertKeyFileOutsideRepository, parseServiceAccountKey } from './firestore-rest';
 import { fileLogger } from './log';
 import {
@@ -15,6 +15,7 @@ import {
   removeTrayApp, setTrayApp, setTrayOn, setTrayPwaKit,
 } from './profile';
 import { readTrayState, trayCount } from './tray';
+import { describeCode, stampKit, type CodeStamp } from './update';
 
 // desktop-kit-service: the service's command line (bin/desktop-kit-service.mjs runs it with node). `run` is the
 // service itself in the foreground; `start` runs it in the background, without a window, and waits for its health
@@ -26,7 +27,18 @@ export interface CliOptions {
   env?: NodeJS.ProcessEnv;
   out?: (line: string) => void;
   err?: (line: string) => void;
+  /** The kit's folder, for the code stamps (default: the folder above the built dist). */
+  kitRoot?: string;
+  /** How a successor service is started when the service restarts itself (tests; default node's spawn). */
+  spawn?: SpawnService;
+  /** How long a restarting service waits for its successor to answer before it goes on itself (default 20 s). */
+  successorWaitMs?: number;
+  /** Options handed to the service `run` starts (tests: a port, no tray, short update times). */
+  host?: Partial<ServiceHostOptions>;
 }
+
+/** What starting a successor needs of a child process. */
+export type SpawnService = (command: string, args: string[], options: SpawnOptions) => Pick<ChildProcess, 'once' | 'unref' | 'kill'>;
 
 const USAGE = `desktop-kit-service <command>
 
@@ -35,6 +47,7 @@ const USAGE = `desktop-kit-service <command>
   stop                     stops the running service
   status                   which machine, the lease, and each service's state
   reload                   tells the running service to read its settings again
+  restart                  restarts the running service (after the jobs that run) to load updated code
 
   services list
   services add <module> [--on]   registers an app's service (its module's absolute path); off unless --on
@@ -70,8 +83,8 @@ const USAGE = `desktop-kit-service <command>
 const kitRoot = (): string => path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const defaultBin = serviceBin;
 
-function kitVersion(): string {
-  try { return (JSON.parse(fs.readFileSync(path.join(kitRoot(), 'package.json'), 'utf8')) as { version?: string }).version ?? '0.0.0'; } catch { return '0.0.0'; }
+function kitVersion(root: string): string {
+  try { return (JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { version?: string }).version ?? '0.0.0'; } catch { return '0.0.0'; }
 }
 
 interface Reply { status: number; body: unknown }
@@ -97,6 +110,17 @@ function call(port: number, method: string, route: string, token?: string, timeo
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** A service started in the background (what `start` does, and a restarting service for its successor). */
+function spawnService(bin: string, env: NodeJS.ProcessEnv, spawnIt: SpawnService): { exited: () => number | null; kill: () => void } {
+  const child = spawnIt(process.execPath, [bin, 'run', '--quiet'], {
+    cwd: path.dirname(path.dirname(bin)), detached: true, stdio: 'ignore', windowsHide: true, env,
+  });
+  let exitedEarly: number | null = null;
+  child.once('exit', (code) => { exitedEarly = code ?? 1; });
+  child.unref();
+  return { exited: () => exitedEarly, kill: () => { try { child.kill(); } catch { /* gone */ } } };
+}
+
 /** The running service's health, from the port in control.json (else the settings' port). */
 async function healthOf(home: string): Promise<{ port: number; health: Health } | null> {
   const control = readControl(home);
@@ -114,7 +138,17 @@ function describeHealth(h: Health, port: number): string[] {
     `desktop-kit service ${h.version} on ${h.machine.name} (machine ${h.machine.id}), since ${h.startedAt}`,
     `listening on http://${LOOPBACK}:${port}`,
     `lease: ${h.lease.mode}${h.lease.preferred ? ' (this machine is the preferred holder)' : ''}`,
+    // a service from before the code stamps tells nothing of its code: it is the one that needs the restart
+    h.code ? `code: ${describeCode(h.code.host)}` : 'code: not reported (an older service: "stop", then "start", loads the current code)',
   ];
+  const u = h.code?.update;
+  if (u) {
+    const how = u.restart === 'ready' ? 'run "restart" (or use the tray) to load it'
+      : u.restart === 'waiting' ? `restarting when the ${u.jobs} running job${u.jobs === 1 ? '' : 's'} finish${u.jobs === 1 ? 'es' : ''}`
+        : u.restart === 'restarting' ? 'restarting now'
+          : 'this service runs in a window: stop it and run it again';
+    lines.push(`update: newer code on disk (${u.what.join(', ')}) since ${u.since}; ${how}`);
+  }
   for (const [app, l] of Object.entries(h.lease.apps)) {
     const who = l.holds ? 'held by this machine' : l.holder ? `held by ${l.holder.name}` : 'not held';
     lines.push(`  ${app}: ${who}${l.expiresAt ? ` until ${l.expiresAt}` : ''}${l.role ? ` [${l.role}]` : ''}`);
@@ -122,6 +156,7 @@ function describeHealth(h: Health, port: number): string[] {
   lines.push(h.services.length ? 'services:' : 'services: none registered');
   for (const s of h.services) {
     lines.push(`  ${s.name.padEnd(24)} ${(s.kind ?? '?').padEnd(7)} ${(s.app ?? '?').padEnd(18)} ${s.state.padEnd(8)} since ${s.since}${s.error ? `  (${s.error})` : ''}${s.note ? `  note: ${s.note}` : ''}`);
+    if (s.loaded) lines.push(`  ${''.padEnd(24)} loaded: ${describeCode(s.loaded)}`);
   }
   return lines;
 }
@@ -132,6 +167,31 @@ async function reloadRunning(home: string): Promise<boolean> {
   if (!control) return false;
   const r = await call(control.port, 'POST', '/control/reload', control.token, 30_000);
   return r?.status === 200;
+}
+
+/** How long a service that could not restart goes without trying again. */
+const HOLD_AFTER_FAILED_MS = 30 * 60_000;
+
+/** Waits for a service to answer its health route; false when `gone` says the one that was to answer is gone, or the time ran out. */
+async function waitForService(home: string, waitMs: number, gone: () => boolean): Promise<boolean> {
+  const until = Date.now() + waitMs;
+  const step = Math.max(20, Math.min(250, Math.floor(waitMs / 10)));
+  while (Date.now() < until) {
+    await sleep(step);
+    if (await healthOf(home)) return true;
+    if (gone()) return false;
+  }
+  return false;
+}
+
+/** Starts a host; one started again after a failed restart is tried a few times, since the port may still be let go of. */
+async function startWithRetry<T>(again: boolean, start: () => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try { return await start(); } catch (e) {
+      if (!again || i >= 8) throw e;
+      await sleep(500);
+    }
+  }
 }
 
 const pidAlive = (pid: number): boolean => {
@@ -152,35 +212,54 @@ export async function main(argv: string[], o: CliOptions = {}): Promise<number> 
       case 'run': {
         const quiet = argv.includes('--quiet');
         const log = fileLogger(path.join(home, 'logs', 'service.log'), { echo: quiet ? undefined : out });
-        let resolveExit!: (code: number) => void;
-        const exited = new Promise<number>((r) => { resolveExit = r; });
-        const host = await startServiceHost({ home, log, version: kitVersion(), onStopped: () => resolveExit(0), autostart: hostAutostart(bin, env) });
-        const onSignal = () => { host.stop().then(() => resolveExit(0), () => resolveExit(1)); };
-        process.once('SIGINT', onSignal);
-        process.once('SIGTERM', onSignal);
-        process.once('SIGBREAK', onSignal);
-        const code = await exited;
-        process.off('SIGINT', onSignal);
-        process.off('SIGTERM', onSignal);
-        process.off('SIGBREAK', onSignal);
-        return code;
+        const root = o.kitRoot ?? kitRoot();
+        // what this process loaded, stamped once: a host started again in this process still runs this code
+        const version = kitVersion(root);
+        let loadedKit: CodeStamp | undefined;
+        try { loadedKit = stampKit(root); } catch { /* not built just now: the kit is not watched */ }
+        let holdUpdatesUntil: number | undefined;
+        for (let round = 0; ; round++) {
+          let resolveExit!: (code: number | 'restart') => void;
+          const exited = new Promise<number | 'restart'>((r) => { resolveExit = r; });
+          const host = await startWithRetry(round > 0, () => startServiceHost({
+            home, log, version, kitRoot: root, ...(loadedKit ? { loadedKit } : {}), ...(holdUpdatesUntil ? { holdUpdatesUntil } : {}),
+            onStopped: () => resolveExit(0), autostart: hostAutostart(bin, env),
+            // only a service in the background restarts itself: one in a window is the user's to stop and run again
+            ...(quiet ? { onRestart: () => resolveExit('restart') } : {}),
+            ...(o.host ?? {}),
+          }));
+          const onSignal = () => { host.stop().then(() => resolveExit(0), () => resolveExit(1)); };
+          process.once('SIGINT', onSignal);
+          process.once('SIGTERM', onSignal);
+          process.once('SIGBREAK', onSignal);
+          const result = await exited;
+          process.off('SIGINT', onSignal);
+          process.off('SIGTERM', onSignal);
+          process.off('SIGBREAK', onSignal);
+          if (result !== 'restart') return result;
+          // everything has stopped and the port is free: the successor runs the code on disk
+          if (!fs.existsSync(bin)) { log.error(`the restart cannot start ${bin}: it is missing; this service goes on with the code it has`); holdUpdatesUntil = Date.now() + HOLD_AFTER_FAILED_MS; continue; }
+          const successor = spawnService(bin, env, o.spawn ?? spawn);
+          if (await waitForService(home, o.successorWaitMs ?? 20_000, () => successor.exited() !== null)) {
+            log.info('the restarted service answers; this process ends');
+            return 0;
+          }
+          successor.kill();
+          holdUpdatesUntil = Date.now() + HOLD_AFTER_FAILED_MS;
+          log.error(`the restarted service did not come up (${successor.exited() === null ? 'no answer' : `it ended with ${successor.exited()}`}); this service goes on with the code it has, and tries no restart for 30 minutes`);
+        }
       }
 
       case 'start': {
         const running = await healthOf(home);
         if (running) { out(`already running on ${running.health.machine.name}, port ${running.port}`); return 0; }
         if (!fs.existsSync(bin)) { err(`desktop-kit-service: ${bin} is missing`); return 1; }
-        const child = spawn(process.execPath, [bin, 'run', '--quiet'], {
-          cwd: path.dirname(path.dirname(bin)), detached: true, stdio: 'ignore', windowsHide: true, env,
-        });
-        let exitedEarly: number | null = null;
-        child.once('exit', (code) => { exitedEarly = code ?? 1; });
-        child.unref();
+        const child = spawnService(bin, env, o.spawn ?? spawn);
         for (let i = 0; i < 60; i++) {
           await sleep(250);
           const h = await healthOf(home);
           if (h) { for (const l of describeHealth(h.health, h.port)) out(l); return 0; }
-          if (exitedEarly !== null) break;
+          if (child.exited() !== null) break;
         }
         err(`desktop-kit-service: the service did not come up; the end of ${path.join(home, 'logs', 'service.log')}:`);
         for (const l of tail(path.join(home, 'logs', 'service.log'), 15)) err(`  ${l}`);
@@ -212,6 +291,33 @@ export async function main(argv: string[], o: CliOptions = {}): Promise<number> 
         if (!(await reloadRunning(home))) { out('not running'); return 3; }
         out('reloaded');
         return 0;
+      }
+
+      case 'restart': {
+        const control = readControl(home);
+        const before = control ? await healthOf(home) : null;
+        if (!control || !before) { out('not running'); return 3; }
+        const r = await call(control.port, 'POST', '/control/restart', control.token, 10_000);
+        if (r?.status === 404 || r?.status === 409) {
+          err(r.status === 404
+            ? 'desktop-kit-service: this service is from before restart existed: run "stop", then "start"'
+            : 'desktop-kit-service: this service runs in a window and cannot restart itself: stop it and run it again');
+          return 1;
+        }
+        if (r?.status !== 200) { err('desktop-kit-service: the service did not take the restart'); return 1; }
+        const body = r.body as { restart?: string; jobs?: number };
+        if (body.restart === 'waiting') {
+          out(`restart asked: ${body.jobs ?? 0} job${body.jobs === 1 ? '' : 's'} still running, the service restarts when they finish (no new job starts meanwhile)`);
+          return 0;
+        }
+        for (let i = 0; i < 120; i++) {
+          await sleep(250);
+          const h = await healthOf(home);
+          if (h && h.health.startedAt !== before.health.startedAt) { out('restarted'); for (const l of describeHealth(h.health, h.port)) out(l); return 0; }
+        }
+        err(`desktop-kit-service: the service did not come back within 30 s; the end of ${path.join(home, 'logs', 'service.log')}:`);
+        for (const l of tail(path.join(home, 'logs', 'service.log'), 15)) err(`  ${l}`);
+        return 1;
       }
 
       case 'services': return await servicesCommand(home, sub, rest, out, err);

@@ -10,12 +10,21 @@ import { failClosed, leaseFromSetting, type Lease, type LeaseHolder, type LeaseR
 import { fileLogger, publicMessage, type Logger } from './log';
 import { checkRequest, corsHeaders, preflightHeaders } from './origins';
 import { CONTROL_FILE, NAME, isOn, loadSettings, serviceHome, type ServiceKind, type ServiceSettings } from './profile';
-import { Tray, readJsonBody, type TrayOptions } from './tray';
+import { Tray, readJsonBody, type TrayOptions, type TrayUpdate } from './tray';
+import { codeInfo, describeCode, stampKit, stampModule, type CodeInfo, type CodeStamp } from './update';
 
 // The service host: one Node process on 127.0.0.1 that runs the services an app registered and the switch has on.
 // A service that is off is never imported, let alone started. A local service starts as soon as it is on; a leased one
 // only while this machine holds its app's lease, and it is stopped when the lease goes. Its routes are mounted at
 // /services/<name>/; GET /health tells a page which machine this is, what runs and who holds each lease.
+//
+// DK.SERVICE.RELOAD-ON-UPDATE: the host stamps its own code (the kit's built files, version and commit) and each app
+// module it loads. Every minute it stamps them again; a stamp that differs, and stays the same for a while (a build
+// writes files for a while), is an update. The fix is a restart of the whole process, never a reload of one module:
+// Node keeps every module a loaded file imports, so a thin loader's real code, or the host's own dist, cannot be
+// loaded again in the same process. The restart waits until no job runs (a job is never cut off, and the next one is
+// not started in a gap); after a while a waiting update also holds the next jobs, so a service that always has a job
+// running still gets its update. `onRestart` is what starts the successor; a host without it never restarts itself.
 
 export type ServiceState = 'off' | 'waiting' | 'starting' | 'running' | 'stopping' | 'failed';
 
@@ -59,7 +68,31 @@ export interface ServiceHostOptions {
    * case never touches the Startup folder.
    */
   autostart?: AutostartControl;
+  /** The kit's folder (package.json, dist): its built code is watched for an update. Absent: the kit's own code is not watched. */
+  kitRoot?: string;
+  /** The stamp of the kit's code as this process loaded it (taken once when the process started; default: stamped now). */
+  loadedKit?: CodeStamp;
+  /** How often the code on disk is looked at (default 1 minute; 0: never). */
+  updateCheckMs?: number;
+  /** A change must be the same this long before it counts (default 30 s: a build writes dist for a while). */
+  updateSettleMs?: number;
+  /** Restart by itself once an update is there and no job runs (default true; false: only the tray's or the CLI's request restarts). */
+  autoRestart?: boolean;
+  /** After this long an update waits, an automatic restart also holds the next jobs, so it can come (default 10 minutes). */
+  updateDrainMs?: number;
+  /** No automatic restart, and no holding of jobs for one, until this moment (ms since the epoch): a successor that did not come up. */
+  holdUpdatesUntil?: number;
+  /**
+   * Called once a restart has stopped everything, to start the successor (`run --quiet` spawns a new process there and
+   * exits). Absent: this host cannot restart itself, so the tray offers no restart and the CLI's restart is refused.
+   */
+  onRestart?: () => void;
+  /** How an app module's code is stamped (tests; default stampModule). */
+  stampModule?: (file: string) => CodeStamp;
 }
+
+/** Where a restart for an update stands: `manual`: it is not offered (the host has no onRestart). */
+export type RestartState = 'ready' | 'waiting' | 'restarting' | 'manual';
 
 export interface HealthLease {
   holds: boolean;
@@ -79,6 +112,16 @@ export interface HealthService {
   error?: string;
   /** The note the running service set with ctx.status(): redacted, without this PC's folders. */
   note?: string;
+  /** The code of its module as it was when the host loaded it (version, commit, newest file time), none for a service defined in process. */
+  loaded?: CodeInfo;
+}
+
+/** What the host runs and whether the disk holds newer code. */
+export interface HealthCode {
+  /** The kit's own code as this process loaded it. */
+  host: CodeInfo;
+  /** There when a changed host or module file is on disk: what changed (`desktop-kit` or a service's name), and where the restart stands. */
+  update?: { since: string; what: string[]; restart: RestartState; jobs: number };
 }
 
 /** The health route's answer. Holds no settings, no module paths, no origins and no token. */
@@ -88,6 +131,7 @@ export interface Health {
   version: string;
   machine: LeaseHolder;
   startedAt: string;
+  code: HealthCode;
   /**
    * The lease of each app with a leased service on here (and of the app the request asked about). `preferred`: this
    * machine is the shared lease's preferred holder.
@@ -108,6 +152,8 @@ export interface ServiceHost {
   /** Reads the settings again: services switched on start, those switched off stop, a failed one is tried again. */
   reload(): Promise<void>;
   stop(): Promise<void>;
+  /** Looks at the code on disk now (the host does it every `updateCheckMs`); a change counts once it has stayed the same for `updateSettleMs`. */
+  checkUpdate(): void;
   /** Settles once the host has stopped. */
   readonly stopped: Promise<void>;
   /** The tray (its status and views; the cases click it). */
@@ -123,6 +169,8 @@ interface Slot {
   name: string;
   def?: ServiceDefinition;
   module?: string;
+  /** The module's code as stamped just before it was imported. */
+  loaded?: CodeStamp;
   state: ServiceState;
   since: number;
   error?: string;
@@ -182,6 +230,14 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   const dailyCheckMs = o.dailyCheckMs ?? 30_000;
   const leasedEveryMinMs = o.leasedEveryMinMs ?? 60_000;
   const importModule = o.importModule ?? importFile;
+  const updateCheckMs = o.updateCheckMs ?? 60_000;
+  const updateSettleMs = o.updateSettleMs ?? 30_000;
+  const updateDrainMs = o.updateDrainMs ?? 10 * 60_000;
+  const autoRestart = o.autoRestart ?? true;
+  const stampOfModule = o.stampModule ?? stampModule;
+  // the kit's own code as this process loaded it: given by the process that started it, else stamped now
+  let loadedKit = o.loadedKit;
+  if (!loadedKit && o.kitRoot) { try { loadedKit = stampKit(o.kitRoot); } catch { /* not built just now: the kit is not watched */ } }
 
   let settings: ServiceSettings = loadSettings(home, (m) => log.warn(m));
   const machine = settings.machine;
@@ -209,8 +265,121 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     get: () => false,
     set: () => { throw new Error('this host has no autostart'); },
   };
-  const tray = new Tray({ autostart, ...(o.tray || {}), home, log: log.child('tray') });
+  const tray = new Tray({
+    autostart, ...(o.tray || {}), home, log: log.child('tray'),
+    // "Restart to update" is offered only by a host that can start its own successor
+    ...(o.onRestart ? { restart: () => { requestRestart('tray'); } } : {}),
+  });
   const trayOn = o.tray !== false;
+
+  // DK.SERVICE.RELOAD-ON-UPDATE: work in flight, and where an update stands
+  /** Jobs of every() and daily() (local and leased), requests to a service's routes and ctx.work(), running now. */
+  let running = 0;
+  let restarting = false;
+  /** Who asked for a restart: from then on no job starts, and the restart follows the last one running. */
+  let restartAsked: 'tray' | 'cli' | undefined;
+  /** A change on disk that has stayed the same for the settle time: the host runs older code than the disk holds. */
+  let update: { since: number; what: string[] } | undefined;
+  /** The change seen last and when it was first seen (not yet settled). */
+  let candidate: { signature: string; at: number } | undefined;
+  let updateTimer: NodeJS.Timeout | undefined;
+
+  /** An automatic restart is on: this host can restart, it is switched on and no failed successor holds it off. */
+  const autoOn = (): boolean => autoRestart && o.onRestart !== undefined && now().getTime() >= (o.holdUpdatesUntil ?? 0);
+  /**
+   * No job starts: a restart is under way or asked, or an update has waited the drain time for a gap between jobs (the
+   * next job then waits for the restart, which runs the job in the successor). The daily day is left unmarked and a
+   * leased slot unclaimed, so the successor runs both.
+   */
+  const holdingJobs = (): boolean =>
+    restarting || restartAsked !== undefined || (update !== undefined && autoOn() && now().getTime() - update.since >= updateDrainMs);
+  /** Starts counting a job; false: no job starts now. Call it before the first await of the job. */
+  const begin = (): boolean => {
+    if (holdingJobs()) return false;
+    running++;
+    return true;
+  };
+  const end = () => {
+    running--;
+    setImmediate(() => maybeRestart());
+  };
+  /** The update the tray shows: the entry only on a host that can restart. */
+  const trayUpdate = (): TrayUpdate | undefined => {
+    if (!o.onRestart) return undefined;
+    if (restarting) return { state: 'restarting' };
+    if (restartAsked !== undefined) return { state: 'waiting' };
+    return update ? { state: 'ready' } : undefined;
+  };
+  const showUpdate = () => { tray.setUpdate(trayUpdate()); };
+  /** Restarts now when one is asked (or due) and nothing runs; else leaves it to the end of the last job. */
+  const maybeRestart = () => {
+    if (restarting || stopping || !o.onRestart) return;
+    if (restartAsked === undefined && !(update !== undefined && autoOn())) return;
+    showUpdate();
+    if (running > 0 || tray.busy() > 0) return;
+    restarting = true;
+    showUpdate();
+    log.info(`restarting to load ${update ? update.what.join(', ') : 'the code on disk'}`);
+    stop().then(() => o.onRestart?.(), (err) => log.error('could not stop for the restart', err));
+  };
+  /** The tray's or the CLI's request. Undefined: this host cannot restart itself. */
+  const requestRestart = (by: 'tray' | 'cli'): 'restarting' | 'waiting' | undefined => {
+    if (!o.onRestart || stopping) return undefined;
+    if (restartAsked === undefined) {
+      restartAsked = by;
+      log.info(`a restart was asked from the ${by === 'tray' ? 'tray' : 'command line'}${running ? `; ${running} running, it follows the last one` : ''}`);
+    }
+    showUpdate();
+    setImmediate(() => maybeRestart());
+    return restarting || (running === 0 && tray.busy() === 0) ? 'restarting' : 'waiting';
+  };
+
+  const stampQuietly = (file: string): CodeStamp | undefined => { try { return stampOfModule(file); } catch { return undefined; } };
+  /**
+   * Stamps the kit and each loaded module again and compares them with what was loaded. A change must show the same for
+   * `updateSettleMs` before it counts (a build writes files for a while); one that changes again starts the wait over;
+   * one that goes back to what is loaded is no update. A kit being rebuilt (dist/service/cli.js not there) or a module
+   * file that is gone for a moment is no answer: the next look decides.
+   */
+  const checkUpdate = () => {
+    if (stopping || restarting) return;
+    const at = now().getTime();
+    const found: Array<{ name: string; key: string }> = [];
+    if (o.kitRoot && loadedKit) {
+      try {
+        const k = stampKit(o.kitRoot);
+        if (k.key !== loadedKit.key) found.push({ name: 'desktop-kit', key: k.key });
+      } catch { return; }
+    }
+    for (const slot of slots.values()) {
+      if (!slot.loaded || !slot.module) continue;
+      const m = stampQuietly(slot.module);
+      if (m && m.key !== slot.loaded.key) found.push({ name: slot.name, key: m.key });
+    }
+    if (!found.length) {
+      if (candidate || update) {
+        candidate = undefined;
+        update = undefined;
+        log.info('the code on disk is the code loaded again');
+        showUpdate();
+      }
+      return;
+    }
+    const signature = found.map((f) => `${f.name}:${f.key}`).join(',');
+    let cand = candidate;
+    if (cand?.signature !== signature) {
+      cand = { signature, at };
+      candidate = cand;
+      // a change after one had settled: it settles again before a restart is offered or made for it
+      if (update) { update = undefined; showUpdate(); }
+    }
+    if (!update && at - cand.at >= updateSettleMs) {
+      update = { since: at, what: found.map((f) => f.name) };
+      log.info(`the code on disk is newer than the code loaded (${update.what.join(', ')})${o.onRestart ? '' : '; restart the service to load it'}`);
+      showUpdate();
+    }
+    maybeRestart();
+  };
 
   let queue: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -294,6 +463,11 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       tray: tray.forService(def.app, def.name, autostart),
       setCount: (n) => { tray.setCount(def.app, def.name, n); },
       addCount: (n) => { tray.addCount(def.app, def.name, n); },
+      async work(fn) {
+        // always runs (it is work the service decided on); the restart waits for it
+        running++;
+        try { return await fn(); } finally { end(); }
+      },
       every(ms, job, options) {
         if (!Number.isFinite(ms) || ms < 1000) throw new Error('desktop-kit/service: every() runs at most once a second');
         if (leased && ms < leasedEveryMinMs) {
@@ -305,8 +479,10 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
           const run = async () => {
             // the tray menu's Pause timed jobs, or the app quit, skips the app's runs until it is unchecked or opened
             if (busy || signal.aborted || tray.held(def.app)) return;
+            // a restart for an update is asked, or overdue: the next run is the successor's
+            if (!begin()) return;
             busy = true;
-            try { await job(signal); } catch (err) { slog.error('a timed job failed', err); } finally { busy = false; }
+            try { await job(signal); } catch (err) { slog.error('a timed job failed', err); } finally { busy = false; end(); }
           };
           track(setInterval(() => { void run(); }, ms));
           return;
@@ -321,6 +497,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
           const t = now().getTime();
           later(Math.floor(t / ms) * ms + ms - t + offset);
           if (busy || !lease.state(def.app).holds || tray.held(def.app)) return;
+          // counted before the claim: a restart waits for a run that is claimed, and a held run is not claimed (the successor claims it)
+          if (!begin()) return;
           busy = true;
           try {
             const runSlot = new Date(Math.floor(t / ms) * ms).toISOString().replace(/:/g, '');
@@ -330,6 +508,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
             await finish(runJob, runSlot, ok);
           } finally {
             busy = false;
+            end();
           }
         };
         const later = (delay: number) => {
@@ -352,6 +531,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
           const day = dueDay(now(), at, last[jobName]);
           // paused or quit from the tray: the day stays unmarked, so it runs on the first check after it ends
           if (!day || tray.held(def.app)) return;
+          // a restart for an update is asked, or overdue: the day stays unmarked, so the successor runs it
+          if (!begin()) return;
           busy = true;
           try {
             if (leased) {
@@ -383,6 +564,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
             slog.error(`${jobName} failed`, err);
           } finally {
             busy = false;
+            end();
           }
         };
         track(setTimeout(() => { void check(); }, Math.min(1000, dailyCheckMs)));
@@ -452,8 +634,12 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       }
       if (!slot.def) {
         try {
+          // stamped before the import: a file written while it loads then shows as a change at the next look
+          const file = settings.services[name]?.module;
+          slot.loaded = file && !inline.has(name) ? stampQuietly(file) : undefined;
           slot.def = await loadDefinition(name);
-          slot.module = settings.services[name]?.module;
+          slot.module = file;
+          if (slot.loaded) log.info(`loaded ${name}: ${describeCode(codeInfo(slot.loaded))}`);
         } catch (err) {
           setState(slot, 'failed', publicMessage(err));
           log.error(`${name} could not be loaded`, err);
@@ -515,6 +701,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     ...(s.role ? { role: s.role } : {}),
   });
 
+  const hostCode: CodeInfo = loadedKit ? codeInfo(loadedKit) : { version };
+
   const health = (app?: string): Health => {
     const apps: Record<string, HealthLease> = {};
     for (const a of [...leasedApps].sort()) apps[a] = viewLease(lease.state(a));
@@ -527,14 +715,20 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       if (kind) out.kind = kind;
       if (s.error) out.error = s.error;
       if (s.note) out.note = s.note;
+      if (s.loaded) out.loaded = codeInfo(s.loaded);
       return out;
     });
+    const restart: RestartState = !o.onRestart ? 'manual' : restarting ? 'restarting' : restartAsked ? 'waiting' : 'ready';
     const h: Health = {
       ok: true,
       service: 'desktop-kit-service',
       version,
       machine: { id: machine.id, name: machine.name },
       startedAt: startedAt.toISOString(),
+      code: {
+        host: hostCode,
+        ...(update ? { update: { since: new Date(update.since).toISOString(), what: update.what, restart, jobs: running } } : {}),
+      },
       lease: { mode: lease.mode, ...(lease.preferred ? { preferred: true } : {}), apps },
       services,
     };
@@ -558,6 +752,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   let stopPromise: Promise<void> | undefined;
   const stop = (): Promise<void> => {
     stopPromise ??= (async () => {
+      clearInterval(updateTimer);
       await enqueue(async () => {
         stopping = true;
         unsubscribe();
@@ -596,12 +791,20 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       sendJson(res, 200, { ok: true, services: health().services });
       return;
     }
+    if (url.pathname === '/control/restart') {
+      // stops no job: a restart waits for the jobs that run, and holds the next ones
+      const r = requestRestart('cli');
+      if (!r) { sendJson(res, 409, { error: 'This service cannot restart itself' }); return; }
+      sendJson(res, 200, { ok: true, restart: r, jobs: running });
+      return;
+    }
     sendJson(res, 404, { error: 'Not found' });
   };
 
   const serviceRoute = (req: http.IncomingMessage, res: http.ServerResponse, name: string, rest: string, url: URL, cors: Record<string, string>) => {
     const slot = slots.get(name);
     if (!slot) { sendJson(res, 404, { error: 'No such service' }, cors); return; }
+    if (restarting) { sendJson(res, 503, { error: 'Service restarting', state: 'restarting' }, cors); return; }
     if (slot.state !== 'running') { sendJson(res, 503, { error: 'Service not running', state: slot.state }, cors); return; }
     const handler = slot.running?.http;
     if (!handler) { sendJson(res, 404, { error: 'Not found' }, cors); return; }
@@ -609,6 +812,9 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     req.url = `${rest || '/'}${url.search}`;
+    // a request in flight is work: a restart waits for its answer to end
+    running++;
+    res.once('close', end);
     let finished = false;
     const done = (err?: unknown) => {
       if (finished) return;
@@ -701,6 +907,11 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   subscribe();
   await enqueue(reconcile);
   log.info(`listening on http://${LOOPBACK}:${port} as ${machine.name}, lease ${lease.mode}`);
+  log.info(`code: host ${describeCode(hostCode)}`);
+  if (updateCheckMs > 0) {
+    updateTimer = setInterval(checkUpdate, updateCheckMs);
+    updateTimer.unref();
+  }
 
   return {
     home,
@@ -711,6 +922,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     stateOf: (name) => slots.get(name)?.state,
     reload,
     stop,
+    checkUpdate,
     stopped,
     tray,
   };

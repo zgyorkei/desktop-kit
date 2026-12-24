@@ -41,9 +41,9 @@ var importMetaUrl = /* @__PURE__ */ getImportMetaUrl();
 
 // src/service/cli.ts
 var import_node_child_process3 = require("child_process");
-var import_node_fs8 = __toESM(require("fs"), 1);
+var import_node_fs9 = __toESM(require("fs"), 1);
 var import_node_http2 = __toESM(require("http"), 1);
-var import_node_path8 = __toESM(require("path"), 1);
+var import_node_path9 = __toESM(require("path"), 1);
 var import_node_url5 = require("url");
 
 // src/service/autostart.ts
@@ -590,10 +590,10 @@ function dueDay(now, at, lastDay) {
 }
 
 // src/service/host.ts
-var import_node_crypto4 = require("crypto");
-var import_node_fs7 = __toESM(require("fs"), 1);
+var import_node_crypto5 = require("crypto");
+var import_node_fs8 = __toESM(require("fs"), 1);
 var import_node_http = __toESM(require("http"), 1);
-var import_node_path7 = __toESM(require("path"), 1);
+var import_node_path8 = __toESM(require("path"), 1);
 var import_node_url4 = require("url");
 
 // src/service/lease.ts
@@ -1410,18 +1410,22 @@ var trayCount = (s) => whole(s.page) + Object.values(s.services).reduce((a, n) =
 var trayLabel = (count) => count < 1 ? "" : count > 99 ? "99+" : String(Math.floor(count));
 var cut = (text2, max) => text2.length <= max ? text2 : `${text2.slice(0, max - 3)}...`;
 var trayStatusText = (text2) => text2.replace(new RegExp("\\p{Cc}+", "gu"), " ").replace(/\s+/g, " ").trim().slice(0, STATUS_MAX);
-function trayTip(name, s, status) {
+function trayTip(name, s, status, update) {
   const n = trayCount(s);
   const pending = whole(s.pending);
   const line = s.status ? s.status : `${n} new${n ? "" : " (none)"}`;
+  const note = update ? updateTip(update) : "";
   return cut(
     `${name}: ${line}${pending ? `, ${pending} changes waiting` : ""}${s.paused ? " (timed jobs paused)" : ""}${s.quit ? " (quit)" : ""}${status && !s.quit ? ` - ${status}` : ""}`,
-    TIP_MAX
-  );
+    TIP_MAX - note.length
+  ) + note;
 }
 var menuText = (text2) => cut(text2, TITLE_MAX).replace(/&/g, "&&");
 var SERVICE_ENTRY_MAX = 12;
-function trayMenu(name, s, entries = {}, autostart = false) {
+var UPDATE_ID = "update";
+var updateEntry = (u) => u.state === "ready" ? { id: UPDATE_ID, text: "Restart to update", bold: true } : { id: UPDATE_ID, text: u.state === "waiting" ? "Restarting when the running jobs finish..." : "Restarting...", disabled: true };
+var updateTip = (u) => u.state === "ready" ? " - update ready" : u.state === "waiting" ? " - update waits for jobs" : " - restarting";
+function trayMenu(name, s, entries = {}, autostart = false, update) {
   const pending = whole(s.pending);
   const items = [];
   const placed = /* @__PURE__ */ new Set();
@@ -1459,20 +1463,24 @@ function trayMenu(name, s, entries = {}, autostart = false) {
     else if (entry === "hide") add({ id: "hide", text: "Hide this icon until next close" });
     else if (entry === "quit") add({ id: "quit", text: "Quit" });
   }
+  if (update) {
+    items.push({ sep: true });
+    items.push(updateEntry(update));
+  }
   return items.filter((item, i) => !item.sep || i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep));
 }
 var trayName = (app, conf) => conf.name?.trim() || app;
-function trayView(app, conf, s, hidden, entries = {}, status, autostart = false) {
+function trayView(app, conf, s, hidden, entries = {}, status, autostart = false, update) {
   const name = trayName(app, conf);
   return {
     app,
-    tip: trayTip(name, s, status),
+    tip: trayTip(name, s, status, update),
     label: trayLabel(trayCount(s)),
     visible: !hidden,
     ...conf.icon ? { icon: conf.icon } : {},
     ...conf.color ? { color: conf.color } : {},
     letter: (name.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase(),
-    menu: trayMenu(name, s, entries, autostart)
+    menu: trayMenu(name, s, entries, autostart, update)
   };
 }
 function asciiJson(v) {
@@ -1697,6 +1705,9 @@ var Tray = class {
   warnedLauncher = false;
   launcher;
   platform;
+  update;
+  /** Clicks on a service's entry that have not finished: work the host lets end before it restarts. */
+  clicking = 0;
   /** Takes the tray setting (at the start and on each reload): the host starts, follows or ends with it. */
   configure(setting) {
     const next = setting ?? { on: false, apps: {} };
@@ -1721,6 +1732,20 @@ var Tray = class {
       return;
     }
     this.renderAll();
+  }
+  /** Shows (or, with undefined, clears) the update note on every icon: the tooltip's ending and the menu's last entry. */
+  setUpdate(update) {
+    if (update === void 0 ? this.update === void 0 : this.update?.state === update.state) return;
+    this.update = update;
+    this.renderAll();
+  }
+  /** Whether the menu offers "Restart to update" (the host can restart itself). */
+  get canRestart() {
+    return this.o.restart !== void 0;
+  }
+  /** Clicks on a service's entry still being handled (a click may start work the host must not cut off). */
+  busy() {
+    return this.clicking;
   }
   /** Whether the tray has an icon for this app (the switch on, the app named in the setting). */
   enabled(app) {
@@ -1889,6 +1914,10 @@ var Tray = class {
       await this.serviceClick(app, id.slice("svc:".length));
       return;
     }
+    if (id === UPDATE_ID) {
+      if (this.update?.state === "ready") this.o.restart?.();
+      return;
+    }
     if (id === "open" || id === "pending" || id.startsWith("action:")) this.unquit(app, "opened from the tray");
     if (id === "open" || id === "pending") {
       await this.launch(app, conf);
@@ -1955,7 +1984,7 @@ var Tray = class {
       if (b.entries.length) entries[service] = b.entries;
       if (b.status) statuses.push(b.status);
     }
-    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join("; ") || void 0, s.menu?.includes("autostart") ? this.autostartIsOn() : false);
+    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join("; ") || void 0, s.menu?.includes("autostart") ? this.autostartIsOn() : false, this.update);
   }
   async stop() {
     this.stopped = true;
@@ -1996,10 +2025,13 @@ var Tray = class {
     const entry = rest.slice(i + 1);
     const b = i > 0 ? this.svc.get(app)?.get(service) : void 0;
     if (!b?.click || !b.entries.some((e) => "id" in e && e.id === entry)) return;
+    this.clicking++;
     try {
       await b.click(entry);
     } catch (err) {
       this.o.log.error(`${service}: the tray entry ${entry} failed`, err);
+    } finally {
+      this.clicking--;
     }
   }
   quitApp(app, service) {
@@ -2213,6 +2245,152 @@ async function readJsonBody(req, max = 16 * 1024) {
   }
 }
 
+// src/service/update.ts
+var import_node_crypto4 = require("crypto");
+var import_node_fs7 = __toESM(require("fs"), 1);
+var import_node_path7 = __toESM(require("path"), 1);
+var BUILT = /\.(?:[cm]?js)$/;
+var APP_CODE = /\.(?:[cm]?[jt]s)$/;
+var NOT_CODE = /(?:\.test\.|\.spec\.|\.d\.[cm]?ts$)/;
+var SKIP_FOLDERS = /* @__PURE__ */ new Set(["node_modules", ".git", "coverage"]);
+var MAX_FILES = 600;
+var MAX_UP = 12;
+function walk(root, dir, depth, accept, out) {
+  let entries;
+  try {
+    entries = import_node_fs7.default.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  for (const e of entries) {
+    if (out.length >= MAX_FILES) return;
+    const full = import_node_path7.default.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (depth > 0 && !SKIP_FOLDERS.has(e.name)) walk(root, full, depth - 1, accept, out);
+    } else if (e.isFile() && accept.test(e.name) && !NOT_CODE.test(e.name)) {
+      try {
+        const st = import_node_fs7.default.statSync(full);
+        out.push({ rel: import_node_path7.default.relative(root, full).replace(/\\/g, "/"), size: st.size, mtimeMs: st.mtimeMs });
+      } catch {
+      }
+    }
+  }
+}
+function gitRootOf(from) {
+  let dir = import_node_path7.default.resolve(from);
+  for (let i = 0; i < MAX_UP; i++) {
+    if (import_node_fs7.default.existsSync(import_node_path7.default.join(dir, ".git"))) return dir;
+    const up = import_node_path7.default.dirname(dir);
+    if (up === dir) return void 0;
+    dir = up;
+  }
+  return void 0;
+}
+var SHA = /^[0-9a-f]{40}$/;
+var readText = (file) => {
+  try {
+    return import_node_fs7.default.readFileSync(file, "utf8");
+  } catch {
+    return void 0;
+  }
+};
+function commitOf(from) {
+  const root = gitRootOf(from);
+  if (!root) return void 0;
+  let gitDir = import_node_path7.default.join(root, ".git");
+  try {
+    if (import_node_fs7.default.statSync(gitDir).isFile()) {
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(readText(gitDir) ?? "");
+      if (!m) return void 0;
+      gitDir = import_node_path7.default.resolve(root, m[1]);
+    }
+  } catch {
+    return void 0;
+  }
+  const head = (readText(import_node_path7.default.join(gitDir, "HEAD")) ?? "").trim();
+  if (SHA.test(head)) return head;
+  const ref = /^ref:\s*(\S+)$/.exec(head)?.[1];
+  if (!ref) return void 0;
+  const common = (readText(import_node_path7.default.join(gitDir, "commondir")) ?? "").trim();
+  const dirs = [gitDir, ...common ? [import_node_path7.default.resolve(gitDir, common)] : []];
+  for (const d of dirs) {
+    const v = (readText(import_node_path7.default.join(d, ref)) ?? "").trim();
+    if (SHA.test(v)) return v;
+  }
+  for (const d of dirs) {
+    for (const line of (readText(import_node_path7.default.join(d, "packed-refs")) ?? "").split(/\r?\n/)) {
+      const m = /^([0-9a-f]{40}) (\S+)$/.exec(line);
+      if (m && m[2] === ref) return m[1];
+    }
+  }
+  return void 0;
+}
+function versionOf(from) {
+  const stop = gitRootOf(from);
+  let dir = import_node_path7.default.resolve(from);
+  for (let i = 0; i < MAX_UP; i++) {
+    const text2 = readText(import_node_path7.default.join(dir, "package.json"));
+    if (text2 !== void 0) {
+      try {
+        const v = JSON.parse(text2).version;
+        if (typeof v === "string" && v) return v;
+      } catch {
+      }
+    }
+    const up = import_node_path7.default.dirname(dir);
+    if (up === dir || dir === stop) return void 0;
+    dir = up;
+  }
+  return void 0;
+}
+function stampOf(files, version, commit) {
+  const h = (0, import_node_crypto4.createHash)("sha1");
+  for (const f of files) h.update(`${f.rel}\0${f.size}\0${Math.round(f.mtimeMs)}
+`);
+  h.update(`v=${version ?? ""}
+c=${commit ?? ""}`);
+  const newest = files.reduce((n, f) => Math.max(n, f.mtimeMs), 0);
+  return { key: h.digest("hex"), ...version ? { version } : {}, ...commit ? { commit } : {}, fileTime: new Date(newest).toISOString() };
+}
+function stampKit(root) {
+  if (!import_node_fs7.default.existsSync(import_node_path7.default.join(root, "dist", "service", "cli.js"))) throw new Error("the kit is not built");
+  const files = [];
+  walk(root, import_node_path7.default.join(root, "dist"), 4, BUILT, files);
+  walk(root, import_node_path7.default.join(root, "bin"), 0, /^desktop-kit-service\.mjs$/, files);
+  let version;
+  try {
+    version = JSON.parse(import_node_fs7.default.readFileSync(import_node_path7.default.join(root, "package.json"), "utf8")).version;
+  } catch {
+  }
+  return stampOf(files, version, commitOf(root));
+}
+function stampModule(file) {
+  const abs = import_node_path7.default.resolve(file);
+  import_node_fs7.default.statSync(abs);
+  const dir = import_node_path7.default.dirname(abs);
+  const files = [];
+  walk(dir, dir, 3, APP_CODE, files);
+  if (!files.some((f) => f.rel === import_node_path7.default.basename(abs))) {
+    const st = import_node_fs7.default.statSync(abs);
+    files.push({ rel: import_node_path7.default.basename(abs), size: st.size, mtimeMs: st.mtimeMs });
+  }
+  return stampOf(files, versionOf(dir), commitOf(dir));
+}
+var codeInfo = (s) => ({
+  ...s.version ? { version: s.version } : {},
+  ...s.commit ? { commit: s.commit.slice(0, 7) } : {},
+  fileTime: s.fileTime
+});
+function describeCode(c) {
+  const parts = [];
+  if (c.version) parts.push(c.version);
+  if (c.commit) parts.push(`(${c.commit.slice(0, 7)})`);
+  const head = parts.join(" ");
+  const time2 = c.fileTime ? `files of ${c.fileTime.replace(/\.\d+Z$/, "Z")}` : "";
+  return [head, time2].filter(Boolean).join(", ") || "unknown";
+}
+
 // src/service/host.ts
 var CONTROL_HEADER = "x-desktop-kit-control";
 var active = (s) => s.state === "starting" || s.state === "running";
@@ -2231,7 +2409,7 @@ var sameToken = (given, token) => {
   if (typeof given !== "string") return false;
   const a = Buffer.from(given);
   const b = Buffer.from(token);
-  return a.length === b.length && (0, import_node_crypto4.timingSafeEqual)(a, b);
+  return a.length === b.length && (0, import_node_crypto5.timingSafeEqual)(a, b);
 };
 async function withTimeout(p, ms) {
   let t;
@@ -2244,21 +2422,33 @@ async function withTimeout(p, ms) {
   }
 }
 async function importFile(file) {
-  const { mtimeMs } = import_node_fs7.default.statSync(file);
+  const { mtimeMs } = import_node_fs8.default.statSync(file);
   return import(`${(0, import_node_url4.pathToFileURL)(file).href}?v=${Math.round(mtimeMs)}`);
 }
 async function startServiceHost(o = {}) {
   assertNoInspector(o.execArgv, o.nodeOptions);
   const bindHost = o.host ?? LOOPBACK;
   assertLoopbackHost(bindHost);
-  const home = import_node_path7.default.resolve(o.home ?? serviceHome());
-  const log = o.log ?? fileLogger(import_node_path7.default.join(home, "logs", "service.log"));
+  const home = import_node_path8.default.resolve(o.home ?? serviceHome());
+  const log = o.log ?? fileLogger(import_node_path8.default.join(home, "logs", "service.log"));
   const now = o.now ?? (() => /* @__PURE__ */ new Date());
   const version = o.version ?? "0.0.0";
   const stopTimeoutMs = o.stopTimeoutMs ?? 1e4;
   const dailyCheckMs = o.dailyCheckMs ?? 3e4;
   const leasedEveryMinMs = o.leasedEveryMinMs ?? 6e4;
   const importModule = o.importModule ?? importFile;
+  const updateCheckMs = o.updateCheckMs ?? 6e4;
+  const updateSettleMs = o.updateSettleMs ?? 3e4;
+  const updateDrainMs = o.updateDrainMs ?? 10 * 6e4;
+  const autoRestart = o.autoRestart ?? true;
+  const stampOfModule = o.stampModule ?? stampModule;
+  let loadedKit = o.loadedKit;
+  if (!loadedKit && o.kitRoot) {
+    try {
+      loadedKit = stampKit(o.kitRoot);
+    } catch {
+    }
+  }
   let settings = loadSettings(home, (m) => log.warn(m));
   const machine = settings.machine;
   const inline = /* @__PURE__ */ new Map();
@@ -2267,7 +2457,7 @@ async function startServiceHost(o = {}) {
     if (inline.has(d.name)) throw new Error(`desktop-kit/service: two definitions are named ${d.name}`);
     inline.set(d.name, d);
   }
-  const leaseContext = { machine, log: log.child("lease"), dataDir: import_node_path7.default.join(home, "lease") };
+  const leaseContext = { machine, log: log.child("lease"), dataDir: import_node_path8.default.join(home, "lease") };
   let leaseSetting = JSON.stringify(settings.lease);
   let lease = failClosed(o.lease ?? await leaseFromSetting(settings.lease, leaseContext), log);
   let unsubscribe = () => {
@@ -2275,7 +2465,7 @@ async function startServiceHost(o = {}) {
   let leasedApps = /* @__PURE__ */ new Set();
   const slots = /* @__PURE__ */ new Map();
   const startedAt = now();
-  const token = (0, import_node_crypto4.randomBytes)(32).toString("base64url");
+  const token = (0, import_node_crypto5.randomBytes)(32).toString("base64url");
   let port = 0;
   let stopping = false;
   const autostart = o.autostart ?? {
@@ -2284,8 +2474,113 @@ async function startServiceHost(o = {}) {
       throw new Error("this host has no autostart");
     }
   };
-  const tray = new Tray({ autostart, ...o.tray || {}, home, log: log.child("tray") });
+  const tray = new Tray({
+    autostart,
+    ...o.tray || {},
+    home,
+    log: log.child("tray"),
+    // "Restart to update" is offered only by a host that can start its own successor
+    ...o.onRestart ? { restart: () => {
+      requestRestart("tray");
+    } } : {}
+  });
   const trayOn = o.tray !== false;
+  let running = 0;
+  let restarting = false;
+  let restartAsked;
+  let update;
+  let candidate;
+  let updateTimer;
+  const autoOn = () => autoRestart && o.onRestart !== void 0 && now().getTime() >= (o.holdUpdatesUntil ?? 0);
+  const holdingJobs = () => restarting || restartAsked !== void 0 || update !== void 0 && autoOn() && now().getTime() - update.since >= updateDrainMs;
+  const begin = () => {
+    if (holdingJobs()) return false;
+    running++;
+    return true;
+  };
+  const end = () => {
+    running--;
+    setImmediate(() => maybeRestart());
+  };
+  const trayUpdate = () => {
+    if (!o.onRestart) return void 0;
+    if (restarting) return { state: "restarting" };
+    if (restartAsked !== void 0) return { state: "waiting" };
+    return update ? { state: "ready" } : void 0;
+  };
+  const showUpdate = () => {
+    tray.setUpdate(trayUpdate());
+  };
+  const maybeRestart = () => {
+    if (restarting || stopping || !o.onRestart) return;
+    if (restartAsked === void 0 && !(update !== void 0 && autoOn())) return;
+    showUpdate();
+    if (running > 0 || tray.busy() > 0) return;
+    restarting = true;
+    showUpdate();
+    log.info(`restarting to load ${update ? update.what.join(", ") : "the code on disk"}`);
+    stop().then(() => o.onRestart?.(), (err) => log.error("could not stop for the restart", err));
+  };
+  const requestRestart = (by) => {
+    if (!o.onRestart || stopping) return void 0;
+    if (restartAsked === void 0) {
+      restartAsked = by;
+      log.info(`a restart was asked from the ${by === "tray" ? "tray" : "command line"}${running ? `; ${running} running, it follows the last one` : ""}`);
+    }
+    showUpdate();
+    setImmediate(() => maybeRestart());
+    return restarting || running === 0 && tray.busy() === 0 ? "restarting" : "waiting";
+  };
+  const stampQuietly = (file) => {
+    try {
+      return stampOfModule(file);
+    } catch {
+      return void 0;
+    }
+  };
+  const checkUpdate = () => {
+    if (stopping || restarting) return;
+    const at = now().getTime();
+    const found = [];
+    if (o.kitRoot && loadedKit) {
+      try {
+        const k = stampKit(o.kitRoot);
+        if (k.key !== loadedKit.key) found.push({ name: "desktop-kit", key: k.key });
+      } catch {
+        return;
+      }
+    }
+    for (const slot of slots.values()) {
+      if (!slot.loaded || !slot.module) continue;
+      const m = stampQuietly(slot.module);
+      if (m && m.key !== slot.loaded.key) found.push({ name: slot.name, key: m.key });
+    }
+    if (!found.length) {
+      if (candidate || update) {
+        candidate = void 0;
+        update = void 0;
+        log.info("the code on disk is the code loaded again");
+        showUpdate();
+      }
+      return;
+    }
+    const signature = found.map((f) => `${f.name}:${f.key}`).join(",");
+    let cand = candidate;
+    if (cand?.signature !== signature) {
+      cand = { signature, at };
+      candidate = cand;
+      if (update) {
+        update = void 0;
+        showUpdate();
+      }
+    }
+    if (!update && at - cand.at >= updateSettleMs) {
+      update = { since: at, what: found.map((f) => f.name) };
+      log.info(`the code on disk is newer than the code loaded (${update.what.join(", ")})${o.onRestart ? "" : "; restart the service to load it"}`);
+      showUpdate();
+    }
+    maybeRestart();
+  };
   let queue = Promise.resolve();
   const enqueue = (fn) => {
     const p = queue.then(fn);
@@ -2309,11 +2604,11 @@ async function startServiceHost(o = {}) {
   };
   const context = (slot, def, signal) => {
     const slog = log.child(def.name);
-    const dataDir = import_node_path7.default.join(home, "data", def.name);
-    import_node_fs7.default.mkdirSync(dataDir, { recursive: true });
-    const appDataDir = import_node_path7.default.join(home, "apps", def.app);
-    import_node_fs7.default.mkdirSync(appDataDir, { recursive: true });
-    const dailyFile = import_node_path7.default.join(dataDir, ".daily.json");
+    const dataDir = import_node_path8.default.join(home, "data", def.name);
+    import_node_fs8.default.mkdirSync(dataDir, { recursive: true });
+    const appDataDir = import_node_path8.default.join(home, "apps", def.app);
+    import_node_fs8.default.mkdirSync(appDataDir, { recursive: true });
+    const dailyFile = import_node_path8.default.join(dataDir, ".daily.json");
     const track = (t) => {
       slot.timers.add(t);
       return t;
@@ -2373,6 +2668,14 @@ async function startServiceHost(o = {}) {
       addCount: (n) => {
         tray.addCount(def.app, def.name, n);
       },
+      async work(fn) {
+        running++;
+        try {
+          return await fn();
+        } finally {
+          end();
+        }
+      },
       every(ms, job, options) {
         if (!Number.isFinite(ms) || ms < 1e3) throw new Error("desktop-kit/service: every() runs at most once a second");
         if (leased && ms < leasedEveryMinMs) {
@@ -2383,6 +2686,7 @@ async function startServiceHost(o = {}) {
         if (!leased) {
           const run = async () => {
             if (busy || signal.aborted || tray.held(def.app)) return;
+            if (!begin()) return;
             busy = true;
             try {
               await job(signal);
@@ -2390,6 +2694,7 @@ async function startServiceHost(o = {}) {
               slog.error("a timed job failed", err);
             } finally {
               busy = false;
+              end();
             }
           };
           track(setInterval(() => {
@@ -2405,6 +2710,7 @@ async function startServiceHost(o = {}) {
           const t = now().getTime();
           later(Math.floor(t / ms) * ms + ms - t + offset);
           if (busy || !lease.state(def.app).holds || tray.held(def.app)) return;
+          if (!begin()) return;
           busy = true;
           try {
             const runSlot = new Date(Math.floor(t / ms) * ms).toISOString().replace(/:/g, "");
@@ -2419,6 +2725,7 @@ async function startServiceHost(o = {}) {
             await finish(runJob, runSlot, ok);
           } finally {
             busy = false;
+            end();
           }
         };
         const later = (delay) => {
@@ -2441,11 +2748,12 @@ async function startServiceHost(o = {}) {
           if (busy || signal.aborted) return;
           let last = {};
           try {
-            last = JSON.parse(import_node_fs7.default.readFileSync(dailyFile, "utf8"));
+            last = JSON.parse(import_node_fs8.default.readFileSync(dailyFile, "utf8"));
           } catch {
           }
           const day = dueDay(now(), at, last[jobName]);
           if (!day || tray.held(def.app)) return;
+          if (!begin()) return;
           busy = true;
           try {
             if (leased) {
@@ -2475,6 +2783,7 @@ async function startServiceHost(o = {}) {
             slog.error(`${jobName} failed`, err);
           } finally {
             busy = false;
+            end();
           }
         };
         track(setTimeout(() => {
@@ -2492,8 +2801,8 @@ async function startServiceHost(o = {}) {
     const abort = new AbortController();
     slot.abort = abort;
     try {
-      const running = await def.start(context(slot, def, abort.signal));
-      slot.running = running ?? {};
+      const running2 = await def.start(context(slot, def, abort.signal));
+      slot.running = running2 ?? {};
       setState(slot, "running");
       log.info(`started ${def.name} (${def.kind}, ${def.app})`);
     } catch (err) {
@@ -2552,8 +2861,11 @@ async function startServiceHost(o = {}) {
       }
       if (!slot.def) {
         try {
+          const file = settings.services[name]?.module;
+          slot.loaded = file && !inline.has(name) ? stampQuietly(file) : void 0;
           slot.def = await loadDefinition(name);
-          slot.module = settings.services[name]?.module;
+          slot.module = file;
+          if (slot.loaded) log.info(`loaded ${name}: ${describeCode(codeInfo(slot.loaded))}`);
         } catch (err) {
           setState(slot, "failed", publicMessage(err));
           log.error(`${name} could not be loaded`, err);
@@ -2611,6 +2923,7 @@ async function startServiceHost(o = {}) {
     ...s.expiresAt !== void 0 ? { expiresAt: new Date(s.expiresAt).toISOString() } : {},
     ...s.role ? { role: s.role } : {}
   });
+  const hostCode = loadedKit ? codeInfo(loadedKit) : { version };
   const health = (app) => {
     const apps = {};
     for (const a of [...leasedApps].sort()) apps[a] = viewLease(lease.state(a));
@@ -2623,14 +2936,20 @@ async function startServiceHost(o = {}) {
       if (kind) out.kind = kind;
       if (s.error) out.error = s.error;
       if (s.note) out.note = s.note;
+      if (s.loaded) out.loaded = codeInfo(s.loaded);
       return out;
     });
+    const restart = !o.onRestart ? "manual" : restarting ? "restarting" : restartAsked ? "waiting" : "ready";
     const h = {
       ok: true,
       service: "desktop-kit-service",
       version,
       machine: { id: machine.id, name: machine.name },
       startedAt: startedAt.toISOString(),
+      code: {
+        host: hostCode,
+        ...update ? { update: { since: new Date(update.since).toISOString(), what: update.what, restart, jobs: running } } : {}
+      },
       lease: { mode: lease.mode, ...lease.preferred ? { preferred: true } : {}, apps },
       services
     };
@@ -2647,7 +2966,7 @@ async function startServiceHost(o = {}) {
     }
     return h;
   };
-  const controlFile = import_node_path7.default.join(home, CONTROL_FILE);
+  const controlFile = import_node_path8.default.join(home, CONTROL_FILE);
   let stoppedResolve;
   const stopped = new Promise((r) => {
     stoppedResolve = r;
@@ -2655,6 +2974,7 @@ async function startServiceHost(o = {}) {
   let stopPromise;
   const stop = () => {
     stopPromise ??= (async () => {
+      clearInterval(updateTimer);
       await enqueue(async () => {
         stopping = true;
         unsubscribe();
@@ -2665,8 +2985,8 @@ async function startServiceHost(o = {}) {
       await lease.close();
       await tray.stop();
       try {
-        const c = JSON.parse(import_node_fs7.default.readFileSync(controlFile, "utf8"));
-        if (c.token === token) import_node_fs7.default.rmSync(controlFile, { force: true });
+        const c = JSON.parse(import_node_fs8.default.readFileSync(controlFile, "utf8"));
+        if (c.token === token) import_node_fs8.default.rmSync(controlFile, { force: true });
       } catch {
       }
       await new Promise((r) => {
@@ -2699,12 +3019,25 @@ async function startServiceHost(o = {}) {
       sendJson(res, 200, { ok: true, services: health().services });
       return;
     }
+    if (url.pathname === "/control/restart") {
+      const r = requestRestart("cli");
+      if (!r) {
+        sendJson(res, 409, { error: "This service cannot restart itself" });
+        return;
+      }
+      sendJson(res, 200, { ok: true, restart: r, jobs: running });
+      return;
+    }
     sendJson(res, 404, { error: "Not found" });
   };
   const serviceRoute = (req, res, name, rest, url, cors) => {
     const slot = slots.get(name);
     if (!slot) {
       sendJson(res, 404, { error: "No such service" }, cors);
+      return;
+    }
+    if (restarting) {
+      sendJson(res, 503, { error: "Service restarting", state: "restarting" }, cors);
       return;
     }
     if (slot.state !== "running") {
@@ -2720,6 +3053,8 @@ async function startServiceHost(o = {}) {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     req.url = `${rest || "/"}${url.search}`;
+    running++;
+    res.once("close", end);
     let finished = false;
     const done = (err) => {
       if (finished) return;
@@ -2851,6 +3186,11 @@ async function startServiceHost(o = {}) {
   subscribe();
   await enqueue(reconcile);
   log.info(`listening on http://${LOOPBACK}:${port} as ${machine.name}, lease ${lease.mode}`);
+  log.info(`code: host ${describeCode(hostCode)}`);
+  if (updateCheckMs > 0) {
+    updateTimer = setInterval(checkUpdate, updateCheckMs);
+    updateTimer.unref();
+  }
   return {
     home,
     get port() {
@@ -2864,13 +3204,14 @@ async function startServiceHost(o = {}) {
     stateOf: (name) => slots.get(name)?.state,
     reload,
     stop,
+    checkUpdate,
     stopped,
     tray
   };
 }
 function readControl(home) {
   try {
-    const c = JSON.parse(import_node_fs7.default.readFileSync(import_node_path7.default.join(home, CONTROL_FILE), "utf8"));
+    const c = JSON.parse(import_node_fs8.default.readFileSync(import_node_path8.default.join(home, CONTROL_FILE), "utf8"));
     if (typeof c.port !== "number" || typeof c.token !== "string" || typeof c.pid !== "number") return null;
     return c;
   } catch {
@@ -2886,6 +3227,7 @@ var USAGE = `desktop-kit-service <command>
   stop                     stops the running service
   status                   which machine, the lease, and each service's state
   reload                   tells the running service to read its settings again
+  restart                  restarts the running service (after the jobs that run) to load updated code
 
   services list
   services add <module> [--on]   registers an app's service (its module's absolute path); off unless --on
@@ -2917,11 +3259,11 @@ var USAGE = `desktop-kit-service <command>
   log [lines]              the end of the log file
   where                    the settings folder
 `;
-var kitRoot = () => import_node_path8.default.resolve(import_node_path8.default.dirname((0, import_node_url5.fileURLToPath)(importMetaUrl)), "..", "..");
+var kitRoot = () => import_node_path9.default.resolve(import_node_path9.default.dirname((0, import_node_url5.fileURLToPath)(importMetaUrl)), "..", "..");
 var defaultBin = serviceBin;
-function kitVersion() {
+function kitVersion(root) {
   try {
-    return JSON.parse(import_node_fs8.default.readFileSync(import_node_path8.default.join(kitRoot(), "package.json"), "utf8")).version ?? "0.0.0";
+    return JSON.parse(import_node_fs9.default.readFileSync(import_node_path9.default.join(root, "package.json"), "utf8")).version ?? "0.0.0";
   } catch {
     return "0.0.0";
   }
@@ -2949,6 +3291,26 @@ function call(port, method, route, token, timeoutMs = 5e3) {
   });
 }
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function spawnService(bin, env, spawnIt) {
+  const child = spawnIt(process.execPath, [bin, "run", "--quiet"], {
+    cwd: import_node_path9.default.dirname(import_node_path9.default.dirname(bin)),
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    env
+  });
+  let exitedEarly = null;
+  child.once("exit", (code) => {
+    exitedEarly = code ?? 1;
+  });
+  child.unref();
+  return { exited: () => exitedEarly, kill: () => {
+    try {
+      child.kill();
+    } catch {
+    }
+  } };
+}
 async function healthOf(home) {
   const control = readControl(home);
   let port = control?.port;
@@ -2967,8 +3329,15 @@ function describeHealth(h, port) {
   const lines = [
     `desktop-kit service ${h.version} on ${h.machine.name} (machine ${h.machine.id}), since ${h.startedAt}`,
     `listening on http://${LOOPBACK}:${port}`,
-    `lease: ${h.lease.mode}${h.lease.preferred ? " (this machine is the preferred holder)" : ""}`
+    `lease: ${h.lease.mode}${h.lease.preferred ? " (this machine is the preferred holder)" : ""}`,
+    // a service from before the code stamps tells nothing of its code: it is the one that needs the restart
+    h.code ? `code: ${describeCode(h.code.host)}` : 'code: not reported (an older service: "stop", then "start", loads the current code)'
   ];
+  const u = h.code?.update;
+  if (u) {
+    const how = u.restart === "ready" ? 'run "restart" (or use the tray) to load it' : u.restart === "waiting" ? `restarting when the ${u.jobs} running job${u.jobs === 1 ? "" : "s"} finish${u.jobs === 1 ? "es" : ""}` : u.restart === "restarting" ? "restarting now" : "this service runs in a window: stop it and run it again";
+    lines.push(`update: newer code on disk (${u.what.join(", ")}) since ${u.since}; ${how}`);
+  }
   for (const [app, l] of Object.entries(h.lease.apps)) {
     const who = l.holds ? "held by this machine" : l.holder ? `held by ${l.holder.name}` : "not held";
     lines.push(`  ${app}: ${who}${l.expiresAt ? ` until ${l.expiresAt}` : ""}${l.role ? ` [${l.role}]` : ""}`);
@@ -2976,6 +3345,7 @@ function describeHealth(h, port) {
   lines.push(h.services.length ? "services:" : "services: none registered");
   for (const s of h.services) {
     lines.push(`  ${s.name.padEnd(24)} ${(s.kind ?? "?").padEnd(7)} ${(s.app ?? "?").padEnd(18)} ${s.state.padEnd(8)} since ${s.since}${s.error ? `  (${s.error})` : ""}${s.note ? `  note: ${s.note}` : ""}`);
+    if (s.loaded) lines.push(`  ${"".padEnd(24)} loaded: ${describeCode(s.loaded)}`);
   }
   return lines;
 }
@@ -2984,6 +3354,27 @@ async function reloadRunning(home) {
   if (!control) return false;
   const r = await call(control.port, "POST", "/control/reload", control.token, 3e4);
   return r?.status === 200;
+}
+var HOLD_AFTER_FAILED_MS = 30 * 6e4;
+async function waitForService(home, waitMs, gone) {
+  const until = Date.now() + waitMs;
+  const step = Math.max(20, Math.min(250, Math.floor(waitMs / 10)));
+  while (Date.now() < until) {
+    await sleep(step);
+    if (await healthOf(home)) return true;
+    if (gone()) return false;
+  }
+  return false;
+}
+async function startWithRetry(again, start) {
+  for (let i = 0; ; i++) {
+    try {
+      return await start();
+    } catch (e) {
+      if (!again || i >= 8) throw e;
+      await sleep(500);
+    }
+  }
 }
 var pidAlive = (pid) => {
   try {
@@ -3004,23 +3395,58 @@ async function main(argv, o = {}) {
     switch (cmd) {
       case "run": {
         const quiet = argv.includes("--quiet");
-        const log = fileLogger(import_node_path8.default.join(home, "logs", "service.log"), { echo: quiet ? void 0 : out });
-        let resolveExit;
-        const exited = new Promise((r) => {
-          resolveExit = r;
-        });
-        const host = await startServiceHost({ home, log, version: kitVersion(), onStopped: () => resolveExit(0), autostart: hostAutostart(bin, env) });
-        const onSignal = () => {
-          host.stop().then(() => resolveExit(0), () => resolveExit(1));
-        };
-        process.once("SIGINT", onSignal);
-        process.once("SIGTERM", onSignal);
-        process.once("SIGBREAK", onSignal);
-        const code = await exited;
-        process.off("SIGINT", onSignal);
-        process.off("SIGTERM", onSignal);
-        process.off("SIGBREAK", onSignal);
-        return code;
+        const log = fileLogger(import_node_path9.default.join(home, "logs", "service.log"), { echo: quiet ? void 0 : out });
+        const root = o.kitRoot ?? kitRoot();
+        const version = kitVersion(root);
+        let loadedKit;
+        try {
+          loadedKit = stampKit(root);
+        } catch {
+        }
+        let holdUpdatesUntil;
+        for (let round = 0; ; round++) {
+          let resolveExit;
+          const exited = new Promise((r) => {
+            resolveExit = r;
+          });
+          const host = await startWithRetry(round > 0, () => startServiceHost({
+            home,
+            log,
+            version,
+            kitRoot: root,
+            ...loadedKit ? { loadedKit } : {},
+            ...holdUpdatesUntil ? { holdUpdatesUntil } : {},
+            onStopped: () => resolveExit(0),
+            autostart: hostAutostart(bin, env),
+            // only a service in the background restarts itself: one in a window is the user's to stop and run again
+            ...quiet ? { onRestart: () => resolveExit("restart") } : {},
+            ...o.host ?? {}
+          }));
+          const onSignal = () => {
+            host.stop().then(() => resolveExit(0), () => resolveExit(1));
+          };
+          process.once("SIGINT", onSignal);
+          process.once("SIGTERM", onSignal);
+          process.once("SIGBREAK", onSignal);
+          const result = await exited;
+          process.off("SIGINT", onSignal);
+          process.off("SIGTERM", onSignal);
+          process.off("SIGBREAK", onSignal);
+          if (result !== "restart") return result;
+          if (!import_node_fs9.default.existsSync(bin)) {
+            log.error(`the restart cannot start ${bin}: it is missing; this service goes on with the code it has`);
+            holdUpdatesUntil = Date.now() + HOLD_AFTER_FAILED_MS;
+            continue;
+          }
+          const successor = spawnService(bin, env, o.spawn ?? import_node_child_process3.spawn);
+          if (await waitForService(home, o.successorWaitMs ?? 2e4, () => successor.exited() !== null)) {
+            log.info("the restarted service answers; this process ends");
+            return 0;
+          }
+          successor.kill();
+          holdUpdatesUntil = Date.now() + HOLD_AFTER_FAILED_MS;
+          log.error(`the restarted service did not come up (${successor.exited() === null ? "no answer" : `it ended with ${successor.exited()}`}); this service goes on with the code it has, and tries no restart for 30 minutes`);
+        }
       }
       case "start": {
         const running = await healthOf(home);
@@ -3028,22 +3454,11 @@ async function main(argv, o = {}) {
           out(`already running on ${running.health.machine.name}, port ${running.port}`);
           return 0;
         }
-        if (!import_node_fs8.default.existsSync(bin)) {
+        if (!import_node_fs9.default.existsSync(bin)) {
           err(`desktop-kit-service: ${bin} is missing`);
           return 1;
         }
-        const child = (0, import_node_child_process3.spawn)(process.execPath, [bin, "run", "--quiet"], {
-          cwd: import_node_path8.default.dirname(import_node_path8.default.dirname(bin)),
-          detached: true,
-          stdio: "ignore",
-          windowsHide: true,
-          env
-        });
-        let exitedEarly = null;
-        child.once("exit", (code) => {
-          exitedEarly = code ?? 1;
-        });
-        child.unref();
+        const child = spawnService(bin, env, o.spawn ?? import_node_child_process3.spawn);
         for (let i = 0; i < 60; i++) {
           await sleep(250);
           const h = await healthOf(home);
@@ -3051,10 +3466,10 @@ async function main(argv, o = {}) {
             for (const l of describeHealth(h.health, h.port)) out(l);
             return 0;
           }
-          if (exitedEarly !== null) break;
+          if (child.exited() !== null) break;
         }
-        err(`desktop-kit-service: the service did not come up; the end of ${import_node_path8.default.join(home, "logs", "service.log")}:`);
-        for (const l of tail(import_node_path8.default.join(home, "logs", "service.log"), 15)) err(`  ${l}`);
+        err(`desktop-kit-service: the service did not come up; the end of ${import_node_path9.default.join(home, "logs", "service.log")}:`);
+        for (const l of tail(import_node_path9.default.join(home, "logs", "service.log"), 15)) err(`  ${l}`);
         return 1;
       }
       case "stop": {
@@ -3096,6 +3511,40 @@ async function main(argv, o = {}) {
         out("reloaded");
         return 0;
       }
+      case "restart": {
+        const control = readControl(home);
+        const before = control ? await healthOf(home) : null;
+        if (!control || !before) {
+          out("not running");
+          return 3;
+        }
+        const r = await call(control.port, "POST", "/control/restart", control.token, 1e4);
+        if (r?.status === 404 || r?.status === 409) {
+          err(r.status === 404 ? 'desktop-kit-service: this service is from before restart existed: run "stop", then "start"' : "desktop-kit-service: this service runs in a window and cannot restart itself: stop it and run it again");
+          return 1;
+        }
+        if (r?.status !== 200) {
+          err("desktop-kit-service: the service did not take the restart");
+          return 1;
+        }
+        const body = r.body;
+        if (body.restart === "waiting") {
+          out(`restart asked: ${body.jobs ?? 0} job${body.jobs === 1 ? "" : "s"} still running, the service restarts when they finish (no new job starts meanwhile)`);
+          return 0;
+        }
+        for (let i = 0; i < 120; i++) {
+          await sleep(250);
+          const h = await healthOf(home);
+          if (h && h.health.startedAt !== before.health.startedAt) {
+            out("restarted");
+            for (const l of describeHealth(h.health, h.port)) out(l);
+            return 0;
+          }
+        }
+        err(`desktop-kit-service: the service did not come back within 30 s; the end of ${import_node_path9.default.join(home, "logs", "service.log")}:`);
+        for (const l of tail(import_node_path9.default.join(home, "logs", "service.log"), 15)) err(`  ${l}`);
+        return 1;
+      }
       case "services":
         return await servicesCommand(home, sub, rest, out, err);
       case "origins":
@@ -3124,7 +3573,7 @@ async function main(argv, o = {}) {
       }
       case "log": {
         const n = Number(sub ?? 40);
-        for (const l of tail(import_node_path8.default.join(home, "logs", "service.log"), Number.isFinite(n) && n > 0 ? n : 40)) out(l);
+        for (const l of tail(import_node_path9.default.join(home, "logs", "service.log"), Number.isFinite(n) && n > 0 ? n : 40)) out(l);
         return 0;
       }
       case "where":
@@ -3170,8 +3619,8 @@ async function servicesCommand(home, sub, rest, out, err) {
         err("services add <module> [--on]");
         return 2;
       }
-      const abs = import_node_path8.default.resolve(file);
-      if (!import_node_fs8.default.existsSync(abs)) {
+      const abs = import_node_path9.default.resolve(file);
+      if (!import_node_fs9.default.existsSync(abs)) {
         err(`desktop-kit-service: ${abs} is not there`);
         return 1;
       }
@@ -3268,7 +3717,7 @@ async function trayCommand(home, sub, rest, out, err) {
       const name = flag(rest, "--name");
       const icon = flag(rest, "--icon");
       const color = flag(rest, "--color");
-      setTrayApp(home, app, { appId, ...name ? { name } : {}, ...icon ? { icon: import_node_path8.default.resolve(icon) } : {}, ...color ? { color } : {} });
+      setTrayApp(home, app, { appId, ...name ? { name } : {}, ...icon ? { icon: import_node_path9.default.resolve(icon) } : {}, ...color ? { color } : {} });
       await after(`the tray shows ${app} (${appId})`);
       return 0;
     }
@@ -3296,8 +3745,8 @@ async function trayCommand(home, sub, rest, out, err) {
         await after("the tray imports pwa-kit as a package");
         return 0;
       }
-      const abs = import_node_path8.default.resolve(folder);
-      if (!import_node_fs8.default.existsSync(import_node_path8.default.join(abs, "dist", "browser", "index.js"))) {
+      const abs = import_node_path9.default.resolve(folder);
+      if (!import_node_fs9.default.existsSync(import_node_path9.default.join(abs, "dist", "browser", "index.js"))) {
         err(`desktop-kit-service: ${abs} holds no built pwa-kit (dist/browser/index.js); run its build first`);
         return 1;
       }
@@ -3324,7 +3773,7 @@ function describeLease(lease) {
     }) : ['  no app yet: add one with "lease app add <app> <key.json>"']
   ];
 }
-var leaseKeyFile = (home, app) => import_node_path8.default.join(home, "lease", "keys", `${app}.json`);
+var leaseKeyFile = (home, app) => import_node_path9.default.join(home, "lease", "keys", `${app}.json`);
 function flag(args, name) {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : void 0;
@@ -3363,7 +3812,7 @@ async function leaseCommand(home, sub, rest, out, err) {
         err("lease module <file>");
         return 2;
       }
-      const lease = { module: import_node_path8.default.resolve(rest[0]) };
+      const lease = { module: import_node_path9.default.resolve(rest[0]) };
       updateSettings(home, (s) => {
         s.lease = lease;
       });
@@ -3405,8 +3854,8 @@ async function leaseAppCommand(home, args, out, err, after) {
     }
     const lines = [`${app2} is out of the shared lease on this machine (its leased services no longer run here)`];
     const own = leaseKeyFile(home, app2);
-    if (import_node_path8.default.resolve(was.keyFile) === import_node_path8.default.resolve(own) && import_node_fs8.default.existsSync(own)) {
-      import_node_fs8.default.rmSync(own, { force: true });
+    if (import_node_path9.default.resolve(was.keyFile) === import_node_path9.default.resolve(own) && import_node_fs9.default.existsSync(own)) {
+      import_node_fs9.default.rmSync(own, { force: true });
       lines.push(`deleted its key copy ${own}`);
     }
     await after(lines);
@@ -3425,15 +3874,15 @@ async function leaseAppCommand(home, args, out, err, after) {
   const dest = leaseKeyFile(home, app);
   let text2;
   if (source) {
-    const from = import_node_path8.default.resolve(source);
+    const from = import_node_path9.default.resolve(source);
     try {
-      text2 = import_node_fs8.default.readFileSync(from, "utf8");
+      text2 = import_node_fs9.default.readFileSync(from, "utf8");
     } catch (e) {
       err(`desktop-kit-service: ${from} could not be read (${e.code ?? "error"})`);
       return 1;
     }
-  } else if (import_node_fs8.default.existsSync(dest)) {
-    text2 = import_node_fs8.default.readFileSync(dest, "utf8");
+  } else if (import_node_fs9.default.existsSync(dest)) {
+    text2 = import_node_fs9.default.readFileSync(dest, "utf8");
   } else {
     err(`desktop-kit-service: give the service account's key file: lease app add ${app} <key.json>`);
     return 2;
@@ -3450,12 +3899,12 @@ async function leaseAppCommand(home, args, out, err, after) {
     return 2;
   }
   assertKeyFileOutsideRepository(dest);
-  const copied = source !== void 0 && import_node_path8.default.resolve(source) !== dest;
+  const copied = source !== void 0 && import_node_path9.default.resolve(source) !== dest;
   if (copied) {
-    import_node_fs8.default.mkdirSync(import_node_path8.default.dirname(dest), { recursive: true });
-    import_node_fs8.default.writeFileSync(dest, text2, { mode: 384 });
+    import_node_fs9.default.mkdirSync(import_node_path9.default.dirname(dest), { recursive: true });
+    import_node_fs9.default.writeFileSync(dest, text2, { mode: 384 });
     try {
-      import_node_fs8.default.chmodSync(dest, 384);
+      import_node_fs9.default.chmodSync(dest, 384);
     } catch {
     }
   }
@@ -3463,14 +3912,14 @@ async function leaseAppCommand(home, args, out, err, after) {
   await after([
     `${app} uses the shared lease in the project ${projectId}${databaseId ? `, database ${databaseId}` : ""}, signed in as ${key.client_email}`,
     `the key is kept at ${dest}`,
-    ...source !== void 0 && copied ? [`delete the downloaded key file now (${import_node_path8.default.resolve(source)}): the copy in the profile is the one in use`] : [],
+    ...source !== void 0 && copied ? [`delete the downloaded key file now (${import_node_path9.default.resolve(source)}): the copy in the profile is the one in use`] : [],
     ...isFirestoreLease(s.lease) && !s.lease.firestore.preferred ? ['this machine is not the preferred holder; on the mini PC run "lease preferred on"'] : []
   ]);
   return 0;
 }
 function tail(file, lines) {
   try {
-    const text2 = import_node_fs8.default.readFileSync(file, "utf8");
+    const text2 = import_node_fs9.default.readFileSync(file, "utf8");
     return text2.split(/\r?\n/).filter(Boolean).slice(-lines);
   } catch {
     return [];

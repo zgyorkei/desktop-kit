@@ -8,7 +8,8 @@ export {
 } from './define';
 export {
   CONTROL_HEADER, readControl, startServiceHost,
-  type ControlInfo, type Health, type HealthLease, type HealthService, type ServiceHost, type ServiceHostOptions, type ServiceState,
+  type ControlInfo, type Health, type HealthCode, type HealthLease, type HealthService, type RestartState, type ServiceHost, type ServiceHostOptions,
+  type ServiceState,
 } from './host';
 export {
   failClosed, leaseFromSetting, noLease, soloLease,
@@ -51,7 +52,9 @@ export {
 export { SHORTCUT_FILE, SHORTCUT_PS, autostartShortcut, hostAutostart, startupFolder, type Shortcut } from './autostart';
 export {
   DEFAULT_MENU, MENU_MAX, MENU_TOKEN, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, Tray, asciiJson, checkEntries, loadOpenApp,
-  powershellPath, readTrayState, spawnTrayHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView,
+  UPDATE_ID, powershellPath, readTrayState, spawnTrayHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView,
+  updateEntry, updateTip,
   type TrayAction, type TrayAppState, type TrayAppStatus, type TrayChild, type TrayLauncher, type TrayMenuItem, type TrayOptions, type TrayReport,
-  type TraySpawn, type TrayView,
+  type TraySpawn, type TrayUpdate, type TrayView,
 } from './tray';
+export { codeInfo, commitOf, describeCode, gitRootOf, stampKit, stampModule, type CodeInfo, type CodeStamp } from './update';
