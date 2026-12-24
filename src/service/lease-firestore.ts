@@ -472,12 +472,13 @@ export function firestoreLease(o: FirestoreLeaseOptions): FirestoreLease {
         }
       }));
     },
-    claimRun: async (app, job, slot) => {
+    claimRun: async (app, job, slot, options) => {
       const a = apps.get(app);
       if (!a || !holdsNow(a)) return false;
       const store = storeOf(app);
       if (!store) return false;
       const p = runPath(app, job, slot);
+      const maxAttempts = Math.max(MAX_RUN_ATTEMPTS, Math.floor(options?.maxAttempts ?? 0));
       for (let attempt = 0; attempt < 4; attempt++) {
         const doc = await store.get(p);
         const t = now();
@@ -487,8 +488,10 @@ export function firestoreLease(o: FirestoreLeaseOptions): FirestoreLease {
           if (await store.create(p, running)) return true;
           continue;
         }
-        // a run that is running, done, or failed too often is never made again
-        if (doc.data.state !== 'failed' || attempts >= MAX_RUN_ATTEMPTS) return false;
+        // a run that is running, done, or failed too often is never made again; the exception is this machine's own run
+        // that the caller knows ended in failure (its record still says running when the write of its end failed)
+        const ownFailure = options?.again === true && doc.data.state === 'running' && doc.data.holder === me.id;
+        if ((doc.data.state !== 'failed' && !ownFailure) || attempts >= maxAttempts) return false;
         if (await store.update(p, running, doc.version)) return true;
       }
       return false;

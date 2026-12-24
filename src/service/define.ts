@@ -73,8 +73,15 @@ export interface ServiceContext {
   every(ms: number, job: (signal: AbortSignal) => unknown, options?: { name?: string }): void;
   /**
    * Runs `job` once a day at or after `at` (local "HH:MM"), also on the first check after the PC wakes past it. For a
-   * leased service each day's run is claimed through the lease first, so a hand-over between machines runs it once; a
-   * run that fails may be made once more by the next machine. The job's name defaults to "daily-HHMM".
+   * leased service each day's run is claimed through the lease first, so a hand-over between machines runs it once. The
+   * job's name defaults to "daily-HHMM".
+   *
+   * The day is marked done only when the run succeeds (the job returns, or its promise resolves, without `retryAt` in
+   * the result). A run that throws, or returns `{ retryAt }` (see RetryAt), is tried again on the same day: after 15
+   * minutes, 30 minutes, an hour, then every hour, or at the `retryAt` the job names, until it succeeds or the day ends
+   * (the next day's run starts afresh). A run missed while the PC was off, or the app paused, or the service stopped, is
+   * made once when it can (the first check after), not once for each day or each try missed. A run a stop cut off (the
+   * signal aborted) is tried again at once when the service starts.
    */
   daily(at: string, job: (signal: AbortSignal) => unknown, options?: { name?: string }): void;
   /**
@@ -146,6 +153,44 @@ export function definitionOf(mod: unknown): ServiceDefinition {
   const d = m?.default ?? m?.service;
   assertDefinition(d);
   return d;
+}
+
+/**
+ * What a daily job says when its run did not finish and it knows when to try again (DK.SERVICE.DAILY-RETRY): a returned
+ * object with `retryAt`, or an error it throws that carries one (`Object.assign(new Error('quota'), { retryAt })`). The
+ * time is a Date, epoch milliseconds or an ISO string ("2026-12-24T08:00:00Z"); the host takes it in place of its own
+ * backoff, and at least a minute from now. A result without `retryAt` is a success.
+ */
+export interface RetryAt { retryAt: Date | number | string }
+
+/**
+ * The time a job's result (or the error it threw) names for its next try, in epoch milliseconds. undefined: it names none
+ * (a returned value without one is a success); NaN: it names one that cannot be read (a failure with the host's own backoff).
+ */
+export function retryAtOf(x: unknown): number | undefined {
+  if (typeof x !== 'object' || x === null || !('retryAt' in x)) return undefined;
+  const v = (x as { retryAt?: unknown }).retryAt;
+  if (v === undefined || v === null) return undefined;
+  const ms = v instanceof Date ? v.getTime() : typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : Number.NaN;
+  return Number.isFinite(ms) ? ms : Number.NaN;
+}
+
+/** The wait before a daily job's next try after its n-th failure of the day (n from 1): 15 minutes, 30 minutes, an hour, then hourly. */
+export const DAILY_RETRY_BACKOFF_MS: readonly number[] = [15 * 60_000, 30 * 60_000, 60 * 60_000];
+
+export function retryDelayMs(failures: number): number {
+  return DAILY_RETRY_BACKOFF_MS[Math.max(0, Math.min(failures, DAILY_RETRY_BACKOFF_MS.length) - 1)] as number;
+}
+
+/** A retry time a job names is at least this far from now (a job that names a moment already gone is not asked again at once). */
+export const MIN_RETRY_MS = 60_000;
+
+/** The attempts a daily run may have through the lease in one day (hourly after the first three, so the day's end comes first). */
+export const DAILY_MAX_ATTEMPTS = 24;
+
+/** The start of the local day after `at`'s, in epoch milliseconds: a daily job's retries end there. */
+export function endOfDay(at: Date): number {
+  return new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1).getTime();
 }
 
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;

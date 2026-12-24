@@ -5,8 +5,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFileAtomicSync } from '../store/files';
 import { LOOPBACK, assertLoopbackHost, assertNoInspector, listenLoopback } from './bind';
-import { assertDefinition, assertTimeOfDay, definitionOf, dueDay, type AutostartControl, type RunningService, type ServiceContext, type ServiceDefinition } from './define';
-import { failClosed, leaseFromSetting, type Lease, type LeaseHolder, type LeaseRole, type LeaseState } from './lease';
+import {
+  DAILY_MAX_ATTEMPTS, MIN_RETRY_MS, assertDefinition, assertTimeOfDay, definitionOf, dueDay, endOfDay, retryAtOf, retryDelayMs,
+  type AutostartControl, type RunningService, type ServiceContext, type ServiceDefinition,
+} from './define';
+import { failClosed, leaseFromSetting, type ClaimOptions, type Lease, type LeaseHolder, type LeaseRole, type LeaseState } from './lease';
 import { fileLogger, publicMessage, type Logger } from './log';
 import { checkRequest, corsHeaders, preflightHeaders } from './origins';
 import { CONTROL_FILE, NAME, isOn, loadSettings, serviceHome, type ServiceKind, type ServiceSettings } from './profile';
@@ -182,6 +185,9 @@ interface Slot {
 }
 
 const active = (s: Slot): boolean => s.state === 'starting' || s.state === 'running';
+
+/** A daily job's failures on one day, kept in the service's data folder so a restart keeps the backoff. */
+interface DailyFailures { day: string; failures: number; retryAt: number }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}, head = false): void {
   const text = JSON.stringify(body);
@@ -412,6 +418,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     const appDataDir = path.join(home, 'apps', def.app);
     fs.mkdirSync(appDataDir, { recursive: true });
     const dailyFile = path.join(dataDir, '.daily.json');
+    const retryFile = path.join(dataDir, '.daily-retry.json');
     const track = (t: NodeJS.Timeout) => { slot.timers.add(t); return t; };
     const leased = def.kind === 'leased';
     const jobNames = new Set<string>();
@@ -431,9 +438,9 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
      * Claims a run through the lease. True: run it. False: run elsewhere (or this machine no longer holds the lease).
      * Undefined: the lease could not tell (its store unreachable); the run is not made and is tried again later.
      */
-    const claim = async (runJob: string, runSlot: string, warned: { on: boolean }): Promise<boolean | undefined> => {
+    const claim = async (runJob: string, runSlot: string, warned: { on: boolean }, options?: ClaimOptions): Promise<boolean | undefined> => {
       try {
-        const mine = await lease.claimRun(def.app, runJob, runSlot);
+        const mine = await lease.claimRun(def.app, runJob, runSlot, options);
         warned.on = false;
         return mine;
       } catch (err) {
@@ -524,40 +531,84 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
         const runJob = `${def.name}.${jobName}`;
         const warned = { on: false };
         let busy = false;
+        // DK.SERVICE.DAILY-RETRY: the day is marked done (.daily.json: job -> day) only by a run that succeeded. A run
+        // that did not is a failure of the day (.daily-retry.json: job -> day, failures, retryAt): it is tried again
+        // from `retryAt` on, until it succeeds or the day ends. Both files are read again at each write: two jobs of
+        // one service share them, and a run can last long enough for the other job to write in between.
+        const readMap = <T>(file: string): Record<string, T> => {
+          try {
+            const v: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+            return typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Record<string, T> : {};
+          } catch { return {}; }
+        };
+        const changeMap = <T>(file: string, change: (m: Record<string, T>) => void) => {
+          const m = readMap<T>(file);
+          change(m);
+          writeFileAtomicSync(file, JSON.stringify(m));
+        };
+        const markDone = (day: string) => {
+          changeMap<string>(dailyFile, (m) => { m[jobName] = day; });
+          if (jobName in readMap<DailyFailures>(retryFile)) changeMap<DailyFailures>(retryFile, (m) => { delete m[jobName]; });
+        };
+        const when = (ms: number) => new Date(ms).toISOString();
         const check = async () => {
           if (busy || signal.aborted) return;
-          let last: Record<string, string> = {};
-          try { last = JSON.parse(fs.readFileSync(dailyFile, 'utf8')) as Record<string, string>; } catch { /* first run */ }
+          const last = readMap<string>(dailyFile);
           const day = dueDay(now(), at, last[jobName]);
           // paused or quit from the tray: the day stays unmarked, so it runs on the first check after it ends
           if (!day || tray.held(def.app)) return;
+          // the failures of this day so far (those of an earlier day are of no account); backing off until `retryAt`
+          const entry = readMap<DailyFailures>(retryFile)[jobName];
+          const failed = entry && entry.day === day && Number.isFinite(entry.failures) && Number.isFinite(entry.retryAt) ? entry : undefined;
+          if (failed && now().getTime() < failed.retryAt) return;
           // a restart for an update is asked, or overdue: the day stays unmarked, so the successor runs it
           if (!begin()) return;
           busy = true;
           try {
             if (leased) {
               if (!lease.state(def.app).holds) return;
-              const mine = await claim(runJob, day, warned);
+              const mine = await claim(runJob, day, warned, { maxAttempts: DAILY_MAX_ATTEMPTS, ...(failed ? { again: true } : {}) });
               // the lease could not tell: the day is not marked, the next check tries again
               if (mine === undefined) return;
               if (!mine) {
-                slog.info(`${jobName} for ${day} is run by another machine`);
-                last[jobName] = day;
-                writeFileAtomicSync(dailyFile, JSON.stringify(last));
+                slog.info(failed
+                  ? `${jobName} for ${day} is not tried again: another machine has run it, or its attempts are used up`
+                  : `${jobName} for ${day} is run by another machine`);
+                markDone(day);
                 return;
               }
             }
-            // marked before the run: a run that fails or is cut off waits for the next day (or the next machine), never loops
-            last[jobName] = day;
-            writeFileAtomicSync(dailyFile, JSON.stringify(last));
-            slog.info(`${jobName} for ${day} started`);
-            let ok = false;
+            // not marked before the run: a run that fails or is cut off is tried again (the successor's start, or the backoff)
+            slog.info(`${jobName} for ${day} ${failed ? `started again (${failed.failures} failure${failed.failures === 1 ? '' : 's'} so far today)` : 'started'}`);
+            let outcome: unknown;
+            let threw = false;
             try {
-              await job(signal);
-              ok = true;
-              slog.info(`${jobName} for ${day} done`);
+              outcome = await job(signal);
             } catch (err) {
+              threw = true;
+              outcome = err;
               slog.error(`${jobName} failed`, err);
+            }
+            // a result or error naming `retryAt` is a run that did not finish, whatever else it says
+            const named = retryAtOf(outcome);
+            const ok = !threw && named === undefined;
+            if (ok) {
+              markDone(day);
+              slog.info(`${jobName} for ${day} done`);
+            } else {
+              const t = now().getTime();
+              const cut = signal.aborted;
+              // a stop that cut the run off is no failure of the job: the next start runs it at once, with the backoff as it was
+              const failures = (failed?.failures ?? 0) + (cut ? 0 : 1);
+              const given = named !== undefined && Number.isFinite(named) ? Math.max(named, t + MIN_RETRY_MS) : undefined;
+              if (named !== undefined && given === undefined) slog.warn(`${jobName} named a retry time that could not be read; the backoff is used`);
+              const retryAt = cut ? t : (given ?? t + retryDelayMs(failures));
+              changeMap<DailyFailures>(retryFile, (m) => { m[jobName] = { day, failures, retryAt }; });
+              if (!cut) {
+                slog.warn(retryAt >= endOfDay(new Date(t))
+                  ? `${jobName} for ${day} did not succeed (failure ${failures}); the day ends before ${when(retryAt)}, so it is not tried again today`
+                  : `${jobName} for ${day} did not succeed (failure ${failures}); tried again from ${when(retryAt)}${given !== undefined ? ' (the time the job named)' : ''}`);
+              }
             }
             if (leased) await finish(runJob, day, ok);
           } catch (err) {

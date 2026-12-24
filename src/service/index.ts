@@ -2,8 +2,9 @@
 // plain node from the repository (bin/desktop-kit-service.mjs). See the README's "The local service".
 export { LOOPBACK, assertLoopbackHost, assertNoInspector, listenLoopback } from './bind';
 export {
-  assertDefinition, defineService, definitionOf, dueDay, localDay,
-  type AutostartControl, type RunningService, type ServiceContext, type ServiceDefinition, type ServiceHttpHandler, type ServiceTray,
+  DAILY_MAX_ATTEMPTS, DAILY_RETRY_BACKOFF_MS, MIN_RETRY_MS, assertDefinition, defineService, definitionOf, dueDay, endOfDay, localDay, retryAtOf,
+  retryDelayMs,
+  type AutostartControl, type RetryAt, type RunningService, type ServiceContext, type ServiceDefinition, type ServiceHttpHandler, type ServiceTray,
   type TrayEntry,
 } from './define';
 export {
@@ -13,7 +14,7 @@ export {
 } from './host';
 export {
   failClosed, leaseFromSetting, noLease, soloLease,
-  type CreateLease, type Lease, type LeaseContext, type LeaseHolder, type LeaseRole, type LeaseState,
+  type ClaimOptions, type CreateLease, type Lease, type LeaseContext, type LeaseHolder, type LeaseRole, type LeaseState,
 } from './lease';
 export {
   HAND_BACK_TIMEOUT_MS, LEASE_MARGIN_MS, LEASE_RENEW_MS, LEASE_RETRY_MS, LEASE_TTL_MS, MAX_RUN_ATTEMPTS,

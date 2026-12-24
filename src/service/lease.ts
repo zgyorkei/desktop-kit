@@ -32,6 +32,18 @@ export interface LeaseState {
   role?: LeaseRole;
 }
 
+/** What a claim of a retried run adds (DK.SERVICE.DAILY-RETRY): a daily job that fails is made again through the day. */
+export interface ClaimOptions {
+  /** The most attempts the run may have had, this one included (default: the lease's own, 2). */
+  maxAttempts?: number;
+  /**
+   * This machine's own earlier attempt at the run ended in failure, though its record may still read `running` (the
+   * write of its end failed, as it does when the store's quota is what the run failed on): claim it again. A `running`
+   * record of another machine, or one this machine has no failure of, is still never made again.
+   */
+  again?: boolean;
+}
+
 export interface Lease {
   /** 'none', 'solo', 'firestore', or the plug-in's own name. */
   readonly mode: string;
@@ -46,9 +58,10 @@ export interface Lease {
   /**
    * Claims one run of a timed job (a day's run of a daily job, an interval's run of an every() job), so that across a
    * hand-over it runs once, not on both machines. True: this machine runs it. False: it is or was run elsewhere. Throws
-   * when it cannot tell (the store unreachable): the run is not made, and is tried again later.
+   * when it cannot tell (the store unreachable): the run is not made, and is tried again later. A lease older than the
+   * options ignores them (a daily job's retries then stop at the attempts it allows).
    */
-  claimRun(app: string, job: string, slot: string): Promise<boolean>;
+  claimRun(app: string, job: string, slot: string, options?: ClaimOptions): Promise<boolean>;
   /** Tells how a claimed run ended. A failed run may be claimed once more (the next holder tries it again). */
   finishRun?(app: string, job: string, slot: string, ok: boolean): Promise<void>;
   /**
@@ -117,7 +130,7 @@ export function failClosed(lease: Lease, log: Logger): Lease {
     },
     want: (app) => { try { lease.want(app); } catch (err) { log.error(`the lease of ${app} could not be asked for`, err); } },
     release: async (app) => { try { await lease.release(app); } catch (err) { log.error(`the lease of ${app} could not be let go`, err); } },
-    claimRun: async (app, job, slot) => (await lease.claimRun(app, job, slot)) === true,
+    claimRun: async (app, job, slot, options) => (await lease.claimRun(app, job, slot, options)) === true,
     finishRun: async (app, job, slot, ok) => {
       try { await lease.finishRun?.(app, job, slot, ok); } catch (err) { log.error(`the end of the run ${job} ${slot} could not be written`, err); }
     },
