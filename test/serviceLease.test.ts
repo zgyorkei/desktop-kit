@@ -363,6 +363,77 @@ describe('the shared lease (Firestore faked)', () => {
     expect(() => runPath(APP, JOB, '..')).toThrow();
   });
 
+  it('claims a retried run on the options: again takes back this machine\'s own run that still reads running, maxAttempts raises the cap, the default stays 2 (DK.SERVICE.DAILY-RETRY)', async () => {
+    const db = new FakeFirestore();
+    const c = clock();
+    const mini = machine(db, 'mini', { clock: c, preferred: true });
+    const pc = machine(db, 'pc', { clock: c });
+    const JOB = 'lt-prices.daily-0400';
+    const DAY = '2026-11-20';
+    mini.want(APP);
+    await mini.check(APP);
+
+    // a run whose end could not be written (the store's quota is what it failed on): the record still reads running
+    expect(await mini.claimRun(APP, JOB, DAY)).toBe(true);
+    expect(await mini.claimRun(APP, JOB, DAY)).toBe(false);
+    expect(await mini.claimRun(APP, JOB, DAY, {})).toBe(false);
+    expect(await mini.claimRun(APP, JOB, DAY, { maxAttempts: 24 })).toBe(false);
+    // ...unless the caller knows it failed: then its own record is claimed again
+    expect(await mini.claimRun(APP, JOB, DAY, { again: true })).toBe(true);
+    expect(db.data(runPath(APP, JOB, DAY))).toMatchObject({ state: 'running', holder: 'mini', attempts: 2 });
+    // the default cap of 2 attempts stands for it
+    expect(await mini.claimRun(APP, JOB, DAY, { again: true })).toBe(false);
+    expect(db.data(runPath(APP, JOB, DAY))).toMatchObject({ attempts: 2 });
+    // a higher cap lets the day go on: up to the attempts named, this one included
+    for (let n = 3; n <= 5; n++) {
+      expect(await mini.claimRun(APP, JOB, DAY, { again: true, maxAttempts: 5 })).toBe(true);
+      expect(db.data(runPath(APP, JOB, DAY))).toMatchObject({ state: 'running', attempts: n });
+    }
+    expect(await mini.claimRun(APP, JOB, DAY, { again: true, maxAttempts: 5 })).toBe(false);
+    expect(db.data(runPath(APP, JOB, DAY))).toMatchObject({ attempts: 5 });
+
+    // a run that ended in failure (and was written so) is claimed again on the cap alone
+    const FAILED = '2026-11-21';
+    expect(await mini.claimRun(APP, JOB, FAILED)).toBe(true);
+    await mini.finishRun!(APP, JOB, FAILED, false);
+    expect(await mini.claimRun(APP, JOB, FAILED, { maxAttempts: 3 })).toBe(true);
+    await mini.finishRun!(APP, JOB, FAILED, false);
+    expect(await mini.claimRun(APP, JOB, FAILED, { maxAttempts: 3 })).toBe(true);
+    await mini.finishRun!(APP, JOB, FAILED, false);
+    expect(await mini.claimRun(APP, JOB, FAILED, { maxAttempts: 3 })).toBe(false);
+    expect(db.data(runPath(APP, JOB, FAILED))).toMatchObject({ state: 'failed', attempts: 3 });
+    // a cap below the lease's own does not lower it
+    const LOW = '2026-11-22';
+    expect(await mini.claimRun(APP, JOB, LOW)).toBe(true);
+    await mini.finishRun!(APP, JOB, LOW, false);
+    expect(await mini.claimRun(APP, JOB, LOW, { maxAttempts: 1 })).toBe(true);
+
+    // a run that is done is never made again, whatever the options say
+    const DONE = '2026-11-23';
+    expect(await mini.claimRun(APP, JOB, DONE)).toBe(true);
+    await mini.finishRun!(APP, JOB, DONE, true);
+    expect(await mini.claimRun(APP, JOB, DONE, { again: true, maxAttempts: 24 })).toBe(false);
+    expect(db.data(runPath(APP, JOB, DONE))).toMatchObject({ state: 'done', attempts: 1 });
+
+    // another machine never takes a running record that is not its own, with again or not
+    const OTHER = '2026-11-24';
+    expect(await mini.claimRun(APP, JOB, OTHER)).toBe(true);
+    await mini.release(APP);
+    pc.want(APP);
+    await pc.check(APP);
+    expect(pc.state(APP).holds).toBe(true);
+    expect(await pc.claimRun(APP, JOB, OTHER, { again: true, maxAttempts: 24 })).toBe(false);
+    expect(db.data(runPath(APP, JOB, OTHER))).toMatchObject({ state: 'running', holder: 'mini', attempts: 1 });
+    // a machine that does not hold the lease takes nothing with it either
+    expect(await mini.claimRun(APP, JOB, OTHER, { again: true, maxAttempts: 24 })).toBe(false);
+
+    // the options go through failClosed to the lease
+    const seen: unknown[] = [];
+    const wrapped = failClosed({ ...soloLease({ id: 'solo', name: 'SOLO' }), claimRun: async (_a, _j, _s, options) => { seen.push(options); return true; } }, memoryLogger());
+    expect(await wrapped.claimRun(APP, JOB, DAY, { again: true, maxAttempts: 24 })).toBe(true);
+    expect(seen).toEqual([{ again: true, maxAttempts: 24 }]);
+  });
+
   it('fails closed: with Firestore out of reach nothing is taken, a hold ends when it runs out, a claim cannot be made', async () => {
     const db = new FakeFirestore();
     const c = clock();

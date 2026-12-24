@@ -832,7 +832,8 @@ The context gives:
   interval's run through the lease first;
 - `daily('HH:MM', job, { name })`: once a day at or after that local time, also on the first check after the PC
   wakes past it. A leased service claims each day's run through the lease first, so a hand-over between the machines
-  runs it once. The day is marked before the run, so a failed run waits for the next day instead of looping;
+  runs it once. The day is marked done only after a run succeeds: a run that throws, or returns `{ retryAt }`, is tried
+  again later the same day, with a backoff, until it succeeds or the day ends (see "A daily job that fails" below);
 - `status(note)`: sets the service's one-line note (shown by `status` and the health route), or clears it with no
   argument. The note is redacted like an error and cut to 200 characters; it is cleared when the service stops or
   fails. Name what is missing (a setting's name), never a value. A kit older than this one has no `status`, so a
@@ -851,6 +852,53 @@ names its jobs when it has two of one kind, since the name is part of the run's 
 
 A service stops when it is switched off, when its lease goes, or when the service stops: `signal` aborts, its timers
 end and its `stop` is called.
+
+#### A daily job that fails
+
+From DK.SERVICE.DAILY-RETRY (on 24 December 2026 lego-tracker's 04:00 price run failed on a Firestore quota error, 429,
+which resets at 08:00 UTC, and nothing ran again that day, because the day had been marked before the run).
+
+- **Done means succeeded.** `daily()` writes the day into `data/<service>/.daily.json` (job name -> day) only after the run
+  succeeded: the job returned, or its promise resolved, with no `retryAt` in the result. A run still going is not marked.
+- **A failure is tried again, with a backoff.** A job that throws (or rejects) is a failed run. It is recorded in
+  `data/<service>/.daily-retry.json` (job name -> `{ day, failures, retryAt }`), and the next try is made at the first
+  check from `retryAt`: **15 minutes** after the first failure of the day, **30 minutes** after the second, **1 hour** after
+  the third and **every hour** after that (`DAILY_RETRY_BACKOFF_MS`). It goes on until the run succeeds or the local day
+  ends; the next day starts afresh (a failure of an earlier day is ignored). The file is on disk, so a restart or a
+  restart for an update keeps the backoff instead of trying at once.
+- **A job may say when.** A job that knows when it is worth trying again returns `{ retryAt }` or throws an error that
+  carries one; the value is a `Date`, epoch milliseconds or an ISO string. The host uses it in place of its own backoff
+  (but at least a minute from now, `MIN_RETRY_MS`), and takes the run as failed whatever else the result says:
+
+  ```js
+  ctx.daily('04:00', async () => {
+    try {
+      await updatePrices();
+    } catch (err) {
+      if (err.code === 429) return { retryAt: '2026-12-24T08:00:00Z' }; // the quota resets at 08:00 UTC
+      throw err;                                                       // any other error: the host's backoff
+    }
+  }, { name: 'prices' });
+  ```
+
+  `Object.assign(new Error('quota'), { retryAt })` does the same by throwing. A time that cannot be read is a failure with
+  the host's backoff (logged). A retry time after midnight is not tried: the day ends first (the log says so), and the
+  next day's run is a fresh one.
+- **A missed run is made once (catch-up).** A run missed while the PC was off, asleep, or the service stopped, is made at
+  the first check after, once, not once for each day missed (`dueDay` names today, never an earlier day). The same
+  holds for a retry whose time passed while the PC was off: it is made once, at the first check after. While the app is
+  paused or quit from the tray (`tray.held(app)`), no run or retry is made and nothing is marked: the first check after
+  the pause ends makes it, once.
+- **A stop is no failure.** A run cut off by a stop (the service's `signal` aborted, a restart for an update) is recorded
+  with the failures as they were and a retry time of now, so the next process runs it at once.
+- **`every()` is as it was**: a failed run waits for the next interval.
+- **Leased services.** Each try claims the day's run through the lease again, so the record `jobs/<app>/<service>.<job>/<day>`
+  counts the attempts: a daily run may have up to 24 (`DAILY_MAX_ATTEMPTS`; an `every()` run still 2). A machine
+  whose record of its own failed run still reads `running` (the write of its end failed, as it does when the store's quota
+  is what the run failed on) claims it again with `again`. If another machine has run the day, or the attempts are used
+  up, the log says so and the day is marked done here. A claim that cannot tell (the lease's store out of reach) marks
+  nothing and is asked again at the next check, no backoff. The backoff is kept on the machine whose run failed: when the
+  lease moves to the other machine meanwhile, that machine, which has no failure of the day on record, tries at once.
 
 #### Example: SmakMal's reminders
 
@@ -1047,8 +1095,12 @@ The `lease` setting decides where the leased services run:
   at a time holds each app's lease, the mini PC preferred. This is the setting for the mini PC and the user's PC.
 - `{ "module": "<absolute path>" }`: a lease module of its own. The module exports
   `createLease({ machine, log, dataDir })`, which returns a `Lease` with `state(app)` (never throws, never waits),
-  `want(app)`, `release(app)`, `claimRun(app, job, slot)`, `onChange(listener)` and `close()`. If the module fails
-  to load there is no lease, and a lease whose state cannot be read counts as not held.
+  `want(app)`, `release(app)`, `claimRun(app, job, slot, options?)`, `onChange(listener)` and `close()`. If the module
+  fails to load there is no lease, and a lease whose state cannot be read counts as not held. `options` is
+  `{ maxAttempts?, again? }` (`ClaimOptions`): the most attempts a run may have had (a daily run asks for 24, the
+  default is the lease's own, 2) and whether this machine's own earlier attempt ended in failure though its record may
+  still read `running`. A module written before it ignores them: a daily job's retries then stop at the module's own
+  attempt cap, and the day is marked "run by another machine".
 
 ```powershell
 node bin/desktop-kit-service.mjs lease
@@ -1102,9 +1154,11 @@ them at a time. Each app's lease is one Firestore document, `leases/<app>`, in t
 `jobs/<app>/<service>.<job>/<slot>`, where the slot is the day (`2026-11-20`) for `daily` and the interval's start
 (`2026-11-20T060000.000Z`) for `every`. The document is created once, so a run is never made twice: not after a
 hand-over, not when both machines wake past 04:00. It is written `running`, then `done` or `failed`. A failed run may
-be claimed once more (by the next machine that holds the lease, or the next interval's check), two attempts in all;
-a run that is still `running` (its machine crashed or went to sleep in it) is never made again, since it may have
-done its work.
+be claimed once more (by the next machine that holds the lease, or the next interval's check), two attempts in all; a
+`daily` run, which the host retries through the day with a backoff (DK.SERVICE.DAILY-RETRY, "A daily job that fails"),
+may have up to 24 (`claimRun`'s option `maxAttempts`). A run that is still `running` (its machine crashed or went to
+sleep in it) is never made again, since it may have done its work, with one exception: the machine that wrote it, when
+it knows the run failed (the write of its end failed too, on the same quota error), claims it again with `again`.
 
 **Fail closed.** With Firestore unreachable (no network, a refused sign-in, a missing database), a leased service
 does not start, and a running one keeps running only until its hold runs out (less the 15 seconds), then stops.

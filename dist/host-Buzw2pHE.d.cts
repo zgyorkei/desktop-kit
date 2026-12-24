@@ -179,6 +179,17 @@ interface LeaseState {
     /** This machine's part in it, when the lease tells. */
     role?: LeaseRole;
 }
+/** What a claim of a retried run adds (DK.SERVICE.DAILY-RETRY): a daily job that fails is made again through the day. */
+interface ClaimOptions {
+    /** The most attempts the run may have had, this one included (default: the lease's own, 2). */
+    maxAttempts?: number;
+    /**
+     * This machine's own earlier attempt at the run ended in failure, though its record may still read `running` (the
+     * write of its end failed, as it does when the store's quota is what the run failed on): claim it again. A `running`
+     * record of another machine, or one this machine has no failure of, is still never made again.
+     */
+    again?: boolean;
+}
 interface Lease {
     /** 'none', 'solo', 'firestore', or the plug-in's own name. */
     readonly mode: string;
@@ -193,9 +204,10 @@ interface Lease {
     /**
      * Claims one run of a timed job (a day's run of a daily job, an interval's run of an every() job), so that across a
      * hand-over it runs once, not on both machines. True: this machine runs it. False: it is or was run elsewhere. Throws
-     * when it cannot tell (the store unreachable): the run is not made, and is tried again later.
+     * when it cannot tell (the store unreachable): the run is not made, and is tried again later. A lease older than the
+     * options ignores them (a daily job's retries then stop at the attempts it allows).
      */
-    claimRun(app: string, job: string, slot: string): Promise<boolean>;
+    claimRun(app: string, job: string, slot: string, options?: ClaimOptions): Promise<boolean>;
     /** Tells how a claimed run ended. A failed run may be claimed once more (the next holder tries it again). */
     finishRun?(app: string, job: string, slot: string, ok: boolean): Promise<void>;
     /**
@@ -298,8 +310,15 @@ interface ServiceContext {
     }): void;
     /**
      * Runs `job` once a day at or after `at` (local "HH:MM"), also on the first check after the PC wakes past it. For a
-     * leased service each day's run is claimed through the lease first, so a hand-over between machines runs it once; a
-     * run that fails may be made once more by the next machine. The job's name defaults to "daily-HHMM".
+     * leased service each day's run is claimed through the lease first, so a hand-over between machines runs it once. The
+     * job's name defaults to "daily-HHMM".
+     *
+     * The day is marked done only when the run succeeds (the job returns, or its promise resolves, without `retryAt` in
+     * the result). A run that throws, or returns `{ retryAt }` (see RetryAt), is tried again on the same day: after 15
+     * minutes, 30 minutes, an hour, then every hour, or at the `retryAt` the job names, until it succeeds or the day ends
+     * (the next day's run starts afresh). A run missed while the PC was off, or the app paused, or the service stopped, is
+     * made once when it can (the first check after), not once for each day or each try missed. A run a stop cut off (the
+     * signal aborted) is tried again at once when the service starts.
      */
     daily(at: string, job: (signal: AbortSignal) => unknown, options?: {
         name?: string;
@@ -351,6 +370,29 @@ declare function defineService<T extends ServiceDefinition>(definition: T): T;
 declare function assertDefinition(d: unknown): asserts d is ServiceDefinition;
 /** The definition a service module exports (its default export, or `service`). */
 declare function definitionOf(mod: unknown): ServiceDefinition;
+/**
+ * What a daily job says when its run did not finish and it knows when to try again (DK.SERVICE.DAILY-RETRY): a returned
+ * object with `retryAt`, or an error it throws that carries one (`Object.assign(new Error('quota'), { retryAt })`). The
+ * time is a Date, epoch milliseconds or an ISO string ("2026-12-24T08:00:00Z"); the host takes it in place of its own
+ * backoff, and at least a minute from now. A result without `retryAt` is a success.
+ */
+interface RetryAt {
+    retryAt: Date | number | string;
+}
+/**
+ * The time a job's result (or the error it threw) names for its next try, in epoch milliseconds. undefined: it names none
+ * (a returned value without one is a success); NaN: it names one that cannot be read (a failure with the host's own backoff).
+ */
+declare function retryAtOf(x: unknown): number | undefined;
+/** The wait before a daily job's next try after its n-th failure of the day (n from 1): 15 minutes, 30 minutes, an hour, then hourly. */
+declare const DAILY_RETRY_BACKOFF_MS: readonly number[];
+declare function retryDelayMs(failures: number): number;
+/** A retry time a job names is at least this far from now (a job that names a moment already gone is not asked again at once). */
+declare const MIN_RETRY_MS = 60000;
+/** The attempts a daily run may have through the lease in one day (hourly after the first three, so the day's end comes first). */
+declare const DAILY_MAX_ATTEMPTS = 24;
+/** The start of the local day after `at`'s, in epoch milliseconds: a daily job's retries end there. */
+declare function endOfDay(at: Date): number;
 /** The local day ("YYYY-MM-DD") of a moment. */
 declare function localDay(at: Date): string;
 /** The day whose run of a daily job at `at` is due at `now`, or null (before the time, or the day's run done). */
@@ -823,5 +865,5 @@ declare function startServiceHost(o?: ServiceHostOptions): Promise<ServiceHost>;
 /** The control file a running host wrote (for the CLI), or null. */
 declare function readControl(home: string): ControlInfo | null;
 
-export { CONTROL_HEADER as C, DATABASE_ID as D, MENU_MAX as M, TRAY_STATE_FILE as O, PROJECT_ID as P, Tray as Q, TRAY_SCRIPT as T, trayView as a$, UPDATE_ID as a6, addOrigin as a7, asciiJson as a8, assertDefinition as a9, registerService as aA, removeLeaseApp as aB, removeOrigin as aC, removeTrayApp as aD, saveSettings as aE, serviceHome as aF, setFirestoreLease as aG, setLeaseApp as aH, setLeasePreferred as aI, setServiceOn as aJ, setTrayApp as aK, setTrayOn as aL, setTrayPwaKit as aM, settingsFile as aN, soloLease as aO, spawnTrayHost as aP, stampKit as aQ, stampModule as aR, startServiceHost as aS, trayAppProblem as aT, trayArgs as aU, trayCount as aV, trayEnv as aW, trayLabel as aX, trayMenu as aY, trayStatusText as aZ, trayTip as a_, assertOutsideRepository as aa, checkEntries as ab, codeInfo as ac, commitOf as ad, defaultSettings as ae, defineService as af, definitionOf as ag, describeCode as ah, dueDay as ai, failClosed as aj, fileLogger as ak, gitRootOf as al, isFirestoreLease as am, isOn as an, leaseFromSetting as ao, loadOpenApp as ap, loadSettings as aq, localDay as ar, memoryLogger as as, noLease as at, parseSettings as au, powershellPath as av, publicMessage as aw, readControl as ax, readTrayState as ay, redact as az, unregisterService as b0, updateEntry as b1, updateSettings as b2, updateTip as b3, APP_ID as f, DEFAULT_MENU as k, DEFAULT_PORT as l, MENU_TOKEN as u, SERVICE_ENTRY_MAX as w, SETTINGS_FILE as x, STATUS_MAX as y };
-export type { TrayMenuItem as $, ApiHandler as A, ServiceEntry as B, ServiceHost as E, FirestoreLeaseSetting as F, ServiceHttpHandler as G, Health as H, ServiceKind as I, ServiceSettings as J, ServiceState as K, Lease as L, ServiceTray as N, RestartState as R, ServiceHostOptions as S, TrayAction as U, TrayApp as V, TrayAppState as W, TrayAppStatus as X, TrayChild as Y, TrayEntry as Z, TrayLauncher as _, LeaseContext as a, TrayOptions as a0, TrayReport as a1, TraySetting as a2, TraySpawn as a3, TrayUpdate as a4, TrayView as a5, LeaseHolder as b, Logger as c, ServiceContext as d, AutostartControl as e, CodeInfo as g, CodeStamp as h, ControlInfo as i, CreateLease as j, FileLoggerOptions as m, FirestoreLeaseApp as n, HealthCode as o, HealthLease as p, HealthService as q, LeaseRole as r, LeaseSetting as s, LeaseState as t, RunningService as v, ServiceDefinition as z };
+export { CONTROL_HEADER as C, DAILY_MAX_ATTEMPTS as D, SERVICE_ENTRY_MAX as E, SETTINGS_FILE as G, STATUS_MAX as I, MENU_MAX as M, PROJECT_ID as P, TRAY_SCRIPT as W, TRAY_STATE_FILE as X, Tray as Y, trayAppProblem as a$, parseSettings as aA, powershellPath as aB, publicMessage as aC, readControl as aD, readTrayState as aE, redact as aF, registerService as aG, removeLeaseApp as aH, removeOrigin as aI, removeTrayApp as aJ, retryAtOf as aK, retryDelayMs as aL, saveSettings as aM, serviceHome as aN, setFirestoreLease as aO, setLeaseApp as aP, setLeasePreferred as aQ, setServiceOn as aR, setTrayApp as aS, setTrayOn as aT, setTrayPwaKit as aU, settingsFile as aV, soloLease as aW, spawnTrayHost as aX, stampKit as aY, stampModule as aZ, startServiceHost as a_, UPDATE_ID as ab, addOrigin as ac, asciiJson as ad, assertDefinition as ae, assertOutsideRepository as af, checkEntries as ag, codeInfo as ah, commitOf as ai, defaultSettings as aj, defineService as ak, definitionOf as al, describeCode as am, dueDay as an, endOfDay as ao, failClosed as ap, fileLogger as aq, gitRootOf as ar, isFirestoreLease as as, isOn as at, leaseFromSetting as au, loadOpenApp as av, loadSettings as aw, localDay as ax, memoryLogger as ay, noLease as az, trayArgs as b0, trayCount as b1, trayEnv as b2, trayLabel as b3, trayMenu as b4, trayStatusText as b5, trayTip as b6, trayView as b7, unregisterService as b8, updateEntry as b9, updateSettings as ba, updateTip as bb, APP_ID as f, DAILY_RETRY_BACKOFF_MS as l, DATABASE_ID as m, DEFAULT_MENU as n, DEFAULT_PORT as o, MENU_TOKEN as x, MIN_RETRY_MS as y };
+export type { TrayAppState as $, ApiHandler as A, RunningService as B, FirestoreLeaseSetting as F, Health as H, ServiceDefinition as J, ServiceEntry as K, Lease as L, ServiceHost as N, ServiceHttpHandler as O, ServiceKind as Q, RestartState as R, ServiceHostOptions as S, ServiceSettings as T, ServiceState as U, ServiceTray as V, TrayAction as Z, TrayApp as _, LeaseContext as a, TrayAppStatus as a0, TrayChild as a1, TrayEntry as a2, TrayLauncher as a3, TrayMenuItem as a4, TrayOptions as a5, TrayReport as a6, TraySetting as a7, TraySpawn as a8, TrayUpdate as a9, TrayView as aa, LeaseHolder as b, Logger as c, ServiceContext as d, AutostartControl as e, ClaimOptions as g, CodeInfo as h, CodeStamp as i, ControlInfo as j, CreateLease as k, FileLoggerOptions as p, FirestoreLeaseApp as q, HealthCode as r, HealthLease as s, HealthService as t, LeaseRole as u, LeaseSetting as v, LeaseState as w, RetryAt as z };

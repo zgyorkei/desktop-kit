@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -467,6 +467,40 @@ describe('the tray in the service', () => {
     f.spawned[0].say(`{"app":"${APP}","click":"pause"}`);
     expect(host.tray.paused(APP)).toBe(false);
     await until(() => runs === 1, 'the daily job to run after the pause');
+  });
+
+  it('skips the retry of a failed daily job while the app is paused, and makes it once when unpaused (DK.SERVICE.DAILY-RETRY)', async () => {
+    const home = trayHome();
+    const clock = { at: new Date(2026, 11, 24, 4, 0).getTime() };
+    const at = (h: number, m = 0) => new Date(2026, 11, 24, h, m).getTime();
+    let runs = 0;
+    const job = defineService({
+      name: 'lt-daily', app: APP, kind: 'local',
+      start: (c) => { c.daily('04:00', () => { runs++; if (runs === 1) throw new Error('quota (429)'); }); },
+    });
+    updateSettings(home, (s) => { s.services['lt-daily'] = { on: true }; });
+    const { host, f } = await startTray(home, { definitions: [job], now: () => new Date(clock.at) });
+    f.spawned[0].boot();
+    // the first run fails: the day is not marked, the retry waits for 04:15
+    await until(() => runs === 1, 'the first run');
+    const dataDir = path.join(home, 'data', 'lt-daily');
+    await until(() => existsSync(path.join(dataDir, '.daily-retry.json')), 'the failure to be recorded');
+    expect(existsSync(path.join(dataDir, '.daily.json'))).toBe(false);
+    // paused from the menu, then the backoff passes: no retry while paused
+    f.spawned[0].say(`{"app":"${APP}","click":"pause"}`);
+    expect(host.tray.paused(APP)).toBe(true);
+    clock.at = at(6, 0);
+    await wait(250);
+    expect(runs).toBe(1);
+    expect(existsSync(path.join(dataDir, '.daily.json'))).toBe(false);
+    // unpaused: the retry runs once, succeeds, and the day is marked
+    f.spawned[0].say(`{"app":"${APP}","click":"pause"}`);
+    expect(host.tray.paused(APP)).toBe(false);
+    await until(() => runs === 2, 'the retry after the pause');
+    await until(() => existsSync(path.join(dataDir, '.daily.json')), 'the day to be marked');
+    expect(JSON.parse(readFileSync(path.join(dataDir, '.daily.json'), 'utf8'))).toEqual({ 'daily-0400': '2026-12-24' });
+    await wait(250);
+    expect(runs).toBe(2);
   });
 
   it('answers 404 for an app without a tray icon, 400 for a body that is not a report', async () => {

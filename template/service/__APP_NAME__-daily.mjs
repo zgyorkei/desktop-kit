@@ -14,7 +14,8 @@ export default defineService({
     let last = null;
     ctx.daily('04:00', async (signal) => {
       // the job's work goes here (a scraper through desktop-kit/scraper, a Firestore write through the service's
-      // account); it stops when `signal` aborts
+      // account); it stops when `signal` aborts. A throw is tried again later today (15 min, 30 min, 1 h, then hourly);
+      // `return { retryAt: '2026-01-01T08:00:00Z' }` names the time (README, "A daily job that fails")
       if (signal.aborted) return;
       last = { at: new Date().toISOString(), ok: true };
       ctx.log.info('the daily job ran');

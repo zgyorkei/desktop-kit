@@ -532,6 +532,22 @@ function definitionOf(mod) {
   assertDefinition(d);
   return d;
 }
+function retryAtOf(x) {
+  if (typeof x !== "object" || x === null || !("retryAt" in x)) return void 0;
+  const v = x.retryAt;
+  if (v === void 0 || v === null) return void 0;
+  const ms = v instanceof Date ? v.getTime() : typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) : Number.NaN;
+  return Number.isFinite(ms) ? ms : Number.NaN;
+}
+var DAILY_RETRY_BACKOFF_MS = [15 * 6e4, 30 * 6e4, 60 * 6e4];
+function retryDelayMs(failures) {
+  return DAILY_RETRY_BACKOFF_MS[Math.max(0, Math.min(failures, DAILY_RETRY_BACKOFF_MS.length) - 1)];
+}
+var MIN_RETRY_MS = 6e4;
+var DAILY_MAX_ATTEMPTS = 24;
+function endOfDay(at) {
+  return new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1).getTime();
+}
 var HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 function assertTimeOfDay(at) {
   if (!HHMM.test(at)) throw new Error(`desktop-kit/service: ${JSON.stringify(at)} is not a time of day as HH:MM`);
@@ -1151,12 +1167,13 @@ function firestoreLease(o) {
         }
       }));
     },
-    claimRun: async (app, job, slot) => {
+    claimRun: async (app, job, slot, options) => {
       const a = apps.get(app);
       if (!a || !holdsNow(a)) return false;
       const store = storeOf(app);
       if (!store) return false;
       const p = runPath(app, job, slot);
+      const maxAttempts = Math.max(MAX_RUN_ATTEMPTS, Math.floor(options?.maxAttempts ?? 0));
       for (let attempt = 0; attempt < 4; attempt++) {
         const doc = await store.get(p);
         const t = now();
@@ -1166,7 +1183,8 @@ function firestoreLease(o) {
           if (await store.create(p, running)) return true;
           continue;
         }
-        if (doc.data.state !== "failed" || attempts >= MAX_RUN_ATTEMPTS) return false;
+        const ownFailure = options?.again === true && doc.data.state === "running" && doc.data.holder === me.id;
+        if (doc.data.state !== "failed" && !ownFailure || attempts >= maxAttempts) return false;
         if (await store.update(p, running, doc.version)) return true;
       }
       return false;
@@ -1304,7 +1322,7 @@ function failClosed(lease, log) {
         log.error(`the lease of ${app} could not be let go`, err);
       }
     },
-    claimRun: async (app, job, slot) => await lease.claimRun(app, job, slot) === true,
+    claimRun: async (app, job, slot, options) => await lease.claimRun(app, job, slot, options) === true,
     finishRun: async (app, job, slot, ok) => {
       try {
         await lease.finishRun?.(app, job, slot, ok);
@@ -2568,6 +2586,7 @@ async function startServiceHost(o = {}) {
     const appDataDir = path8.join(home, "apps", def.app);
     fs8.mkdirSync(appDataDir, { recursive: true });
     const dailyFile = path8.join(dataDir, ".daily.json");
+    const retryFile = path8.join(dataDir, ".daily-retry.json");
     const track = (t) => {
       slot.timers.add(t);
       return t;
@@ -2586,9 +2605,9 @@ async function startServiceHost(o = {}) {
       jobNames.add(jobName);
       return jobName;
     };
-    const claim = async (runJob, runSlot, warned) => {
+    const claim = async (runJob, runSlot, warned, options) => {
       try {
-        const mine = await lease.claimRun(def.app, runJob, runSlot);
+        const mine = await lease.claimRun(def.app, runJob, runSlot, options);
         warned.on = false;
         return mine;
       } catch (err) {
@@ -2703,39 +2722,77 @@ async function startServiceHost(o = {}) {
         const runJob = `${def.name}.${jobName}`;
         const warned = { on: false };
         let busy = false;
+        const readMap = (file) => {
+          try {
+            const v = JSON.parse(fs8.readFileSync(file, "utf8"));
+            return typeof v === "object" && v !== null && !Array.isArray(v) ? v : {};
+          } catch {
+            return {};
+          }
+        };
+        const changeMap = (file, change) => {
+          const m = readMap(file);
+          change(m);
+          writeFileAtomicSync(file, JSON.stringify(m));
+        };
+        const markDone = (day) => {
+          changeMap(dailyFile, (m) => {
+            m[jobName] = day;
+          });
+          if (jobName in readMap(retryFile)) changeMap(retryFile, (m) => {
+            delete m[jobName];
+          });
+        };
+        const when = (ms) => new Date(ms).toISOString();
         const check = async () => {
           if (busy || signal.aborted) return;
-          let last = {};
-          try {
-            last = JSON.parse(fs8.readFileSync(dailyFile, "utf8"));
-          } catch {
-          }
+          const last = readMap(dailyFile);
           const day = dueDay(now(), at, last[jobName]);
           if (!day || tray.held(def.app)) return;
+          const entry = readMap(retryFile)[jobName];
+          const failed = entry && entry.day === day && Number.isFinite(entry.failures) && Number.isFinite(entry.retryAt) ? entry : void 0;
+          if (failed && now().getTime() < failed.retryAt) return;
           if (!begin()) return;
           busy = true;
           try {
             if (leased) {
               if (!lease.state(def.app).holds) return;
-              const mine = await claim(runJob, day, warned);
+              const mine = await claim(runJob, day, warned, { maxAttempts: DAILY_MAX_ATTEMPTS, ...failed ? { again: true } : {} });
               if (mine === void 0) return;
               if (!mine) {
-                slog.info(`${jobName} for ${day} is run by another machine`);
-                last[jobName] = day;
-                writeFileAtomicSync(dailyFile, JSON.stringify(last));
+                slog.info(failed ? `${jobName} for ${day} is not tried again: another machine has run it, or its attempts are used up` : `${jobName} for ${day} is run by another machine`);
+                markDone(day);
                 return;
               }
             }
-            last[jobName] = day;
-            writeFileAtomicSync(dailyFile, JSON.stringify(last));
-            slog.info(`${jobName} for ${day} started`);
-            let ok = false;
+            slog.info(`${jobName} for ${day} ${failed ? `started again (${failed.failures} failure${failed.failures === 1 ? "" : "s"} so far today)` : "started"}`);
+            let outcome;
+            let threw = false;
             try {
-              await job(signal);
-              ok = true;
-              slog.info(`${jobName} for ${day} done`);
+              outcome = await job(signal);
             } catch (err) {
+              threw = true;
+              outcome = err;
               slog.error(`${jobName} failed`, err);
+            }
+            const named = retryAtOf(outcome);
+            const ok = !threw && named === void 0;
+            if (ok) {
+              markDone(day);
+              slog.info(`${jobName} for ${day} done`);
+            } else {
+              const t = now().getTime();
+              const cut2 = signal.aborted;
+              const failures = (failed?.failures ?? 0) + (cut2 ? 0 : 1);
+              const given = named !== void 0 && Number.isFinite(named) ? Math.max(named, t + MIN_RETRY_MS) : void 0;
+              if (named !== void 0 && given === void 0) slog.warn(`${jobName} named a retry time that could not be read; the backoff is used`);
+              const retryAt = cut2 ? t : given ?? t + retryDelayMs(failures);
+              changeMap(retryFile, (m) => {
+                m[jobName] = { day, failures, retryAt };
+              });
+              if (!cut2) {
+                slog.warn(retryAt >= endOfDay(new Date(t)) ? `${jobName} for ${day} did not succeed (failure ${failures}); the day ends before ${when(retryAt)}, so it is not tried again today` : `${jobName} for ${day} did not succeed (failure ${failures}); tried again from ${when(retryAt)}${given !== void 0 ? " (the time the job named)" : ""}`);
+              }
             }
             if (leased) await finish(runJob, day, ok);
           } catch (err) {
