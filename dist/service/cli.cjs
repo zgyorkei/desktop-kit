@@ -2912,11 +2912,13 @@ async function startServiceHost(o = {}) {
             const runSlot = new Date(Math.floor(t / ms) * ms).toISOString().replace(/:/g, "");
             if (await claim(runJob, runSlot, warned) !== true) return;
             let ok = false;
-            try {
-              await job(signal);
-              ok = true;
-            } catch (err) {
-              slog.error(`${jobName} ${runSlot} failed`, err);
+            if (!signal.aborted) {
+              try {
+                await job(signal);
+                ok = true;
+              } catch (err) {
+                slog.error(`${jobName} ${runSlot} failed`, err);
+              }
             }
             await finish(runJob, runSlot, ok);
           } finally {
