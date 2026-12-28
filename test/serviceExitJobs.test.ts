@@ -176,7 +176,7 @@ async function startApp(definitions: ServiceDefinition[], o: { exited?: boolean;
     tray: { spawn: () => { const f = new FakeHost(); spawned.push(f); return f; }, openApp: () => ({}), platform: 'win32', restartDelayMs: 10, closeDelayMs: 30, closeRetryMs: 30 },
   });
   hosts.push(host);
-  const h = spawned[0]!;
+  const h = spawned[0];
   h.boot();
   return { host, h, home, port: host.port, log, spy, logFile: path.join(home, 'data', SVC, 'reminders.log') };
 }
@@ -227,7 +227,7 @@ for (const [label, make] of variants) {
       const page = await openWindow(x.port);
       await until(() => x.host.stateOf(SVC) === 'running', 'the service to start again');
       expect(x.host.tray.exited(APP)).toBe(false);
-      expect(readTrayState(x.home)[APP]!.exited).toBe(false);
+      expect(readTrayState(x.home)[APP].exited).toBe(false);
       expect(f.calls).toHaveLength(1);
       await toNextTick();
       expect(f.calls).toHaveLength(1);
@@ -267,15 +267,15 @@ for (const [label, make] of variants) {
       await until(() => x.host.stateOf(SVC) === 'running', 'the service to start');
       await advance(FIRST_TICK);
       expect(f.calls).toHaveLength(1);
-      expect(f.calls[0]!.signal?.aborted).toBe(false);
-      expect(f.calls[0]!.settled).toBe(false);
+      expect(f.calls[0].signal?.aborted).toBe(false);
+      expect(f.calls[0].settled).toBe(false);
       expect(x.spy.finishes).toEqual([]);
 
       x.h.click('exit');
       await exited(x);
       // the call was cut off by the stop signal, and the job came back (the run was ended in the lease, not left open)
-      expect(f.calls[0]!.signal?.aborted).toBe(true);
-      expect(f.calls[0]!.settled).toBe(true);
+      expect(f.calls[0].signal?.aborted).toBe(true);
+      expect(f.calls[0].settled).toBe(true);
       await until(() => x.spy.finishes.length === 1, 'the cut-off run to end');
       // a stop is no failure of the website: no line in the job's own log, no error line in the service's
       expect(existsSync(x.logFile)).toBe(false);
@@ -303,7 +303,7 @@ for (const [label, make] of variants) {
       await until(() => x.spy.finishes.length === 1, 'the claimed run to end');
       // the service was stopped before the run began: the sender is not called, and the run is not recorded as done
       expect(f.calls).toHaveLength(0);
-      expect(x.spy.finishes[0]!.ok).toBe(false);
+      expect(x.spy.finishes[0].ok).toBe(false);
     });
 
     it('stays stopped across a restart of the service while the app is exited, and runs when a window opens', async () => {
@@ -344,7 +344,7 @@ for (const [label, make] of variants) {
         await advance(1);
         expect(f.calls).toHaveLength(round);
         page.close();
-        await until(() => !x.host.tray.status().apps[APP]!.open, 'the page to go');
+        await until(() => !x.host.tray.status().apps[APP].open, 'the page to go');
       }
     });
   });
