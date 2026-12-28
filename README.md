@@ -1141,6 +1141,13 @@ this order:
    as at a normal start, with the count and status it last had, and a pass of the host still closing windows stops. A
    report (`POST /tray/<app>`) from a page without a stream does not bring it back, and neither does a click.
 
+A leased `every()` job (SmakMal's `sm-reminders`, every 15 minutes) is held by Exit in two places: the tick does nothing
+for an exited app, and a run whose claim is still on its way when the service is stopped does not start the job (the
+signal is already aborted; the run is ended as not done), so no call is made after Exit. A call in flight is cut off by
+the job's `signal`. After a window opens again the job's next tick is the next quarter hour plus 1 s; it makes no call
+when it starts. `test/serviceExitJobs.test.ts` runs this with the real host, tray and lease and a fake clock
+(DK.TRAY.EXIT.SM-CHECK).
+
 When no app has an icon left, the service and the tray host run on unseen (the other apps' services, the lease, the
 routes and the next sign-in's icons need them; stopping would make "Exit" end the service for every app, which the user
 did not ask for). `tray status` names an exited app: `exited (no icon, no timed jobs, until a window of it opens)`.

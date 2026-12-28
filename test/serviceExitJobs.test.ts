@@ -160,7 +160,7 @@ interface Started { host: ServiceHost; h: FakeHost; home: string; port: number; 
  * The service host with the app on the tray (its page has linked, as Exit needs) and the reminder service on, under a
  * lease this machine holds. `exited`: the tray's file says the app had exited before this start.
  */
-async function startApp(definitions: ServiceDefinition[], o: { exited?: boolean } = {}): Promise<Started> {
+async function startApp(definitions: ServiceDefinition[], o: { exited?: boolean; stopTimeoutMs?: number } = {}): Promise<Started> {
   const home = mkdtempSync(path.join(os.tmpdir(), 'dk-exit-jobs-'));
   dirs.push(home);
   setTrayApp(home, APP, { appId: APP_ID, name: 'SmakMal' });
@@ -172,6 +172,7 @@ async function startApp(definitions: ServiceDefinition[], o: { exited?: boolean 
   const log = memoryLogger();
   const host = await startServiceHost({
     home, port: 0, log, version: '9.9.9', execArgv: [], nodeOptions: '', updateCheckMs: 0, lease, definitions,
+    ...(o.stopTimeoutMs !== undefined ? { stopTimeoutMs: o.stopTimeoutMs } : {}),
     tray: { spawn: () => { const f = new FakeHost(); spawned.push(f); return f; }, openApp: () => ({}), platform: 'win32', restartDelayMs: 10, closeDelayMs: 30, closeRetryMs: 30 },
   });
   hosts.push(host);
@@ -244,7 +245,8 @@ for (const [label, make] of variants) {
       let release: () => void = () => undefined;
       const slowStop = new Promise<void>((resolve) => { release = resolve; });
       const slow = defineService({ name: 'a-slow', app: APP, kind: 'local', start: () => ({ stop: () => slowStop }) });
-      const x = await startApp([slow, make!()]);
+      // the host's stop timeout (10 s on the fake clock) is longer than the advance below, or it would give up on the slow service and stop the reminders before the tick
+      const x = await startApp([slow, make!()], { stopTimeoutMs: 10 * INTERVAL });
       await until(() => x.host.stateOf(SVC) === 'running' && x.host.stateOf('a-slow') === 'running', 'both services to start');
       x.h.click('exit');
       await until(() => x.host.tray.exited(APP) && x.host.stateOf('a-slow') === 'stopping', 'the exit to reach the slow service');

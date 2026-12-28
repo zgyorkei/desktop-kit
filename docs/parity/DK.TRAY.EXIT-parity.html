@@ -56,7 +56,7 @@ code{background:#eef2ff;padding:1px 5px;border-radius:4px}
 <table>
 <tr><th>Feature</th><th>Desktop app</th><th>Chrome app with Exit</th></tr>
 <tr><td>Quit</td><td>the X</td><td class="yes">the X closes the window and the icon stays; Exit is the new tray entry (the default menu's)</td></tr>
-<tr><td>Reminder timer stops on quit</td><td>yes</td><td class="gap">the reminders are the <code>sm-reminders</code> service job (every 15 minutes, leased); Exit stops it with the app's services; read from <code>service/sm-reminders.mjs</code> (its job takes the abort signal), not run (gap 4)</td></tr>
+<tr><td>Reminder timer stops on quit</td><td>yes</td><td class="yes">the reminders are the <code>sm-reminders</code> service job (every 15 minutes, leased); Exit stops it with the app's services. Run by <code>test/serviceExitJobs.test.ts</code> (real host, tray and lease, fake clock, a stubbed fetch, no live route): no call after Exit though ticks are due, a call in flight is aborted, a call again on the next tick after a window opens (DK.TRAY.EXIT.SM-CHECK). It showed one fault, fixed: a run claimed just before Exit started the job with an aborted signal</td></tr>
 <tr><td>Sign-in cancelled on quit</td><td>yes</td><td class="yes">the sign-in is in the page; closing the window ends it</td></tr>
 <tr><td>Window closed by Exit</td><td>yes</td><td class="yes">yes; title "SmakM&aring;l" is the tray's name</td></tr>
 </table>
@@ -70,7 +70,7 @@ code{background:#eef2ff;padding:1px 5px;border-radius:4px}
 <li><b>DK.TRAY.EXIT.BT-SHEET-ON-EXIT: BrickBudget copies to the sheet before it closes.</b> The page needs a pre-exit hook (pwa-kit's <code>exit</code> handler, PWA.SERVICE.EXIT, comes first) that runs the sheet copier at once. Exit has to wait for it: the host's close pass must not start before the page answers (an "exiting" note from the page, then a 15 s ceiling as the desktop app had), or the host closes the window under the copy. Today the host's first pass is 1.5 s after the click.</li>
 <li><b>DK.TRAY.EXIT.TITLE: report the window title.</b> pwa-kit 0.6.0's <code>connectService</code> sends only <code>count</code>, <code>pending</code>, <code>actions</code>. It should send <code>document.title</code> (and again when it changes), so an app whose title differs from its tray name is still found. All four apps match today by their static titles; this guards a future title change.</li>
 <li><b>DK.TRAY.EXIT.LT-CHECK: Brick Tracker's exit checked end to end.</b> Exit while the prices refresh and the daily backup run, then open the app again: the refresh is recorded as stopped (not as an alerting error), the backup leaves no half-written file, the Drive sync in the page resumes.</li>
-<li><b>DK.TRAY.EXIT.SM-CHECK: SmakM&aring;l's reminder stops on Exit.</b> Confirm with <code>tray status</code> and the service log that <code>sm-reminders</code> sends nothing after Exit and sends again after the app opens.</li>
+<li><b>DK.TRAY.EXIT.SM-CHECK: SmakM&aring;l's reminder stops on Exit. Done.</b> <code>test/serviceExitJobs.test.ts</code> (and three specs in smakmal's <code>test/smakmalReminders.test.ts</code>) show that <code>sm-reminders</code> sends nothing after Exit, that a call in flight is aborted, and that it sends again on the next tick after the app opens. Not done: the real tray menu was not clicked and the live route was not called. A run cut off by Exit whose job swallows the abort is finished as done in the lease; Exit keeps the lease, so it has no effect.</li>
 </ol>
 </div>
 

@@ -65,7 +65,7 @@ and stops the 15 minute reminder timer.
 | Feature | Desktop app | Chrome app with Exit |
 | --- | --- | --- |
 | Quit | the X | the X closes the window; the icon stays; Exit is the new tray entry (the default menu's) |
-| Reminder timer stops on quit | yes | the reminders are now the `sm-reminders` service job (every 15 minutes, leased); Exit stops it with the app's other services. Read from `service/sm-reminders.mjs` (its job takes the abort signal); not run to the end here. **Gap 4** |
+| Reminder timer stops on quit | yes | the reminders are now the `sm-reminders` service job (every 15 minutes, leased); Exit stops it with the app's other services. Run by `test/serviceExitJobs.test.ts` (real host, tray and lease, fake clock, a stubbed fetch, no live route): no call after Exit though ticks are due, a call in flight is aborted, a call again on the next tick after a window opens (DK.TRAY.EXIT.SM-CHECK). It showed one fault, fixed: a run claimed just before Exit started the job with an aborted signal (the host now ends it as not done; `sm-reminders` also makes no call with an aborted signal). |
 | Sign-in cancelled on quit | yes | the sign-in is in the page; closing the window ends it |
 | Window closed by Exit | yes | yes (window title "SmakMål" is the tray's name) |
 
@@ -91,8 +91,12 @@ offered to an app whose page has never linked (DK.TRAY.EXIT.UNLINKED), so its me
    daily backup run, then open the app again: the refresh's "stopped" run is recorded as stopped (not as an error
    that alerts), the backup leaves no half-written file, and the Drive sync in the page resumes. The desktop app
    stopped the Drive worker and flushed its store on quit; the Chrome app's counterparts were read, not run.
-4. **DK.TRAY.EXIT.SM-CHECK: SmakMål's reminder stops on Exit.** Confirm, with `tray status` and the service log, that
-   `sm-reminders` sends nothing after Exit and sends again after the app opens. Read from the code, not run.
+4. **DK.TRAY.EXIT.SM-CHECK: SmakMål's reminder stops on Exit. Done.** `test/serviceExitJobs.test.ts` (and three specs in
+   smakmal's `test/smakmalReminders.test.ts`) show that `sm-reminders` sends nothing after Exit, that a call in flight
+   is aborted, and that it sends again on the next tick after the app opens. Not done: the real tray menu was not
+   clicked and the live route was not called (the cron secret is not used). One thing stays as it is: a run cut off by
+   Exit whose job swallows the abort and returns is finished as done in the lease; Exit keeps the lease and the next
+   tick is at most 15 minutes away, so it has no effect.
 
 ## Chrome after the last window
 
