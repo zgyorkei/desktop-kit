@@ -1426,6 +1426,8 @@ var EXIT_ID = "exit";
 var CLOSE_DELAY_MS = 1500;
 var CLOSE_RETRY_MS = 2e3;
 var CLOSE_PASSES = 4;
+var EXIT_WAIT_MS = 15e3;
+var EXIT_DONE_DELAY_MS = 500;
 var MAX_ORIGINS = 4;
 var MAX_TITLES = 4;
 var WINDOW_TITLE_MAX = 80;
@@ -1777,6 +1779,12 @@ var Tray = class {
   clicking = 0;
   /** app -> the timer of the host's next close pass of its windows (after an Exit) */
   closing = /* @__PURE__ */ new Map();
+  /** app -> when its Exit was clicked (ms): kept while the app has exited, to count the longest wait for a page that is saving */
+  exitedAt = /* @__PURE__ */ new Map();
+  /** The exited apps whose page said it is saving before its window closes (`exiting: true` in its report) and has not said it is done. */
+  saving = /* @__PURE__ */ new Set();
+  /** app -> the close pass that is waiting for a page that is saving (its timer, in `closing`, is the longest wait) */
+  holdingPass = /* @__PURE__ */ new Map();
   /** Takes the tray setting (at the start and on each reload): the host starts, follows or ends with it. */
   configure(setting) {
     const next = setting ?? { on: false, apps: {} };
@@ -1789,6 +1797,7 @@ var Tray = class {
         if (this.up) this.child?.write(asciiJson({ remove: app }));
         this.closeStreams(app);
         this.stopClosing(app);
+        this.forgetExitWait(app);
       }
     }
     if (!this.shouldRun()) {
@@ -1915,7 +1924,10 @@ var Tray = class {
     if (b.actions !== void 0 && !Array.isArray(b.actions)) return { error: "actions is not a list" };
     if (b.status !== void 0 && typeof b.status !== "string") return { error: "status is not a text" };
     if (b.title !== void 0 && typeof b.title !== "string") return { error: "title is not a text" };
+    if (b.exiting !== void 0 && typeof b.exiting !== "boolean") return { error: "exiting is not true or false" };
     if (b.menu !== void 0 && !isMenu(b.menu)) return { error: `menu is not a list of up to ${MENU_MAX} menu entries` };
+    if (typeof b.exiting === "boolean") this.noteExiting(app, b.exiting);
+    if (Object.keys(b).every((k) => k === "exiting")) return { ok: true };
     const actions = Array.isArray(b.actions) ? b.actions.map(readAction).filter((a) => !!a && sameOrigin(a.url, origin)).slice(0, MAX_ACTIONS) : void 0;
     this.change(app, (s) => {
       noteOrigin(s, origin);
@@ -1983,6 +1995,7 @@ var Tray = class {
       if (s && s.size === 0) {
         this.streams.delete(app);
         if (this.hidden.delete(app)) this.render(app);
+        this.noteExiting(app, false);
         this.tellWindows(app, false);
       }
     };
@@ -2134,6 +2147,8 @@ var Tray = class {
       return;
     }
     this.hidden.delete(app);
+    this.saving.delete(app);
+    this.exitedAt.set(app, Date.now());
     this.change(app, (s) => {
       s.exited = true;
     });
@@ -2151,6 +2166,7 @@ var Tray = class {
   unexit(app, why = "tray unexit") {
     if (!this.appState(app).exited) return false;
     this.stopClosing(app);
+    this.forgetExitWait(app);
     this.change(app, (s) => {
       s.exited = false;
     });
@@ -2158,10 +2174,10 @@ var Tray = class {
     this.o.onExitChange?.(app, false);
     return true;
   }
-  /** The host's pass `pass` over the app's windows, after the pages had time to close their own. */
-  scheduleClose(app, pass) {
+  /** The host's pass `pass` over the app's windows, after the pages had time to close their own (`after` ms when the caller says). */
+  scheduleClose(app, pass, after) {
     this.stopClosing(app);
-    const ms = pass === 1 ? this.o.closeDelayMs ?? CLOSE_DELAY_MS : this.o.closeRetryMs ?? CLOSE_RETRY_MS;
+    const ms = after ?? (pass === 1 ? this.o.closeDelayMs ?? CLOSE_DELAY_MS : this.o.closeRetryMs ?? CLOSE_RETRY_MS);
     const timer = setTimeout(() => {
       this.closePass(app, pass);
     }, ms);
@@ -2172,6 +2188,47 @@ var Tray = class {
     const t = this.closing.get(app);
     if (t) clearTimeout(t);
     this.closing.delete(app);
+    this.holdingPass.delete(app);
+  }
+  /**
+   * DK.TRAY.EXIT.BT-SHEET-ON-EXIT: a page's note (`exiting` in its report, POST /tray/<app>) that it is saving before its
+   * window closes (true) or is done (false). Only an app that has exited is held: a note at any other time is not heard.
+   * While a page is saving no close pass goes to the host (the window is not closed under the save): the pass that was due
+   * waits, at most exitWaitMs after the Exit's click, and follows exitDoneMs after the page says it is done. A page that
+   * sends no note keeps the timing as it was. One page's "done" ends the wait for all of the app's pages (the report has
+   * no page id), and so does the last stream of the app ending.
+   */
+  noteExiting(app, exiting) {
+    if (!this.exited(app)) return;
+    if (exiting) {
+      this.saving.add(app);
+      return;
+    }
+    if (!this.saving.delete(app)) return;
+    this.o.log.info(`${app}: its page is done saving; its windows are closed in a moment`);
+    this.releaseHeldClose(app);
+  }
+  /** A close pass that was held for a page that is saving goes ahead exitDoneMs from now. */
+  releaseHeldClose(app) {
+    const pass = this.holdingPass.get(app);
+    if (pass === void 0) return;
+    this.scheduleClose(app, pass, this.o.exitDoneMs ?? EXIT_DONE_DELAY_MS);
+  }
+  /** How long a close pass of the app still waits for a page that is saving (ms); 0 for none, or once the longest wait is over. */
+  exitWaitLeft(app) {
+    if (!this.saving.has(app)) return 0;
+    const left = (this.o.exitWaitMs ?? EXIT_WAIT_MS) - (Date.now() - (this.exitedAt.get(app) ?? 0));
+    if (left > 0) return left;
+    this.saving.delete(app);
+    const total = this.o.exitWaitMs ?? EXIT_WAIT_MS;
+    this.o.log.warn(`${app}: its page was still saving ${total % 1e3 === 0 ? `${total / 1e3} s` : `${total} ms`} after Exit; its windows are closed anyway`);
+    return 0;
+  }
+  /** Ends everything the Exit's wait for a saving page kept (the app came back, or is no longer in the tray). */
+  forgetExitWait(app) {
+    this.saving.delete(app);
+    this.exitedAt.delete(app);
+    this.holdingPass.delete(app);
   }
   /**
    * Asks the tray host to close the app's windows through UI Automation (WindowPattern.Close on its own top-level Chrome
@@ -2181,9 +2238,17 @@ var Tray = class {
    */
   closePass(app, pass) {
     this.closing.delete(app);
+    this.holdingPass.delete(app);
     if (this.stopped || !this.exited(app)) return;
     if (pass > CLOSE_PASSES) {
       if (this.open(app)) this.o.log.warn(`${app}: a window of it is still open after Exit; it stays exited (a window of it opening ends that)`);
+      return;
+    }
+    const waitMs = this.exitWaitLeft(app);
+    if (waitMs > 0) {
+      this.o.log.info(`${app}: its page is saving before its window closes; the windows are closed when it is done, ${Math.ceil(waitMs / 1e3)} s at most`);
+      this.scheduleClose(app, pass, waitMs);
+      this.holdingPass.set(app, pass);
       return;
     }
     const conf = this.setting.apps[app];

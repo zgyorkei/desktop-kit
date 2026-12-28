@@ -604,6 +604,9 @@ interface TrayOptions {
     /** How long after Exit the host closes what is left of the app's windows (default CLOSE_DELAY_MS), and between its passes (CLOSE_RETRY_MS). */
     closeDelayMs?: number;
     closeRetryMs?: number;
+    /** The longest the first close pass waits for a page that said it is saving (default EXIT_WAIT_MS), and how soon it follows once the page is done (EXIT_DONE_DELAY_MS). */
+    exitWaitMs?: number;
+    exitDoneMs?: number;
 }
 interface TrayAppStatus {
     count: number;
@@ -614,13 +617,19 @@ interface TrayAppStatus {
     hidden: boolean;
     open: boolean;
 }
-/** A page's report as it came in (POST /tray/<app>), checked by report(). An empty status clears it. */
+/**
+ * A page's report as it came in (POST /tray/<app>), checked by report(). An empty status clears it. `exiting` is a note, not
+ * state (DK.TRAY.EXIT.BT-SHEET-ON-EXIT): true while the page saves before its window closes after the tray's Exit, false
+ * when it is done; it is not kept.
+ */
 interface TrayReport {
     count?: number;
     pending?: number;
     actions?: TrayAction[];
     status?: string;
     menu?: string[];
+    title?: string;
+    exiting?: boolean;
 }
 /** The entries a service sets, checked: a list of 12 at most, each id once, each text there. */
 declare function checkEntries(entries: unknown): TrayEntry[];
@@ -650,6 +659,12 @@ declare class Tray {
     private clicking;
     /** app -> the timer of the host's next close pass of its windows (after an Exit) */
     private readonly closing;
+    /** app -> when its Exit was clicked (ms): kept while the app has exited, to count the longest wait for a page that is saving */
+    private readonly exitedAt;
+    /** The exited apps whose page said it is saving before its window closes (`exiting: true` in its report) and has not said it is done. */
+    private readonly saving;
+    /** app -> the close pass that is waiting for a page that is saving (its timer, in `closing`, is the longest wait) */
+    private readonly holdingPass;
     constructor(o: TrayOptions);
     /** Takes the tray setting (at the start and on each reload): the host starts, follows or ends with it. */
     configure(setting: TraySetting | undefined): void;
@@ -718,9 +733,24 @@ declare class Tray {
      * Returns whether the app had exited.
      */
     unexit(app: string, why?: string): boolean;
-    /** The host's pass `pass` over the app's windows, after the pages had time to close their own. */
+    /** The host's pass `pass` over the app's windows, after the pages had time to close their own (`after` ms when the caller says). */
     private scheduleClose;
     private stopClosing;
+    /**
+     * DK.TRAY.EXIT.BT-SHEET-ON-EXIT: a page's note (`exiting` in its report, POST /tray/<app>) that it is saving before its
+     * window closes (true) or is done (false). Only an app that has exited is held: a note at any other time is not heard.
+     * While a page is saving no close pass goes to the host (the window is not closed under the save): the pass that was due
+     * waits, at most exitWaitMs after the Exit's click, and follows exitDoneMs after the page says it is done. A page that
+     * sends no note keeps the timing as it was. One page's "done" ends the wait for all of the app's pages (the report has
+     * no page id), and so does the last stream of the app ending.
+     */
+    private noteExiting;
+    /** A close pass that was held for a page that is saving goes ahead exitDoneMs from now. */
+    private releaseHeldClose;
+    /** How long a close pass of the app still waits for a page that is saving (ms); 0 for none, or once the longest wait is over. */
+    private exitWaitLeft;
+    /** Ends everything the Exit's wait for a saving page kept (the app came back, or is no longer in the tray). */
+    private forgetExitWait;
     /**
      * Asks the tray host to close the app's windows through UI Automation (WindowPattern.Close on its own top-level Chrome
      * windows, found by the page origins the tray has seen or by the app's name; never a tabbed browser window). At least
