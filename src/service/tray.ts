@@ -1090,7 +1090,7 @@ function noteOrigin(s: TrayAppState, origin: string | undefined): void {
 /** A page's window title as kept: no control characters, trimmed, cut; undefined for an empty one. */
 function windowTitle(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const t = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, WINDOW_TITLE_MAX).trim();
+  const t = value.replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, WINDOW_TITLE_MAX).trim();
   return t || undefined;
 }
 

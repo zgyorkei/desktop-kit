@@ -2572,7 +2572,7 @@ function noteOrigin(s, origin) {
 }
 function windowTitle(value) {
   if (typeof value !== "string") return void 0;
-  const t = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, WINDOW_TITLE_MAX).trim();
+  const t = value.replace(new RegExp("\\p{Cc}", "gu"), " ").replace(/\s+/g, " ").trim().slice(0, WINDOW_TITLE_MAX).trim();
   return t || void 0;
 }
 function noteTitle(s, title) {

@@ -791,7 +791,7 @@ describe('the tray in the service', () => {
     page.close();
   });
 
-  it('reads a tray.json from before Exit with `quit: true` as an exited app', async () => {
+  it('reads a tray.json from before Exit with `quit: true` as an exited app', () => {
     const home = trayHome();
     writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { quit: true, origins: [VERCEL, 'not a url', 'ftp://x.test', `${VERCEL}/path`] } } }));
     expect(readTrayState(home)[APP]).toMatchObject({ exited: true, origins: [VERCEL] });
