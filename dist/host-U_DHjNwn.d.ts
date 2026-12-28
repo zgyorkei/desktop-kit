@@ -274,6 +274,8 @@ interface ServiceTray {
      * (the `exit` event, see the README's protocol) and the tray host closes what is left of its windows, its tray icon is
      * removed, and its timed jobs and services stop (this service included, so code after the call may find its signal
      * aborted), until a window of the app opens again (its pin, the Start menu). Kept across restarts of the service.
+     * Does nothing, and logs a warning, for an app none of whose pages has ever opened its event stream (pwa-kit's
+     * connectService): nothing could bring it back (DK.TRAY.EXIT.UNLINKED).
      */
     exit(): void;
     /** The same as exit(): the name this method had when it only held the app's jobs and kept its icon. */
@@ -448,6 +450,12 @@ interface TrayAppState {
      * stopped, until a window of the app opens (its page's stream connects). tray.json before DK.TRAY.EXIT held `quit` for it.
      */
     exited: boolean;
+    /**
+     * A page of the app has opened its event stream at least once (pwa-kit's connectService; DK.TRAY.EXIT.UNLINKED). Only
+     * then is Exit offered (the menu, ctx.tray.exit): an exited app comes back only by a window's stream connecting, so an
+     * app whose page never connects would be stranded by it. Kept once true, never cleared. Absent: no page has linked.
+     */
+    linked?: boolean;
     /** The app's own tooltip line (CHROME.LT.TRAY-MENU), in place of "N new". */
     status?: string;
     /** The app's own menu (MENU_TOKEN entries); none: DEFAULT_MENU. */
@@ -503,14 +511,15 @@ declare const UPDATE_ID = "update";
 declare const updateEntry: (u: TrayUpdate) => TrayMenuItem;
 /** The words the tooltip ends with while an update is there. */
 declare const updateTip: (u: TrayUpdate) => string;
-/** The menu entry Exit: the last entry of every app's menu (DK.TRAY.EXIT). */
+/** The menu entry Exit: the last entry of the menu of every app whose page has linked (DK.TRAY.EXIT, DK.TRAY.EXIT.UNLINKED). */
 declare const exitEntry: () => TrayMenuItem;
 /**
  * The app's menu, in its own order (`s.menu`) or DEFAULT_MENU's; each entry once, a separator only between two entries.
  * Open, the page's quick actions, the services' entries (`services`: ids svc:<service>:<id>, by service name), Changes
  * waiting, Pause timed jobs, Start with Windows, Hide. `entries` are the services' own, by service name; a custom menu
  * without `services` shows none. While an update waits, "Restart to update" comes after them, and Exit is the last entry
- * whatever the menu is (the tokens `quit` and `exit` in an app's menu place nothing: Exit is always there, last).
+ * whatever the menu is, once a page of the app has linked (`s.linked`; none before: an app that cannot come back from
+ * Exit is not offered it). The tokens `quit` and `exit` in an app's menu place nothing.
  */
 declare function trayMenu(name: string, s: TrayAppState, entries?: Record<string, readonly TrayEntry[]>, autostart?: boolean, update?: TrayUpdate): TrayMenuItem[];
 declare function trayView(app: string, conf: TrayApp, s: TrayAppState, hidden: boolean, entries?: Record<string, readonly TrayEntry[]>, status?: string, autostart?: boolean, update?: TrayUpdate): TrayView;
@@ -518,6 +527,11 @@ declare function trayView(app: string, conf: TrayApp, s: TrayAppState, hidden: b
 declare function asciiJson(v: unknown): string;
 /** The counts the tray keeps (tray.json in the service's folder); an unreadable file reads as none. */
 declare function readTrayState(home: string): Record<string, TrayAppState>;
+/**
+ * Ends an app's exit in tray.json without a running service (`tray unexit` while the service is stopped; DK.TRAY.EXIT.UNLINKED):
+ * the app's other fields stay as they are. False when the file or the app is not there, or the app had not exited.
+ */
+declare function clearExitedInFile(home: string, app: string): boolean;
 /**
  * The host's fixed script, one line (stdin's -Command - runs it as it reads it), single quotes only. It answers `ready`
  * once its own reader holds stdin, so the next line (the start: the service's pid) is not taken as a command; a Forms
@@ -593,6 +607,7 @@ interface TrayAppStatus {
     pending: number;
     paused: boolean;
     exited: boolean;
+    linked: boolean;
     hidden: boolean;
     open: boolean;
 }
@@ -693,8 +708,12 @@ declare class Tray {
      * that reconnects would look like the app opening again.
      */
     private exitApp;
-    /** A window of an exited app opened: its icon, jobs and services come back as at a normal start. */
-    private unexit;
+    /**
+     * An exited app runs again: its icon, jobs and services come back as at a normal start. A window of it opening does it
+     * (its stream connecting), and so does `tray unexit` (the control route) for an app that cannot or will not open one.
+     * Returns whether the app had exited.
+     */
+    unexit(app: string, why?: string): boolean;
     /** The host's pass `pass` over the app's windows, after the pages had time to close their own. */
     private scheduleClose;
     private stopClosing;
@@ -922,5 +941,5 @@ declare function startServiceHost(o?: ServiceHostOptions): Promise<ServiceHost>;
 /** The control file a running host wrote (for the CLI), or null. */
 declare function readControl(home: string): ControlInfo | null;
 
-export { MAX_TITLES as B, CLOSE_DELAY_MS as C, DAILY_MAX_ATTEMPTS as D, EXIT_ID as E, MENU_MAX as G, MENU_TOKEN as I, MIN_RETRY_MS as J, MAX_ORIGINS as M, SERVICE_ENTRY_MAX as O, PROJECT_ID as P, SETTINGS_FILE as Q, STATUS_MAX as T, setTrayOn as a$, TRAY_SCRIPT as a0, TRAY_STATE_FILE as a1, Tray as a2, isFirestoreLease as aA, isOn as aB, leaseFromSetting as aC, loadOpenApp as aD, loadSettings as aE, localDay as aF, memoryLogger as aG, noLease as aH, parseSettings as aI, powershellPath as aJ, publicMessage as aK, readControl as aL, readTrayState as aM, redact as aN, registerService as aO, removeLeaseApp as aP, removeOrigin as aQ, removeTrayApp as aR, retryAtOf as aS, retryDelayMs as aT, saveSettings as aU, serviceHome as aV, setFirestoreLease as aW, setLeaseApp as aX, setLeasePreferred as aY, setServiceOn as aZ, setTrayApp as a_, UPDATE_ID as ah, WINDOW_TITLE_MAX as ai, addOrigin as aj, asciiJson as ak, assertDefinition as al, assertOutsideRepository as am, checkEntries as an, codeInfo as ao, commitOf as ap, defaultSettings as aq, defineService as ar, definitionOf as as, describeCode as at, dueDay as au, endOfDay as av, exitEntry as aw, failClosed as ax, fileLogger as ay, gitRootOf as az, setTrayPwaKit as b0, settingsFile as b1, soloLease as b2, spawnTrayHost as b3, stampKit as b4, stampModule as b5, startServiceHost as b6, trayAppProblem as b7, trayArgs as b8, trayCount as b9, trayEnv as ba, trayLabel as bb, trayMenu as bc, trayStatusText as bd, trayTip as be, trayView as bf, unregisterService as bg, updateEntry as bh, updateSettings as bi, updateTip as bj, APP_ID as f, CLOSE_PASSES as g, CLOSE_RETRY_MS as h, CONTROL_HEADER as i, DAILY_RETRY_BACKOFF_MS as o, DATABASE_ID as p, DEFAULT_MENU as q, DEFAULT_PORT as r };
+export { MAX_TITLES as B, CLOSE_DELAY_MS as C, DAILY_MAX_ATTEMPTS as D, EXIT_ID as E, MENU_MAX as G, MENU_TOKEN as I, MIN_RETRY_MS as J, MAX_ORIGINS as M, SERVICE_ENTRY_MAX as O, PROJECT_ID as P, SETTINGS_FILE as Q, STATUS_MAX as T, setTrayApp as a$, TRAY_SCRIPT as a0, TRAY_STATE_FILE as a1, Tray as a2, gitRootOf as aA, isFirestoreLease as aB, isOn as aC, leaseFromSetting as aD, loadOpenApp as aE, loadSettings as aF, localDay as aG, memoryLogger as aH, noLease as aI, parseSettings as aJ, powershellPath as aK, publicMessage as aL, readControl as aM, readTrayState as aN, redact as aO, registerService as aP, removeLeaseApp as aQ, removeOrigin as aR, removeTrayApp as aS, retryAtOf as aT, retryDelayMs as aU, saveSettings as aV, serviceHome as aW, setFirestoreLease as aX, setLeaseApp as aY, setLeasePreferred as aZ, setServiceOn as a_, UPDATE_ID as ah, WINDOW_TITLE_MAX as ai, addOrigin as aj, asciiJson as ak, assertDefinition as al, assertOutsideRepository as am, checkEntries as an, clearExitedInFile as ao, codeInfo as ap, commitOf as aq, defaultSettings as ar, defineService as as, definitionOf as at, describeCode as au, dueDay as av, endOfDay as aw, exitEntry as ax, failClosed as ay, fileLogger as az, setTrayOn as b0, setTrayPwaKit as b1, settingsFile as b2, soloLease as b3, spawnTrayHost as b4, stampKit as b5, stampModule as b6, startServiceHost as b7, trayAppProblem as b8, trayArgs as b9, trayCount as ba, trayEnv as bb, trayLabel as bc, trayMenu as bd, trayStatusText as be, trayTip as bf, trayView as bg, unregisterService as bh, updateEntry as bi, updateSettings as bj, updateTip as bk, APP_ID as f, CLOSE_PASSES as g, CLOSE_RETRY_MS as h, CONTROL_HEADER as i, DAILY_RETRY_BACKOFF_MS as o, DATABASE_ID as p, DEFAULT_MENU as q, DEFAULT_PORT as r };
 export type { ServiceTray as $, ApiHandler as A, FirestoreLeaseSetting as F, Health as H, RetryAt as K, Lease as L, RunningService as N, RestartState as R, ServiceHostOptions as S, ServiceDefinition as U, ServiceEntry as V, ServiceHost as W, ServiceHttpHandler as X, ServiceKind as Y, ServiceSettings as Z, ServiceState as _, LeaseContext as a, TrayAction as a3, TrayApp as a4, TrayAppState as a5, TrayAppStatus as a6, TrayChild as a7, TrayEntry as a8, TrayLauncher as a9, TrayMenuItem as aa, TrayOptions as ab, TrayReport as ac, TraySetting as ad, TraySpawn as ae, TrayUpdate as af, TrayView as ag, LeaseHolder as b, Logger as c, ServiceContext as d, AutostartControl as e, ClaimOptions as j, CodeInfo as k, CodeStamp as l, ControlInfo as m, CreateLease as n, FileLoggerOptions as s, FirestoreLeaseApp as t, HealthCode as u, HealthLease as v, HealthService as w, LeaseRole as x, LeaseSetting as y, LeaseState as z };

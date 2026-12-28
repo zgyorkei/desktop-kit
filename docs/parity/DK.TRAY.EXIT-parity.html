@@ -27,7 +27,7 @@ code{background:#eef2ff;padding:1px 5px;border-radius:4px}
 <p>Desktop model: <code>desktop/src/main.ts</code> before b166d78. Tray: Open, Settings, Start with Windows, Quit. The X hides to the tray; Quit sets a quitting flag and calls <code>app.quit()</code>, no confirmation. <code>before-quit</code> stops the Drive worker, flushes the local store and closes the scraper (not awaited); it does not wait for a running refresh.</p>
 <table>
 <tr><th>Feature</th><th>Desktop app</th><th>Chrome app with Exit</th></tr>
-<tr><td>Quit entry in the tray</td><td>Quit</td><td class="yes">Exit, last after a separator; the app's own <code>quit</code> token is this Exit, no change in the app</td></tr>
+<tr><td>Quit entry in the tray</td><td>Quit</td><td class="yes">Exit, last after a separator; the app's own <code>quit</code> token is this Exit, no change in the app; offered once a page of the app has opened its event stream (DK.TRAY.EXIT.UNLINKED), since a window opening is its way back</td></tr>
 <tr><td>Window X</td><td>hides to the tray</td><td>closes the window; the icon stays</td></tr>
 <tr><td>No confirmation</td><td>yes</td><td class="yes">yes</td></tr>
 <tr><td>Windows closed by Exit</td><td>yes</td><td class="yes">yes: <code>exit</code> event, then the host's close pass for a page that does not answer</td></tr>
@@ -61,7 +61,7 @@ code{background:#eef2ff;padding:1px 5px;border-radius:4px}
 </table>
 
 <h2>Rawe Ceek (rawe_ceek)</h2>
-<p>No desktop app ever existed. Its Chrome app gets the default menu with Exit; nothing to compare. Its page title "Rawe Ceek" is the tray's name.</p>
+<p>No desktop app ever existed. Its Chrome app gets the default menu; nothing to compare. Its page title "Rawe Ceek" is the tray's name. Its page had no event stream, so Exit would have stranded it (no way back): Exit is not offered to an app whose page has never linked (DK.TRAY.EXIT.UNLINKED), so its menu has none until the page connects.</p>
 
 <div class="box">
 <b>What stays different (a work item each, queued after DK.TRAY.EXIT)</b>

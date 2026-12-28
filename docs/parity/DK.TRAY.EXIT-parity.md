@@ -22,7 +22,7 @@ for a running refresh. One instance.
 
 | Feature | Desktop app | Chrome app with Exit |
 | --- | --- | --- |
-| Quit entry in the tray | Quit | Exit, last, after a separator (the app's own `quit` token is this Exit, no change in the app) |
+| Quit entry in the tray | Quit | Exit, last, after a separator (the app's own `quit` token is this Exit, no change in the app); offered once a page of the app has opened its event stream (DK.TRAY.EXIT.UNLINKED), since a window opening is its way back |
 | Window X | hides to the tray | closes the window; the icon stays (a normal Chrome window close) |
 | No confirmation | yes | yes |
 | Window closed by Exit | yes | yes: `exit` event, then the host's close pass for a page that does not answer |
@@ -63,8 +63,9 @@ and stops the 15 minute reminder timer.
 
 ## Rawe Ceek (rawe_ceek)
 
-No desktop app ever existed. Its Chrome app gets the same default menu with Exit; nothing to compare. Window title
-"Rawe Ceek" is the tray's name.
+No desktop app ever existed. Its Chrome app gets the same default menu; nothing to compare. Window title
+"Rawe Ceek" is the tray's name. Its page had no event stream, so Exit would have stranded it (no way back): Exit is not
+offered to an app whose page has never linked (DK.TRAY.EXIT.UNLINKED), so its menu has none until the page connects.
 
 ## What stays different, as a work item each (queued after DK.TRAY.EXIT)
 

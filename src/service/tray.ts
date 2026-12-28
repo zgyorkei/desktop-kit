@@ -36,6 +36,12 @@ import type { TrayApp, TraySetting } from './profile';
 // ends with its last window unless "Continue running background apps" or an app's background permission keeps it (the
 // host does not ask Chrome to quit and changes none of its settings).
 //
+// DK.TRAY.EXIT.UNLINKED: an app comes back from Exit only by a page's stream connecting, so Exit is offered (the menu entry,
+// ctx.tray.exit) only for an app whose page has opened its stream at least once (`linked` in tray.json, kept for good). An
+// app named in the tray setting whose page never connects (no pwa-kit connectService) has no Exit and so can never be
+// stranded; one that is exited and has never linked (a state from before this rule) comes back at the next start of the
+// service, and `tray unexit <app>` brings any exited app back at once.
+//
 // The icons are drawn by Windows' own signed PowerShell 5.1 (System32), hidden, with a fixed script fed on its stdin
 // (-Command -): no script file, no -EncodedCommand, no compiled code (Add-Type loads only the installed Windows Forms,
 // Drawing and UI Automation assemblies), the way SKB draws its tray on this machine. After the script, Node and the
@@ -99,6 +105,12 @@ export interface TrayAppState {
    * stopped, until a window of the app opens (its page's stream connects). tray.json before DK.TRAY.EXIT held `quit` for it.
    */
   exited: boolean;
+  /**
+   * A page of the app has opened its event stream at least once (pwa-kit's connectService; DK.TRAY.EXIT.UNLINKED). Only
+   * then is Exit offered (the menu, ctx.tray.exit): an exited app comes back only by a window's stream connecting, so an
+   * app whose page never connects would be stranded by it. Kept once true, never cleared. Absent: no page has linked.
+   */
+  linked?: boolean;
   /** The app's own tooltip line (CHROME.LT.TRAY-MENU), in place of "N new". */
   status?: string;
   /** The app's own menu (MENU_TOKEN entries); none: DEFAULT_MENU. */
@@ -177,7 +189,7 @@ export const updateEntry = (u: TrayUpdate): TrayMenuItem =>
 /** The words the tooltip ends with while an update is there. */
 export const updateTip = (u: TrayUpdate): string => (u.state === 'ready' ? ' - update ready' : u.state === 'waiting' ? ' - update waits for jobs' : ' - restarting');
 
-/** The menu entry Exit: the last entry of every app's menu (DK.TRAY.EXIT). */
+/** The menu entry Exit: the last entry of the menu of every app whose page has linked (DK.TRAY.EXIT, DK.TRAY.EXIT.UNLINKED). */
 export const exitEntry = (): TrayMenuItem => ({ id: EXIT_ID, text: 'Exit' });
 
 /**
@@ -185,7 +197,8 @@ export const exitEntry = (): TrayMenuItem => ({ id: EXIT_ID, text: 'Exit' });
  * Open, the page's quick actions, the services' entries (`services`: ids svc:<service>:<id>, by service name), Changes
  * waiting, Pause timed jobs, Start with Windows, Hide. `entries` are the services' own, by service name; a custom menu
  * without `services` shows none. While an update waits, "Restart to update" comes after them, and Exit is the last entry
- * whatever the menu is (the tokens `quit` and `exit` in an app's menu place nothing: Exit is always there, last).
+ * whatever the menu is, once a page of the app has linked (`s.linked`; none before: an app that cannot come back from
+ * Exit is not offered it). The tokens `quit` and `exit` in an app's menu place nothing.
  */
 export function trayMenu(
   name: string, s: TrayAppState, entries: Record<string, readonly TrayEntry[]> = {}, autostart = false, update?: TrayUpdate,
@@ -220,8 +233,8 @@ export function trayMenu(
     else if (entry === 'hide') add({ id: 'hide', text: 'Hide this icon until next close' });
   }
   if (update) { items.push({ sep: true }); items.push(updateEntry(update)); }
-  items.push({ sep: true });
-  items.push(exitEntry());
+  // DK.TRAY.EXIT.UNLINKED: no Exit for an app whose page has never opened its stream (nothing could bring it back)
+  if (s.linked) { items.push({ sep: true }); items.push(exitEntry()); }
   return items.filter((item, i) => !item.sep || (i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep)));
 }
 
@@ -268,6 +281,7 @@ function readAppState(raw: unknown): TrayAppState {
   s.paused = r.paused === true;
   // tray.json before DK.TRAY.EXIT held `quit` for an app the user had quit: it has exited now
   s.exited = r.exited === true || r.quit === true;
+  if (r.linked === true) s.linked = true;
   if (Array.isArray(r.origins)) {
     const origins = r.origins.map(pageOrigin).filter((o): o is string => o !== undefined);
     const unique = origins.filter((o, i) => origins.indexOf(o) === i).slice(-MAX_ORIGINS);
@@ -301,6 +315,25 @@ export function readTrayState(home: string): Record<string, TrayAppState> {
     for (const [app, s] of Object.entries(typeof raw.apps === 'object' && raw.apps !== null ? raw.apps : {})) out[app] = readAppState(s);
   } catch { /* none yet */ }
   return out;
+}
+
+/**
+ * Ends an app's exit in tray.json without a running service (`tray unexit` while the service is stopped; DK.TRAY.EXIT.UNLINKED):
+ * the app's other fields stay as they are. False when the file or the app is not there, or the app had not exited.
+ */
+export function clearExitedInFile(home: string, app: string): boolean {
+  const file = path.join(home, TRAY_STATE_FILE);
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { apps?: Record<string, Record<string, unknown>> };
+    const entry = raw.apps && Object.prototype.hasOwnProperty.call(raw.apps, app) ? raw.apps[app] : undefined;
+    if (typeof entry !== 'object' || entry === null || (entry.exited !== true && entry.quit !== true)) return false;
+    entry.exited = false;
+    delete entry.quit;
+    writeFileAtomicSync(file, `${JSON.stringify(raw, null, 2)}\n`);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---- the host: Windows' PowerShell with a NotifyIcon per app ------------------------------------------------------
@@ -476,7 +509,7 @@ export interface TrayOptions {
   closeRetryMs?: number;
 }
 
-export interface TrayAppStatus { count: number; pending: number; paused: boolean; exited: boolean; hidden: boolean; open: boolean }
+export interface TrayAppStatus { count: number; pending: number; paused: boolean; exited: boolean; linked: boolean; hidden: boolean; open: boolean }
 
 /** A page's report as it came in (POST /tray/<app>), checked by report(). An empty status clears it. */
 export interface TrayReport { count?: number; pending?: number; actions?: TrayAction[]; status?: string; menu?: string[] }
@@ -539,6 +572,17 @@ export class Tray {
   constructor(private readonly o: TrayOptions) {
     this.state = readTrayState(o.home);
     this.platform = o.platform ?? process.platform;
+    // DK.TRAY.EXIT.UNLINKED: an app that exited and whose page has never opened its stream cannot come back by a window
+    // (only a stream's opening ends an exit), so it comes back at the start of the service (a state written before Exit
+    // was held back for such an app, or from before the link was kept)
+    let changed = false;
+    for (const [app, s] of Object.entries(this.state)) {
+      if (!s.exited || s.linked) continue;
+      s.exited = false;
+      changed = true;
+      o.log.info(`${app}: running again (it had exited, but no page of it has ever opened its event stream, so no window of it could have brought it back)`);
+    }
+    if (changed) this.save();
   }
 
   /** Takes the tray setting (at the start and on each reload): the host starts, follows or ends with it. */
@@ -707,6 +751,11 @@ export class Tray {
     // a window of the app opening ends its exit (the streams that were open when it exited stay open and are not new);
     // the services hear of the first window
     const seen = pageOrigin(req.headers.origin);
+    // the first stream of the app's page is what makes Exit safe to offer: a window opening is what brings it back
+    if (!this.appState(app).linked) {
+      this.change(app, (s) => { s.linked = true; });
+      this.o.log.info(`${app}: a page of it opened its event stream for the first time; its menu offers Exit from now on`);
+    }
     if (seen && !(this.state[app]?.origins ?? []).includes(seen)) this.change(app, (s) => { noteOrigin(s, seen); });
     this.unexit(app, 'a window opened');
     if (set.size === 1) this.tellWindows(app, true);
@@ -782,7 +831,7 @@ export class Tray {
     const apps: Record<string, TrayAppStatus> = {};
     for (const app of Object.keys(this.setting.apps)) {
       const s = this.appState(app);
-      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, exited: s.exited, hidden: this.hidden.has(app), open: this.open(app) };
+      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, exited: s.exited, linked: s.linked === true, hidden: this.hidden.has(app), open: this.open(app) };
     }
     return { on: this.setting.on, drawing: this.up, apps };
   }
@@ -853,6 +902,11 @@ export class Tray {
    */
   private exitApp(app: string, by: string): void {
     if (!this.enabled(app) || this.appState(app).exited) return;
+    // DK.TRAY.EXIT.UNLINKED: only an app whose page has linked can come back (a window's stream connecting ends the exit)
+    if (!this.appState(app).linked) {
+      this.o.log.warn(`${app}: not exited (${by}): no page of it has ever opened its event stream, so no window of it could bring it back`);
+      return;
+    }
     this.hidden.delete(app);
     this.change(app, (s) => { s.exited = true; });
     this.o.log.info(`${app}: exited by ${by}; no icon, no timed jobs or services until a window of it opens`);
@@ -862,13 +916,18 @@ export class Tray {
     this.scheduleClose(app, 1);
   }
 
-  /** A window of an exited app opened: its icon, jobs and services come back as at a normal start. */
-  private unexit(app: string, why: string): void {
-    if (!this.appState(app).exited) return;
+  /**
+   * An exited app runs again: its icon, jobs and services come back as at a normal start. A window of it opening does it
+   * (its stream connecting), and so does `tray unexit` (the control route) for an app that cannot or will not open one.
+   * Returns whether the app had exited.
+   */
+  unexit(app: string, why = 'tray unexit'): boolean {
+    if (!this.appState(app).exited) return false;
     this.stopClosing(app);
     this.change(app, (s) => { s.exited = false; });
     this.o.log.info(`${app}: running again (${why})`);
     this.o.onExitChange?.(app, false);
+    return true;
   }
 
   /** The host's pass `pass` over the app's windows, after the pages had time to close their own. */

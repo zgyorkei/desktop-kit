@@ -991,7 +991,9 @@ or does not name the app (a bad argument still throws), and everything a service
 - `exit()` (also `quit()`, its old name): the app exits on this PC, as the tray menu's Exit does (below): its pages
   close their windows, its icon is removed, and this service stops with its timed jobs until a window of the app opens
   again. The state is kept in `tray.json`. The host itself keeps running, so the routes still answer, and so do the other
-  apps' services. The call does nothing once the service has stopped;
+  apps' services. The call does nothing once the service has stopped, and nothing (a warning in the log) for an app none
+  of whose pages has ever opened its event stream: nothing could bring that app back ("Exit only for an app whose page has
+  linked", below);
 - `autostart`: `get()` and `set(on)` for start at sign-in, the Startup shortcut `autostart on` writes. The host takes it
   from the CLI's `run`; a host started from code has none (`get()` is false, `set` throws) unless it is given
   `autostart: { get, set }`, so a case never touches the Startup folder.
@@ -1011,7 +1013,7 @@ area (the user's pick A, one icon per app, shown always while the service runs):
   waiting for the desktop (a click opens the app), Pause timed jobs (a check box: the app's `every` and `daily` runs
   are skipped while it is checked, and a skipped day stays unmarked), and Hide this icon until next close (not kept:
   the icon comes back when the app's last window closes or its number rises), and, after a separator, **Exit** (below),
-  the last entry of every app's menu, this default one and an app's own.
+  the last entry of the menu of an app whose page has linked (this default one and an app's own); none before that.
 
 A quick action picked while a window of the app is open goes to that page as an `action` event and the window is
 brought forward; otherwise the app opens at the action's page (`--app-launch-url-for-shortcuts-menu-item`). Only
@@ -1037,7 +1039,7 @@ node bin/desktop-kit-service.mjs tray app brickbudget <chrome app id> --name Bri
 
 `--icon` takes an `.ico` or `.png` file for the icon (without one, a tile with the name's first letter) and `--color`
 the tile's colour (`#rrggbb`). `tray status` shows the switch, the apps and their counts; `tray app-remove <app>`
-takes an app off. When desktop-kit cannot import `pwa-kit/browser` itself, `tray pwa-kit <folder>` names a built
+takes an app off; `tray unexit <app>` brings an exited app back (Exit, below). When desktop-kit cannot import `pwa-kit/browser` itself, `tray pwa-kit <folder>` names a built
 pwa-kit's folder (`none` clears it). The setting, in `settings.json`:
 
 ```json
@@ -1067,7 +1069,7 @@ The same `POST /tray/<app>` takes two more fields, kept in `tray.json` like the 
   menu in its own order, 16 entries at most, from `open`, `actions` (all its quick actions), `action:<id>` (one of
   them), `services` (the entries its services add with `ctx.tray.setEntries`, above), `pending`, `pause`, `hide`,
   `autostart`, `quit` and `-` (a separator, shown only between two entries). Each entry shows once. `quit` (and `exit`) is
-  accepted and places nothing: Exit is always the last entry, whatever the menu names. An empty list
+  accepted and places nothing: Exit is the last entry, whatever the menu names, once the app's page has linked (below). An empty list
   gives the menu above back. The default menu has `services` between the quick actions and Changes waiting, but a
   custom menu without a `services` token shows no service entries at all, so name it where they should sit.
 
@@ -1082,9 +1084,10 @@ pwa-kit 0.6.0's `connectService` sends only `count`, `pending` and `actions`, so
 #### Exit (DK.TRAY.EXIT)
 
 The user, 2026-12-28: "the chrome apps should have an exit (close) option that truly closes them, not just to the
-tray". Every app's menu, the default one and an app's own whatever it names, ends with a separator and **Exit** (an
-update's "Restart to update" sits above them). An app's old `quit` token is this Exit, so an app that reports it needs
-no change, and so is `ctx.tray.quit()` (now also `ctx.tray.exit()`). Exit does this, in this order:
+tray". The menu of every app whose page has linked (below), the default one and an app's own whatever it names, ends
+with a separator and **Exit** (an update's "Restart to update" sits above them). An app's old `quit` token is this Exit,
+so an app that reports it needs no change, and so is `ctx.tray.quit()` (now also `ctx.tray.exit()`). Exit does this, in
+this order:
 
 1. The app is **exited**: kept in `tray.json` (`exited: true`; a file from before it with `quit: true` reads as exited),
    so a restart of the service or a sign-in keeps it. Its timed jobs are held, its services are stopped (a running job
@@ -1133,6 +1136,34 @@ no change, and so is `ctx.tray.quit()` (now also `ctx.tray.exit()`). Exit does t
 When no app has an icon left, the service and the tray host run on unseen (the other apps' services, the lease, the
 routes and the next sign-in's icons need them; stopping would make "Exit" end the service for every app, which the user
 did not ask for). `tray status` names an exited app: `exited (no icon, no timed jobs, until a window of it opens)`.
+
+##### Exit only for an app whose page has linked (DK.TRAY.EXIT.UNLINKED)
+
+Point 4 is the app's one way back, so an app whose page never opens that stream would be stranded by Exit: icon, timed
+jobs and services off, and its window opening would do nothing. (Rawe Ceek was, before its page had pwa-kit's
+`connectService`: on 2026-12-28 `tray status` showed it exited, with no way back.) The rule that prevents it:
+
+- an app is **linked** once a page of it has opened `GET /tray/<app>/events` at least once. The first time, the tray keeps
+  `linked: true` for the app in `tray.json` (never cleared; a report with `POST /tray/<app>`, which a page without a
+  stream may send, does not link it) and logs "a page of it opened its event stream for the first time";
+- **Exit is offered only to a linked app**: its menu has no separator and no Exit entry before that (the entry appears at
+  once when the page first connects), a stale click on `exit` or `quit` does nothing, and `ctx.tray.exit()` and
+  `ctx.tray.quit()` do nothing; each logs `not exited (...): no page of it has ever opened its event stream`. An app
+  that never links has no Exit at all, and so cannot be stranded. `tray status` shows `(no Exit until a page of it opens
+  its stream)` for it;
+- an app that is **exited and never linked** (a `tray.json` written before this rule, or before the link was kept) is
+  **returned when the service starts**: the icon, timed jobs and services come back, and the log says why. A linked app
+  stays exited across a restart, as before;
+- `tray unexit <app>` brings any exited app back at once, linked or not, without a window opening. A running service
+  does it (it owns `tray.json`, so the CLI asks it on the control route `POST /control/tray-unexit?app=<app>`); with no
+  service running the command changes `tray.json` and the next start runs the app.
+
+```powershell
+node bin/desktop-kit-service.mjs tray unexit rawe-ceek
+```
+
+An app that linked once and later ships a page without the stream is not caught by this: it can be exited, and
+`tray unexit` (or opening a window of a page that connects) is the way back.
 
 Whether Chrome itself ends with the last app window: measured on this PC on 2026-12-28 with a throwaway Chrome profile
 and one app window of a local page, it had 10 to 14 chrome.exe processes with the window open and none within 9 seconds of the host closing that window (the

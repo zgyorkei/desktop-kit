@@ -87,6 +87,7 @@ __export(service_exports, {
   autostartShortcut: () => autostartShortcut,
   checkEntries: () => checkEntries,
   checkRequest: () => checkRequest,
+  clearExitedInFile: () => clearExitedInFile,
   codeInfo: () => codeInfo,
   commitOf: () => commitOf,
   corsHeaders: () => corsHeaders,
@@ -1710,8 +1711,10 @@ function trayMenu(name, s, entries = {}, autostart = false, update) {
     items.push({ sep: true });
     items.push(updateEntry(update));
   }
-  items.push({ sep: true });
-  items.push(exitEntry());
+  if (s.linked) {
+    items.push({ sep: true });
+    items.push(exitEntry());
+  }
   return items.filter((item, i) => !item.sep || i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep));
 }
 var trayName = (app, conf) => conf.name?.trim() || app;
@@ -1750,6 +1753,7 @@ function readAppState(raw) {
   s.pending = whole(r.pending);
   s.paused = r.paused === true;
   s.exited = r.exited === true || r.quit === true;
+  if (r.linked === true) s.linked = true;
   if (Array.isArray(r.origins)) {
     const origins = r.origins.map(pageOrigin).filter((o) => o !== void 0);
     const unique = origins.filter((o, i) => origins.indexOf(o) === i).slice(-MAX_ORIGINS);
@@ -1780,6 +1784,21 @@ function readTrayState(home) {
   } catch {
   }
   return out;
+}
+function clearExitedInFile(home, app) {
+  const file = import_node_path6.default.join(home, TRAY_STATE_FILE);
+  try {
+    const raw = JSON.parse(import_node_fs6.default.readFileSync(file, "utf8"));
+    const entry = raw.apps && Object.prototype.hasOwnProperty.call(raw.apps, app) ? raw.apps[app] : void 0;
+    if (typeof entry !== "object" || entry === null || entry.exited !== true && entry.quit !== true) return false;
+    entry.exited = false;
+    delete entry.quit;
+    writeFileAtomicSync(file, `${JSON.stringify(raw, null, 2)}
+`);
+    return true;
+  } catch {
+    return false;
+  }
 }
 var TRAY_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
@@ -1940,6 +1959,14 @@ var Tray = class {
     this.o = o;
     this.state = readTrayState(o.home);
     this.platform = o.platform ?? process.platform;
+    let changed = false;
+    for (const [app, s] of Object.entries(this.state)) {
+      if (!s.exited || s.linked) continue;
+      s.exited = false;
+      changed = true;
+      o.log.info(`${app}: running again (it had exited, but no page of it has ever opened its event stream, so no window of it could have brought it back)`);
+    }
+    if (changed) this.save();
   }
   o;
   setting = { on: false, apps: {} };
@@ -2148,6 +2175,12 @@ var Tray = class {
     }
     set.add(res);
     const seen = pageOrigin(req.headers.origin);
+    if (!this.appState(app).linked) {
+      this.change(app, (s) => {
+        s.linked = true;
+      });
+      this.o.log.info(`${app}: a page of it opened its event stream for the first time; its menu offers Exit from now on`);
+    }
     if (seen && !(this.state[app]?.origins ?? []).includes(seen)) this.change(app, (s) => {
       noteOrigin(s, seen);
     });
@@ -2237,7 +2270,7 @@ var Tray = class {
     const apps = {};
     for (const app of Object.keys(this.setting.apps)) {
       const s = this.appState(app);
-      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, exited: s.exited, hidden: this.hidden.has(app), open: this.open(app) };
+      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, exited: s.exited, linked: s.linked === true, hidden: this.hidden.has(app), open: this.open(app) };
     }
     return { on: this.setting.on, drawing: this.up, apps };
   }
@@ -2311,6 +2344,10 @@ var Tray = class {
    */
   exitApp(app, by) {
     if (!this.enabled(app) || this.appState(app).exited) return;
+    if (!this.appState(app).linked) {
+      this.o.log.warn(`${app}: not exited (${by}): no page of it has ever opened its event stream, so no window of it could bring it back`);
+      return;
+    }
     this.hidden.delete(app);
     this.change(app, (s) => {
       s.exited = true;
@@ -2321,15 +2358,20 @@ var Tray = class {
     this.o.onExitChange?.(app, true);
     this.scheduleClose(app, 1);
   }
-  /** A window of an exited app opened: its icon, jobs and services come back as at a normal start. */
-  unexit(app, why) {
-    if (!this.appState(app).exited) return;
+  /**
+   * An exited app runs again: its icon, jobs and services come back as at a normal start. A window of it opening does it
+   * (its stream connecting), and so does `tray unexit` (the control route) for an app that cannot or will not open one.
+   * Returns whether the app had exited.
+   */
+  unexit(app, why = "tray unexit") {
+    if (!this.appState(app).exited) return false;
     this.stopClosing(app);
     this.change(app, (s) => {
       s.exited = false;
     });
     this.o.log.info(`${app}: running again (${why})`);
     this.o.onExitChange?.(app, false);
+    return true;
   }
   /** The host's pass `pass` over the app's windows, after the pages had time to close their own. */
   scheduleClose(app, pass) {
@@ -3434,6 +3476,15 @@ async function startServiceHost(o = {}) {
       sendJson(res, 200, { ok: true, services: health().services });
       return;
     }
+    if (url.pathname === "/control/tray-unexit") {
+      const app = url.searchParams.get("app") ?? "";
+      if (!NAME.test(app) || !tray.enabled(app)) {
+        sendJson(res, 404, { error: "No tray for this app" });
+        return;
+      }
+      sendJson(res, 200, { ok: true, unexited: tray.unexit(app, "tray unexit") });
+      return;
+    }
     if (url.pathname === "/control/restart") {
       const r = requestRestart("cli");
       if (!r) {
@@ -4495,6 +4546,7 @@ function startServiceBackup(ctx, o) {
   autostartShortcut,
   checkEntries,
   checkRequest,
+  clearExitedInFile,
   codeInfo,
   commitOf,
   corsHeaders,

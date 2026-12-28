@@ -14,7 +14,7 @@ import {
   removeOrigin, serviceHome, setFirestoreLease, setLeaseApp, setLeasePreferred, setServiceOn, unregisterService, updateSettings,
   removeTrayApp, setTrayApp, setTrayOn, setTrayPwaKit,
 } from './profile';
-import { readTrayState, trayCount } from './tray';
+import { clearExitedInFile, readTrayState, trayCount } from './tray';
 import { describeCode, stampKit, type CodeStamp } from './update';
 
 // desktop-kit-service: the service's command line (bin/desktop-kit-service.mjs runs it with node). `run` is the
@@ -73,6 +73,7 @@ const USAGE = `desktop-kit-service <command>
   tray app <app> <chrome app id> [--name <name>] [--icon <file.ico|png>] [--color #rrggbb]
                            an icon for the app while the service runs; a click opens the installed app
   tray app-remove <app>
+  tray unexit <app>        an exited app runs again (its icon, timed jobs and services), without opening a window of it
   tray pwa-kit <folder> | none   a built pwa-kit's folder, when desktop-kit cannot import pwa-kit
 
   autostart on | off | status   the Startup shortcut that runs "start" at sign-in (Windows)
@@ -429,11 +430,14 @@ async function trayCommand(home: string, sub: string | undefined, rest: string[]
         const a = t.apps[app];
         const c = counts[app];
         // an exited app has no icon and no services until a window of it opens (DK.TRAY.EXIT)
+        // an app comes back from Exit only by a page's stream connecting, so Exit is offered once a page has linked (DK.TRAY.EXIT.UNLINKED)
         const state = c?.exited
-          ? 'exited (no icon, no timed jobs, until a window of it opens)'
+          ? c.linked
+            ? 'exited (no icon, no timed jobs, until a window of it opens)'
+            : `exited, but no page of it has ever linked: it runs again when the service starts, or now with "tray unexit ${app}"`
           : c
-          ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ', timed jobs paused' : ''}${c.status ? ` ("${c.status}")` : ''}`
-          : 'nothing reported yet';
+          ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ', timed jobs paused' : ''}${c.status ? ` ("${c.status}")` : ''}${c.linked ? '' : ' (no Exit until a page of it opens its stream)'}`
+          : 'nothing reported yet (no Exit until a page of it opens its stream)';
         out(`  ${app.padEnd(18)} ${a.appId}  ${a.name ?? app}  ${state}`);
       }
       return 0;
@@ -458,6 +462,27 @@ async function trayCommand(home: string, sub: string | undefined, rest: string[]
       if (!app) { err('tray app-remove <app>'); return 2; }
       if (!removeTrayApp(home, app)) { out(`${app} had no tray icon`); return 0; }
       await after(`removed ${app} from the tray`);
+      return 0;
+    }
+    case 'unexit': {
+      // DK.TRAY.EXIT.UNLINKED: a running service owns tray.json, so it is asked; a stopped one is read from the file
+      const app = rest[0];
+      if (!app || app.startsWith('--')) { err('tray unexit <app>'); return 2; }
+      const named = loadSettings(home).tray?.apps ?? {};
+      if (!Object.prototype.hasOwnProperty.call(named, app)) { err(`desktop-kit-service: ${app} is not on the tray (tray status lists the apps)`); return 1; }
+      const control = readControl(home);
+      const r = control ? await call(control.port, 'POST', `/control/tray-unexit?app=${encodeURIComponent(app)}`, control.token) : null;
+      if (r?.status === 200) {
+        out((r.body as { unexited?: boolean }).unexited === true ? `${app} runs again: its icon, timed jobs and services are back` : `${app} had not exited`);
+        return 0;
+      }
+      if (r) {
+        err(r.status === 404 && (r.body as { error?: string }).error === 'Not found'
+          ? 'desktop-kit-service: this service is from before "tray unexit": run "restart" (an app that never linked runs again when it starts)'
+          : `desktop-kit-service: the service did not take it (${(r.body as { error?: string }).error ?? r.status})`);
+        return 1;
+      }
+      out(clearExitedInFile(home, app) ? `${app} is not exited any more; it runs when the service starts` : `${app} had not exited`);
       return 0;
     }
     case 'pwa-kit': {

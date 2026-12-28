@@ -37,6 +37,8 @@ export interface ServiceTray {
    * (the `exit` event, see the README's protocol) and the tray host closes what is left of its windows, its tray icon is
    * removed, and its timed jobs and services stop (this service included, so code after the call may find its signal
    * aborted), until a window of the app opens again (its pin, the Start menu). Kept across restarts of the service.
+   * Does nothing, and logs a warning, for an app none of whose pages has ever opened its event stream (pwa-kit's
+   * connectService): nothing could bring it back (DK.TRAY.EXIT.UNLINKED).
    */
   exit(): void;
   /** The same as exit(): the name this method had when it only held the app's jobs and kept its icon. */

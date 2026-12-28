@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   CLOSE_PASSES, DEFAULT_MENU, MAX_ORIGINS, MAX_TITLES, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, UPDATE_ID, WINDOW_TITLE_MAX, addOrigin, asciiJson, checkEntries, defineService,
   loadOpenApp, loadSettings, memoryLogger, parseSettings, powershellPath, readTrayState, removeTrayApp, setTrayApp, setTrayOn,
-  startServiceHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, updateSettings, type AutostartControl,
+  startServiceHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView, updateSettings, type AutostartControl,
   type ServiceContext, type ServiceHost, type ServiceHostOptions, type TrayAppState, type TrayChild, type TrayEntry, type TrayView,
 } from '../src/service/index.ts';
 import { main } from '../src/service/cli.ts';
@@ -79,11 +79,15 @@ function fakes() {
   };
 }
 
-/** A service folder with the app on the tray and the app's site allowed. */
-function trayHome(name = 'BrickBudget'): string {
+/**
+ * A service folder with the app on the tray and the app's site allowed. The app's page has linked before (tray.json says
+ * so), as Exit needs (DK.TRAY.EXIT.UNLINKED); `linked = false`: a page that has never opened its stream.
+ */
+function trayHome(name = 'BrickBudget', linked = true): string {
   const home = tempDir();
   setTrayApp(home, APP, { appId: APP_ID, name });
   addOrigin(home, VERCEL);
+  if (linked) writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { linked: true } } }));
   return home;
 }
 
@@ -158,7 +162,7 @@ function events(port: number, app = APP, headers: Record<string, string> = { ori
   });
 }
 
-const state = (o: Partial<TrayAppState> = {}): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, exited: false, ...o });
+const state = (o: Partial<TrayAppState> = {}): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, exited: false, linked: true, ...o });
 
 describe('the tray view', () => {
   it('counts the page\'s own count plus every service\'s share', () => {
@@ -1052,7 +1056,7 @@ describe('a service on the tray menu', () => {
 
   it('holds the app\'s timed jobs and service while it has exited, and runs them once a window of it opens', async () => {
     const home = trayHome();
-    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { exited: true } } }));
+    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { exited: true, linked: true } } }));
     updateSettings(home, (s) => { s.services[SVC] = { on: true }; });
     let runs = 0;
     let starts = 0;
@@ -1204,6 +1208,183 @@ describe('a service on the tray menu', () => {
     expect(a.appDataDir).not.toBe(a.dataDir);
     expect(existsSync(a.appDataDir)).toBe(true);
     expect(a.hostUrl).toBe(`http://127.0.0.1:${host.port}`);
+  });
+});
+
+// DK.TRAY.EXIT.UNLINKED: an exited app comes back only by a page's stream connecting, so an app whose page never opens
+// one (Rawe Ceek, before its page had connectService) must not be offered Exit, and one stranded that way is returned.
+describe('Exit only for an app whose page has linked (DK.TRAY.EXIT.UNLINKED)', () => {
+  const clickLine = (id: string, app = APP): string => JSON.stringify({ app, click: id });
+  const ids = (v: TrayView | undefined): (string | undefined)[] => (v?.menu ?? []).map((i) => (i.sep ? '-' : i.id));
+  const run = (args: string[], home: string) => {
+    const lines: string[] = [];
+    return main(args, { env: { DESKTOP_KIT_SERVICE_HOME: home }, out: (l) => lines.push(l), err: (l) => lines.push(l) }).then((code) => ({ code, lines }));
+  };
+
+  it('leaves Exit off the menu of an app whose page has never linked, with no stray separator, on every kind of menu', () => {
+    const unlinked = state({ linked: false });
+    expect(ids(trayView(APP, { appId: APP_ID }, unlinked, false) as TrayView)).toEqual(['open', '-', 'pending', 'pause', '-', 'hide']);
+    expect(trayMenu('X', state({ linked: undefined })).some((i) => i.id === 'exit')).toBe(false);
+    expect(trayMenu('X', unlinked).at(-1)).toEqual({ id: 'hide', text: 'Hide this icon until next close', });
+    // an app's own menu, its old quit token, and one that names nothing else
+    expect(ids({ menu: trayMenu('X', state({ linked: false, menu: ['open', '-', 'autostart', 'quit'] }), {}, false) } as TrayView)).toEqual(['open', '-', 'autostart']);
+    expect(ids({ menu: trayMenu('X', state({ linked: false, menu: ['quit'] })) } as TrayView)).toEqual([]);
+    // an update note stays the last entry, with nothing after it
+    expect(ids({ menu: trayMenu('X', state({ linked: false }), {}, false, { state: 'ready' }) } as TrayView)).toEqual(['open', '-', 'pending', 'pause', '-', 'hide', '-', UPDATE_ID]);
+    // once linked it is as it was: a separator and Exit, last
+    expect(ids({ menu: trayMenu('X', state({ linked: true })) } as TrayView)).toEqual(['open', '-', 'pending', 'pause', '-', 'hide', '-', 'exit']);
+  });
+
+  it('keeps the link when a page first opens its stream: Exit appears on the menu, tray.json holds it, and it stays after the stream and the service end', async () => {
+    const home = trayHome('Brick Tracker', false);
+    const { host, log, f } = await startTray(home);
+    const h = f.spawned[0];
+    h.boot();
+    expect(ids(h.last())).not.toContain('exit');
+    expect(host.tray.status().apps[APP]).toMatchObject({ linked: false, exited: false });
+    // a report from a page that has no stream is not a link
+    expect((await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 1 }), { origin: VERCEL })).status).toBe(200);
+    expect(ids(h.last())).not.toContain('exit');
+    expect(readTrayState(home)[APP].linked).toBeUndefined();
+    const page = await events(host.port);
+    await until(() => ids(h.last()).includes('exit'), 'Exit on the menu');
+    expect(ids(h.last()).at(-1)).toBe('exit');
+    expect(host.tray.status().apps[APP]).toMatchObject({ linked: true, open: true });
+    expect(readTrayState(home)[APP].linked).toBe(true);
+    expect(log.lines.filter((l) => /opened its event stream for the first time/.test(l))).toHaveLength(1);
+    // the page going away does not take it back, a second stream does not say it again, and a restart keeps it
+    page.close();
+    await until(() => !host.tray.status().apps[APP].open, 'the page to go');
+    expect(host.tray.status().apps[APP].linked).toBe(true);
+    const second = await events(host.port);
+    await until(() => host.tray.status().apps[APP].open, 'the second page');
+    second.close();
+    expect(log.lines.filter((l) => /for the first time/.test(l))).toHaveLength(1);
+    await host.stop();
+    const again = await startTray(home);
+    again.f.spawned[0].boot();
+    expect(again.host.tray.status().apps[APP].linked).toBe(true);
+    expect(ids(again.f.spawned[0].last())).toContain('exit');
+  });
+
+  it('does not exit an app whose page has never linked: the click, the old quit click and ctx.tray.exit() change nothing and are logged', async () => {
+    const home = trayHome('Rawe Ceek', false);
+    updateSettings(home, (s) => { s.services['rc-svc'] = { on: true }; });
+    const box: { ctx?: ServiceContext } = {};
+    let starts = 0;
+    const def = defineService({ name: 'rc-svc', app: APP, kind: 'local', start: (c) => { starts++; box.ctx = c; } });
+    const { host, log, f } = await startTray(home, { definitions: [def] });
+    const h = f.spawned[0];
+    h.boot();
+    await until(() => !!box.ctx, 'the service to start');
+    const sent = h.written.length;
+    h.say(clickLine('exit'));
+    h.say(clickLine('quit'));
+    box.ctx!.tray.exit();
+    box.ctx!.tray.quit();
+    await wait(80);
+    expect(host.tray.exited(APP)).toBe(false);
+    expect(host.tray.held(APP)).toBe(false);
+    expect(h.written.length).toBe(sent);
+    expect(h.messages().filter((m) => m.remove !== undefined || m.close !== undefined)).toEqual([]);
+    expect(host.stateOf('rc-svc')).toBe('running');
+    expect(starts).toBe(1);
+    expect(readTrayState(home)[APP]?.exited ?? false).toBe(false);
+    expect(log.lines.filter((l) => /lego-tracker: not exited \(.*\): no page of it has ever opened its event stream/.test(l)).length).toBe(4);
+  });
+
+  it('returns an exited app whose page never linked when the service starts, and keeps an exited app whose page has', async () => {
+    const home = trayHome('Brick Tracker', false);
+    setTrayApp(home, 'smakmal', { appId: 'bcdefghijklmnopabcdefghijklmnopa', name: 'SmakMal' });
+    // a state written before the link was kept: both exited, only smakmal's page ever linked
+    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { exited: true, page: 4 }, smakmal: { exited: true, linked: true } } }));
+    updateSettings(home, (s) => { s.services['rc-svc'] = { on: true }; });
+    let starts = 0;
+    const def = defineService({ name: 'rc-svc', app: APP, kind: 'local', start: () => { starts++; } });
+    const { host, log, f } = await startTray(home, { definitions: [def] });
+    const h = f.spawned[0];
+    h.boot();
+    await until(() => host.stateOf('rc-svc') === 'running', 'the service of the returned app');
+    expect(starts).toBe(1);
+    expect(host.tray.exited(APP)).toBe(false);
+    expect(h.last()).toMatchObject({ visible: true, label: '4' });
+    expect(ids(h.last())).not.toContain('exit');
+    expect(readTrayState(home)[APP]).toMatchObject({ exited: false, page: 4 });
+    expect(log.lines.some((l) => /lego-tracker: running again \(it had exited, but no page of it has ever opened its event stream/.test(l))).toBe(true);
+    // the one that linked stays exited
+    expect(host.tray.exited('smakmal')).toBe(true);
+    expect(h.views('smakmal')).toEqual([]);
+    expect(readTrayState(home).smakmal).toMatchObject({ exited: true, linked: true });
+  });
+
+  it('shows in `tray status` an app that never linked, exited or not, and names how it comes back', async () => {
+    const home = trayHome('Brick Tracker', false);
+    setTrayApp(home, 'smakmal', { appId: 'bcdefghijklmnopabcdefghijklmnopa', name: 'SmakMal' });
+    expect((await run(['tray', 'status'], home)).lines.filter((l) => l.includes(APP) || l.includes('smakmal'))).toEqual([
+      expect.stringMatching(/lego-tracker .*nothing reported yet \(no Exit until a page of it opens its stream\)/),
+      expect.stringMatching(/smakmal .*nothing reported yet \(no Exit until a page of it opens its stream\)/),
+    ]);
+    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { exited: true }, smakmal: { exited: true, linked: true } } }));
+    const lines = (await run(['tray', 'status'], home)).lines;
+    expect(lines.find((l) => l.includes(APP))).toMatch(/exited, but no page of it has ever linked: it runs again when the service starts, or now with "tray unexit lego-tracker"/);
+    expect(lines.find((l) => l.includes('smakmal'))).toMatch(/exited \(no icon, no timed jobs, until a window of it opens\)/);
+  });
+
+  it('runs `tray unexit <app>` against a running service: the icon, the jobs and the service come back without a window opening', async () => {
+    const home = trayHome('Brick Tracker');
+    const { host, log, f } = await startTray(home);
+    const h = f.spawned[0];
+    h.boot();
+    h.say(clickLine('exit'));
+    await until(() => host.tray.exited(APP), 'the app to exit');
+    expect(h.last()).toBeDefined();
+    const drawn = h.views().length;
+    const r = await run(['tray', 'unexit', APP], home);
+    expect(r).toEqual({ code: 0, lines: [`${APP} runs again: its icon, timed jobs and services are back`] });
+    expect(host.tray.exited(APP)).toBe(false);
+    expect(h.views().length).toBe(drawn + 1);
+    expect(readTrayState(home)[APP].exited).toBe(false);
+    expect(log.lines.some((l) => /lego-tracker: running again \(tray unexit\)/.test(l))).toBe(true);
+    // an app that had not exited, one the tray does not name, and a missing name
+    expect((await run(['tray', 'unexit', APP], home)).lines).toEqual([`${APP} had not exited`]);
+    const bad = await run(['tray', 'unexit', 'nope'], home);
+    expect(bad.code).toBe(1);
+    expect(bad.lines.join('\n')).toMatch(/nope is not on the tray/);
+    expect((await run(['tray', 'unexit'], home)).code).toBe(2);
+  });
+
+  it('runs `tray unexit <app>` with no service running: tray.json is changed and the next start runs the app, other fields and apps untouched', async () => {
+    const home = trayHome('Brick Tracker');
+    setTrayApp(home, 'smakmal', { appId: 'bcdefghijklmnopabcdefghijklmnopa', name: 'SmakMal' });
+    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { exited: true, linked: true, page: 3, status: 'ok' }, smakmal: { quit: true, linked: true } } }));
+    const r = await run(['tray', 'unexit', APP], home);
+    expect(r).toEqual({ code: 0, lines: [`${APP} is not exited any more; it runs when the service starts`] });
+    expect(readTrayState(home)[APP]).toMatchObject({ exited: false, linked: true, page: 3, status: 'ok' });
+    expect(readTrayState(home).smakmal.exited).toBe(true);
+    expect((await run(['tray', 'unexit', 'smakmal'], home)).lines).toEqual(['smakmal is not exited any more; it runs when the service starts']);
+    expect(JSON.parse(readFileSync(path.join(home, TRAY_STATE_FILE), 'utf8')).apps.smakmal).not.toHaveProperty('quit');
+    expect((await run(['tray', 'unexit', 'smakmal'], home)).lines).toEqual(['smakmal had not exited']);
+    const { host, f } = await startTray(home);
+    f.spawned[0].boot();
+    expect(host.tray.exited(APP)).toBe(false);
+    expect(f.spawned[0].views(APP)).toHaveLength(1);
+  });
+
+  it('gives a page that links its way back: Exit, then a window opening, then Exit again', async () => {
+    const { host, f } = await startTray(trayHome('Brick Tracker', false));
+    const h = f.spawned[0];
+    h.boot();
+    h.say(clickLine('exit'));
+    await wait(60);
+    expect(host.tray.exited(APP)).toBe(false);
+    const page = await events(host.port);
+    await until(() => ids(h.last()).includes('exit'), 'Exit on the menu');
+    h.say(clickLine('exit'));
+    await until(() => host.tray.exited(APP), 'the app to exit');
+    const again = await events(host.port);
+    await until(() => !host.tray.exited(APP), 'the app to run again');
+    page.close();
+    again.close();
   });
 });
 

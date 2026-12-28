@@ -855,6 +855,13 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       sendJson(res, 200, { ok: true, services: health().services });
       return;
     }
+    if (url.pathname === '/control/tray-unexit') {
+      // `tray unexit <app>` (DK.TRAY.EXIT.UNLINKED): the app runs again without a window of it opening
+      const app = url.searchParams.get('app') ?? '';
+      if (!NAME.test(app) || !tray.enabled(app)) { sendJson(res, 404, { error: 'No tray for this app' }); return; }
+      sendJson(res, 200, { ok: true, unexited: tray.unexit(app, 'tray unexit') });
+      return;
+    }
     if (url.pathname === '/control/restart') {
       // stops no job: a restart waits for the jobs that run, and holds the next ones
       const r = requestRestart('cli');
