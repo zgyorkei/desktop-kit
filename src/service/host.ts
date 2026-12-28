@@ -517,7 +517,11 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
             const runSlot = new Date(Math.floor(t / ms) * ms).toISOString().replace(/:/g, '');
             if ((await claim(runJob, runSlot, warned)) !== true) return;
             let ok = false;
-            try { await job(signal); ok = true; } catch (err) { slog.error(`${jobName} ${runSlot} failed`, err); }
+            // DK.TRAY.EXIT.SM-CHECK: the service was stopped while the claim was on its way (the app exited, the lease went):
+            // the job is not started with a signal that is already aborted, and the run is ended as not done
+            if (!signal.aborted) {
+              try { await job(signal); ok = true; } catch (err) { slog.error(`${jobName} ${runSlot} failed`, err); }
+            }
             await finish(runJob, runSlot, ok);
           } finally {
             busy = false;
