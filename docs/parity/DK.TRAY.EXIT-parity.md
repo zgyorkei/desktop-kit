@@ -1,0 +1,95 @@
+# DK.TRAY.EXIT: Chrome app parity for Exit
+
+Each Chrome app's new tray Exit set against the Exit or Quit of its retired desktop app, with the gaps that stay. The
+user, 2026-12-28: "the chrome apps should have an exit (close) option that truly closes them, not just to the
+tray". The own-apps rule says each Chrome app acts like its desktop app, so this page sets each app's new tray **Exit**
+(desktop-kit's tray, DK.TRAY.EXIT) against the Exit or Quit of the Electron desktop app it replaced. The Electron apps
+were removed in the CHROME.RETIRE commits of 6 December 2026; the facts below were read from the commits before them
+(`git show <commit>^:<path>`), and from the apps' code today. Nothing here was run against a live app except the host's
+window close, which was run on this PC with a throwaway Chrome profile (see the last section).
+
+What Exit does today (desktop-kit README, "Exit (DK.TRAY.EXIT)", and docs/DECISIONS.md D-DKIT-0006): the app's icon is
+removed, its timed jobs and services are stopped, every open page gets the `exit` event and closes its window, and the
+tray host closes what is left of the app's windows with UI Automation (`WindowPattern.Close`). The app is back when a
+window of it opens. The service and the host keep running for the other apps.
+
+## Brick Tracker (lego-tracker)
+
+Desktop model: `desktop/src/main.ts` before commit b166d78. Tray: Open, Settings, Start with Windows, Quit. The window's
+X hides it to the tray; Quit sets a quitting flag and calls `app.quit()` with no confirmation. `before-quit` stops the
+Drive worker, flushes the local store (`localStore.flushSync()`) and closes the scraper (not awaited). It does not wait
+for a running refresh. One instance.
+
+| Feature | Desktop app | Chrome app with Exit |
+| --- | --- | --- |
+| Quit entry in the tray | Quit | Exit, last, after a separator (the app's own `quit` token is this Exit, no change in the app) |
+| Window X | hides to the tray | closes the window; the icon stays (a normal Chrome window close) |
+| No confirmation | yes | yes |
+| Window closed by Exit | yes | yes: `exit` event, then the host's close pass for a page that does not answer |
+| Icon removed, jobs stopped | the process ends | yes; services get the abort signal; they come back when a window opens |
+| Stop the Drive worker | yes | the Drive sync runs in the page; the page's window closing ends it. **Gap 3** |
+| Flush the local store | `flushSync()` | the Chrome app's data lives in the page (its storage, Firestore, the Drive backend) and in the services (backup, lookup, prices), not in an Electron main process; the backup service's `stop` clears its timers. Whether a write is lost when Exit cuts a running job off was not run on this PC. **Gap 3** |
+| Close the scraper | yes | the scraper is now the prices service, which stops on the abort signal (`refresh.ts` throws "stopped" between sets); a run cut off this way was not exercised on this PC. **Gap 3** |
+| Wait for a running refresh | no | no |
+| Start with Windows | tray entry | the service's own "Start with Windows" entry, shared by all icons |
+
+## BrickBudget (budget-tracker)
+
+Desktop model: `electron/main.cjs`, `background.cjs`, `lifecycle.cjs` before commit 9c53607. Tray: Open, Check prices now,
+Check automatically, a test notification, Keep running in background, Start with Windows, Quit BrickBudget. The X hides
+to the tray. Quit blocks the close, sends `app:run-exit-tasks`, the page runs an **exit sync to Google Sheets** (overlay,
+15 s timeout), then the app closes. No confirmation.
+
+| Feature | Desktop app | Chrome app with Exit |
+| --- | --- | --- |
+| Quit entry in the tray | Quit BrickBudget | Exit (the default menu's, last); the app's own menu entries stay above it |
+| Window X | hides to the tray | closes the window; the icon stays |
+| Exit sync to the Google Sheet before closing | yes, with an overlay, up to 15 s | **not on Exit.** The Chrome app copies to the sheet 5 s after each saved change (`src/web/sheetCopy.ts`, `SHEET_COPY_DELAY_MS`), and what a closed window did not copy is copied the next time the app opens. A change made less than 5 s before Exit, or while a copy is retrying (60 s), waits for the next open. **Gap 1** |
+| Check prices now, check automatically | tray entries | the app's own tray entries (the page reports its menu); the jobs stop on Exit |
+| Notifications | test notification entry | the page's own settings; not part of Exit |
+| Window closed by Exit | yes | yes (window title "BrickBudget - LEGO Financial Tracker", matched on the part before " - " against the tray's name "BrickBudget") |
+
+## SmakMål (smakmal)
+
+Desktop model: `desktop/src/main.ts` before commit 2e058b6. No tray; the X quits. `before-quit` cancels a running sign-in
+and stops the 15 minute reminder timer.
+
+| Feature | Desktop app | Chrome app with Exit |
+| --- | --- | --- |
+| Quit | the X | the X closes the window; the icon stays; Exit is the new tray entry (the default menu's) |
+| Reminder timer stops on quit | yes | the reminders are now the `sm-reminders` service job (every 15 minutes, leased); Exit stops it with the app's other services. Read from `service/sm-reminders.mjs` (its job takes the abort signal); not run to the end here. **Gap 4** |
+| Sign-in cancelled on quit | yes | the sign-in is in the page; closing the window ends it |
+| Window closed by Exit | yes | yes (window title "SmakMål" is the tray's name) |
+
+## Rawe Ceek (rawe_ceek)
+
+No desktop app ever existed. Its Chrome app gets the same default menu with Exit; nothing to compare. Window title
+"Rawe Ceek" is the tray's name.
+
+## What stays different, as a work item each (queued after DK.TRAY.EXIT)
+
+1. **DK.TRAY.EXIT.BT-SHEET-ON-EXIT: BrickBudget copies to the sheet before it closes.** The page needs a pre-exit hook
+   (pwa-kit's `exit` handler, PWA.SERVICE.EXIT, comes first) that runs the sheet copier at once. Exit has to wait for
+   it: the service's host close pass must not start before the page's answer (an "exiting" note from the page, then a
+   15 s ceiling as the desktop app had), or the host closes the window under the copy. Today the host's first pass is
+   1.5 s after the click.
+2. **DK.TRAY.EXIT.TITLE: report the window title.** An app whose page title differs from its tray name is found by
+   the host only if its page reports `title`. pwa-kit 0.6.0's `connectService` sends only `count`, `pending`,
+   `actions`. `connectService` should send `document.title` (and again when it changes). All four apps match today by
+   their static titles, so this guards a future title change (for example a page that sets its title to the open
+   view's name).
+3. **DK.TRAY.EXIT.LT-CHECK: Brick Tracker's exit is checked end to end.** Run Exit while the prices refresh and the
+   daily backup run, then open the app again: the refresh's "stopped" run is recorded as stopped (not as an error
+   that alerts), the backup leaves no half-written file, and the Drive sync in the page resumes. The desktop app
+   stopped the Drive worker and flushed its store on quit; the Chrome app's counterparts were read, not run.
+4. **DK.TRAY.EXIT.SM-CHECK: SmakMål's reminder stops on Exit.** Confirm, with `tray status` and the service log, that
+   `sm-reminders` sends nothing after Exit and sends again after the app opens. Read from the code, not run.
+
+## Chrome after the last window
+
+Measured on this PC on 2026-12-28 with a throwaway Chrome profile (no debug port, own temp directory, removed
+afterwards) and one app window of a local page: 10 to 14 `chrome.exe` processes with the window open, none within 9
+seconds of the host closing that window; the whole PC had 22 before and after. So Chrome ends with its last window when
+nothing keeps it. In the user's own profile, "Continue running background apps when Google Chrome is closed"
+(chrome://settings/system) or an installed app or extension with background permission can keep it alive; a service
+worker alone does not. The user's profile was not read and no Chrome setting was changed.
