@@ -14,7 +14,7 @@ import {
   removeOrigin, serviceHome, setFirestoreLease, setLeaseApp, setLeasePreferred, setServiceOn, unregisterService, updateSettings,
   removeTrayApp, setTrayApp, setTrayOn, setTrayPwaKit,
 } from './profile';
-import { clearExitedInFile, readTrayState, trayCount } from './tray';
+import { TRAY_STATE_FILE, clearExitedInFile, readTrayState, trayCount } from './tray';
 import { describeCode, stampKit, type CodeStamp } from './update';
 
 // desktop-kit-service: the service's command line (bin/desktop-kit-service.mjs runs it with node). `run` is the
@@ -482,7 +482,13 @@ async function trayCommand(home: string, sub: string | undefined, rest: string[]
           : `desktop-kit-service: the service did not take it (${(r.body as { error?: string }).error ?? r.status})`);
         return 1;
       }
-      out(clearExitedInFile(home, app) ? `${app} is not exited any more; it runs when the service starts` : `${app} had not exited`);
+      try {
+        out(clearExitedInFile(home, app) ? `${app} is not exited any more; it runs when the service starts` : `${app} had not exited`);
+      } catch (e) {
+        // an unreadable or unwritable tray.json leaves the app exited: say so, never "had not exited"
+        err(`desktop-kit-service: could not end the exit of ${app} in ${path.join(home, TRAY_STATE_FILE)}, ${app} is still exited (${e instanceof Error ? e.message : String(e)})`);
+        return 1;
+      }
       return 0;
     }
     case 'pwa-kit': {

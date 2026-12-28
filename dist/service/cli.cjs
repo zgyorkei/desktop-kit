@@ -1567,18 +1567,22 @@ function readTrayState(home) {
 }
 function clearExitedInFile(home, app) {
   const file = import_node_path6.default.join(home, TRAY_STATE_FILE);
+  let text2;
   try {
-    const raw = JSON.parse(import_node_fs6.default.readFileSync(file, "utf8"));
-    const entry = raw.apps && Object.prototype.hasOwnProperty.call(raw.apps, app) ? raw.apps[app] : void 0;
-    if (typeof entry !== "object" || entry === null || entry.exited !== true && entry.quit !== true) return false;
-    entry.exited = false;
-    delete entry.quit;
-    writeFileAtomicSync(file, `${JSON.stringify(raw, null, 2)}
-`);
-    return true;
-  } catch {
-    return false;
+    text2 = import_node_fs6.default.readFileSync(file, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return false;
+    throw e;
   }
+  const raw = JSON.parse(text2);
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${TRAY_STATE_FILE} does not hold an object`);
+  const entry = raw.apps && Object.prototype.hasOwnProperty.call(raw.apps, app) ? raw.apps[app] : void 0;
+  if (typeof entry !== "object" || entry === null || entry.exited !== true && entry.quit !== true) return false;
+  entry.exited = false;
+  delete entry.quit;
+  writeFileAtomicSync(file, `${JSON.stringify(raw, null, 2)}
+`);
+  return true;
 }
 var TRAY_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
@@ -2118,8 +2122,9 @@ var Tray = class {
   }
   /**
    * Exit (DK.TRAY.EXIT): the state is kept, the icon is removed, every open page gets an `exit` event (and, for a page
-   * built before it, the old `action` event with the id `quit`) and closes its window, the host stops the app's services
-   * and timed jobs, and the tray host closes what is left of the app's windows. The pages' streams are not ended: a page
+   * built before it, the old `action` event with the id `quit`) and may close its window (a fast path: Chrome refuses it
+   * for a window that has moved), the host stops the app's services and timed jobs, and the tray host closes what is left
+   * of the app's windows (the way that works). The pages' streams are not ended: a page
    * that reconnects would look like the app opening again.
    */
   exitApp(app, by) {
@@ -4002,7 +4007,12 @@ async function trayCommand(home, sub, rest, out, err) {
         err(r.status === 404 && r.body.error === "Not found" ? 'desktop-kit-service: this service is from before "tray unexit": run "restart" (an app that never linked runs again when it starts)' : `desktop-kit-service: the service did not take it (${r.body.error ?? r.status})`);
         return 1;
       }
-      out(clearExitedInFile(home, app) ? `${app} is not exited any more; it runs when the service starts` : `${app} had not exited`);
+      try {
+        out(clearExitedInFile(home, app) ? `${app} is not exited any more; it runs when the service starts` : `${app} had not exited`);
+      } catch (e) {
+        err(`desktop-kit-service: could not end the exit of ${app} in ${import_node_path9.default.join(home, TRAY_STATE_FILE)}, ${app} is still exited (${e instanceof Error ? e.message : String(e)})`);
+        return 1;
+      }
       return 0;
     }
     case "pwa-kit": {

@@ -270,8 +270,9 @@ interface ServiceTray {
     /** Called when the first window of the app opens (true) and when the last one closes (false). */
     onWindow(cb: (open: boolean) => void): void;
     /**
-     * Exit the app on this PC, as the tray menu's Exit does (DK.TRAY.EXIT): every open page of the app is told to close
-     * (the `exit` event, see the README's protocol) and the tray host closes what is left of its windows, its tray icon is
+     * Exit the app on this PC, as the tray menu's Exit does (DK.TRAY.EXIT): every open page of the app is told to exit
+     * (the `exit` event, see the README's protocol; its own `window.close()` is refused by Chrome for a window that has
+     * moved) and the tray host closes what is left of its windows (the way that works), its tray icon is
      * removed, and its timed jobs and services stop (this service included, so code after the call may find its signal
      * aborted), until a window of the app opens again (its pin, the Start menu). Kept across restarts of the service.
      * Does nothing, and logs a warning, for an app none of whose pages has ever opened its event stream (pwa-kit's
@@ -529,7 +530,9 @@ declare function asciiJson(v: unknown): string;
 declare function readTrayState(home: string): Record<string, TrayAppState>;
 /**
  * Ends an app's exit in tray.json without a running service (`tray unexit` while the service is stopped; DK.TRAY.EXIT.UNLINKED):
- * the app's other fields stay as they are. False when the file or the app is not there, or the app had not exited.
+ * the app's other fields stay as they are. False only when the file is missing (ENOENT), the app is not in it, or the app
+ * had not exited. A file that cannot be read or parsed, or a write that fails (EPERM, EBUSY), throws: the app is still
+ * exited then, which the caller must not report as "had not exited".
  */
 declare function clearExitedInFile(home: string, app: string): boolean;
 /**
@@ -703,8 +706,9 @@ declare class Tray {
     private serviceClick;
     /**
      * Exit (DK.TRAY.EXIT): the state is kept, the icon is removed, every open page gets an `exit` event (and, for a page
-     * built before it, the old `action` event with the id `quit`) and closes its window, the host stops the app's services
-     * and timed jobs, and the tray host closes what is left of the app's windows. The pages' streams are not ended: a page
+     * built before it, the old `action` event with the id `quit`) and may close its window (a fast path: Chrome refuses it
+     * for a window that has moved), the host stops the app's services and timed jobs, and the tray host closes what is left
+     * of the app's windows (the way that works). The pages' streams are not ended: a page
      * that reconnects would look like the app opening again.
      */
     private exitApp;

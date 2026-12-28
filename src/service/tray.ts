@@ -319,21 +319,27 @@ export function readTrayState(home: string): Record<string, TrayAppState> {
 
 /**
  * Ends an app's exit in tray.json without a running service (`tray unexit` while the service is stopped; DK.TRAY.EXIT.UNLINKED):
- * the app's other fields stay as they are. False when the file or the app is not there, or the app had not exited.
+ * the app's other fields stay as they are. False only when the file is missing (ENOENT), the app is not in it, or the app
+ * had not exited. A file that cannot be read or parsed, or a write that fails (EPERM, EBUSY), throws: the app is still
+ * exited then, which the caller must not report as "had not exited".
  */
 export function clearExitedInFile(home: string, app: string): boolean {
   const file = path.join(home, TRAY_STATE_FILE);
+  let text: string;
   try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { apps?: Record<string, Record<string, unknown>> };
-    const entry = raw.apps && Object.prototype.hasOwnProperty.call(raw.apps, app) ? raw.apps[app] : undefined;
-    if (typeof entry !== 'object' || entry === null || (entry.exited !== true && entry.quit !== true)) return false;
-    entry.exited = false;
-    delete entry.quit;
-    writeFileAtomicSync(file, `${JSON.stringify(raw, null, 2)}\n`);
-    return true;
-  } catch {
-    return false;
+    text = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw e;
   }
+  const raw = JSON.parse(text) as { apps?: Record<string, Record<string, unknown>> } | null;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error(`${TRAY_STATE_FILE} does not hold an object`);
+  const entry = raw.apps && Object.prototype.hasOwnProperty.call(raw.apps, app) ? raw.apps[app] : undefined;
+  if (typeof entry !== 'object' || entry === null || (entry.exited !== true && entry.quit !== true)) return false;
+  entry.exited = false;
+  delete entry.quit;
+  writeFileAtomicSync(file, `${JSON.stringify(raw, null, 2)}\n`);
+  return true;
 }
 
 // ---- the host: Windows' PowerShell with a NotifyIcon per app ------------------------------------------------------

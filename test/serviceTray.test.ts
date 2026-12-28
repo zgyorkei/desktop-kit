@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLOSE_PASSES, DEFAULT_MENU, MAX_ORIGINS, MAX_TITLES, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, UPDATE_ID, WINDOW_TITLE_MAX, addOrigin, asciiJson, checkEntries, defineService,
   loadOpenApp, loadSettings, memoryLogger, parseSettings, powershellPath, readTrayState, removeTrayApp, setTrayApp, setTrayOn,
@@ -1223,7 +1223,7 @@ describe('Exit only for an app whose page has linked (DK.TRAY.EXIT.UNLINKED)', (
 
   it('leaves Exit off the menu of an app whose page has never linked, with no stray separator, on every kind of menu', () => {
     const unlinked = state({ linked: false });
-    expect(ids(trayView(APP, { appId: APP_ID }, unlinked, false) as TrayView)).toEqual(['open', '-', 'pending', 'pause', '-', 'hide']);
+    expect(ids(trayView(APP, { appId: APP_ID }, unlinked, false))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide']);
     expect(trayMenu('X', state({ linked: undefined })).some((i) => i.id === 'exit')).toBe(false);
     expect(trayMenu('X', unlinked).at(-1)).toEqual({ id: 'hide', text: 'Hide this icon until next close', });
     // an app's own menu, its old quit token, and one that names nothing else
@@ -1362,12 +1362,58 @@ describe('Exit only for an app whose page has linked (DK.TRAY.EXIT.UNLINKED)', (
     expect(readTrayState(home)[APP]).toMatchObject({ exited: false, linked: true, page: 3, status: 'ok' });
     expect(readTrayState(home).smakmal.exited).toBe(true);
     expect((await run(['tray', 'unexit', 'smakmal'], home)).lines).toEqual(['smakmal is not exited any more; it runs when the service starts']);
-    expect(JSON.parse(readFileSync(path.join(home, TRAY_STATE_FILE), 'utf8')).apps.smakmal).not.toHaveProperty('quit');
+    const file = JSON.parse(readFileSync(path.join(home, TRAY_STATE_FILE), 'utf8')) as { apps: Record<string, Record<string, unknown>> };
+    expect(file.apps.smakmal).not.toHaveProperty('quit');
     expect((await run(['tray', 'unexit', 'smakmal'], home)).lines).toEqual(['smakmal had not exited']);
     const { host, f } = await startTray(home);
     f.spawned[0].boot();
     expect(host.tray.exited(APP)).toBe(false);
     expect(f.spawned[0].views(APP)).toHaveLength(1);
+  });
+
+  it('fails `tray unexit <app>` with no service running when tray.json is corrupt: exit code 1 and an error line, the file untouched, never "had not exited"', async () => {
+    const home = trayHome('Brick Tracker');
+    const file = path.join(home, TRAY_STATE_FILE);
+    for (const text of ['{ "apps": { "lego-tracker": { "exited": tru', 'null', '[]']) {
+      writeFileSync(file, text);
+      const r = await run(['tray', 'unexit', APP], home);
+      expect(r.code).toBe(1);
+      expect(r.lines).toHaveLength(1);
+      expect(r.lines[0]).toMatch(/^desktop-kit-service: could not end the exit of lego-tracker in .*tray\.json, lego-tracker is still exited \(/);
+      expect(r.lines.join('\n')).not.toMatch(/had not exited/);
+      expect(readFileSync(file, 'utf8')).toBe(text);
+    }
+  });
+
+  it('fails `tray unexit <app>` with no service running when tray.json cannot be written: exit code 1 and an error line, the exit still on file', async () => {
+    const home = trayHome('Brick Tracker');
+    const file = path.join(home, TRAY_STATE_FILE);
+    const before = JSON.stringify({ apps: { [APP]: { exited: true, linked: true } } });
+    writeFileSync(file, before);
+    // EIO is not one of the codes the atomic write retries (EPERM, EBUSY and EACCES are), so this stays fast
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' }); });
+    try {
+      const r = await run(['tray', 'unexit', APP], home);
+      expect(r.code).toBe(1);
+      expect(r.lines).toHaveLength(1);
+      expect(r.lines[0]).toMatch(/could not end the exit of lego-tracker .*lego-tracker is still exited \(EIO: i\/o error, rename\)/);
+      expect(r.lines.join('\n')).not.toMatch(/had not exited/);
+    } finally {
+      rename.mockRestore();
+    }
+    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect(readTrayState(home)[APP].exited).toBe(true);
+  });
+
+  it('still says "had not exited", with code 0, for `tray unexit <app>` when tray.json is missing, the app is not in it, or it had not exited', async () => {
+    const home = trayHome('Brick Tracker');
+    const file = path.join(home, TRAY_STATE_FILE);
+    rmSync(file, { force: true });
+    expect(await run(['tray', 'unexit', APP], home)).toEqual({ code: 0, lines: [`${APP} had not exited`] });
+    writeFileSync(file, JSON.stringify({ apps: { smakmal: { exited: true } } }));
+    expect(await run(['tray', 'unexit', APP], home)).toEqual({ code: 0, lines: [`${APP} had not exited`] });
+    writeFileSync(file, JSON.stringify({ apps: { [APP]: { exited: false } } }));
+    expect(await run(['tray', 'unexit', APP], home)).toEqual({ code: 0, lines: [`${APP} had not exited`] });
   });
 
   it('gives a page that links its way back: Exit, then a window opening, then Exit again', async () => {
