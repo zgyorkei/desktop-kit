@@ -848,7 +848,7 @@ names its jobs when it has two of one kind, since the name is part of the run's 
   them read; `hostUrl`: the host's own address (`http://127.0.0.1:<port>`), for a service that calls another
   service's routes;
 - `tray`: the service's part of its app's tray menu (below): its own entries, a balloon, a status, the window events,
-  quit and start at sign-in.
+  exit and start at sign-in.
 
 A service stops when it is switched off, when its lease goes, or when the service stops: `signal` aborts, its timers
 end and its `stop` is called.
@@ -887,7 +887,7 @@ which resets at 08:00 UTC, and nothing ran again that day, because the day had b
 - **A missed run is made once (catch-up).** A run missed while the PC was off, asleep, or the service stopped, is made at
   the first check after, once, not once for each day missed (`dueDay` names today, never an earlier day). The same
   holds for a retry whose time passed while the PC was off: it is made once, at the first check after. While the app is
-  paused or quit from the tray (`tray.held(app)`), no run or retry is made and nothing is marked: the first check after
+  paused or exited from the tray (`tray.held(app)`), no run or retry is made and nothing is marked: the first check after
   the pause ends makes it, once.
 - **A stop is no failure.** A run cut off by a stop (the service's `signal` aborted, a restart for an update) is recorded
   with the failures as they were and a retry time of now, so the next process runs it at once.
@@ -988,10 +988,10 @@ or does not name the app (a bad argument still throws), and everything a service
   characters at most); `undefined` clears it;
 - `windowOpen()` and `onWindow(cb)`: whether a window of the app has its page stream open (pwa-kit's
   `connectService`), and a callback when the first one opens (`true`) and the last one closes (`false`);
-- `quit()`: the app is quit on this PC. Its timed jobs (`every`, `daily`) are held like Pause timed jobs, but the
-  service's entries hide, the tooltip says `(quit)`, and the state is kept in `tray.json`. The tray's Open (the left
-  click, Open, Changes waiting, a quick action) or a window of the app opening ends it. The service itself keeps
-  running, so the routes still answer;
+- `exit()` (also `quit()`, its old name): the app exits on this PC, as the tray menu's Exit does (below): its pages
+  close their windows, its icon is removed, and this service stops with its timed jobs until a window of the app opens
+  again. The state is kept in `tray.json`. The host itself keeps running, so the routes still answer, and so do the other
+  apps' services. The call does nothing once the service has stopped;
 - `autostart`: `get()` and `set(on)` for start at sign-in, the Startup shortcut `autostart on` writes. The host takes it
   from the CLI's `run`; a host started from code has none (`get()` is false, `set` throws) unless it is given
   `autostart: { get, set }`, so a case never touches the Startup folder.
@@ -1010,9 +1010,8 @@ area (the user's pick A, one icon per app, shown always while the service runs):
 - **the right-click menu**: Open, the page's quick actions, the entries the app's services add (above), the changes
   waiting for the desktop (a click opens the app), Pause timed jobs (a check box: the app's `every` and `daily` runs
   are skipped while it is checked, and a skipped day stays unmarked), and Hide this icon until next close (not kept:
-  the icon comes back when the app's last window closes or its number rises). This default menu has no Quit of its
-  own: an app that wants one reports its own menu with `quit` in it (see "An app's own menu and tooltip" below), or
-  adds a service entry that calls `ctx.tray.quit()`.
+  the icon comes back when the app's last window closes or its number rises), and, after a separator, **Exit** (below),
+  the last entry of every app's menu, this default one and an app's own.
 
 A quick action picked while a window of the app is open goes to that page as an `action` event and the window is
 brought forward; otherwise the app opens at the action's page (`--app-launch-url-for-shortcuts-menu-item`). Only
@@ -1055,7 +1054,8 @@ origin list, and both 404 for an app the tray does not name:
   a quick action comes down it as `event: action` with `data: {"id":"...","url":"..."}`);
 - `POST /tray/<app>` with `{ "count": 3, "pending": 2, "actions": [{ "id": "deals", "title": "Open the deals",
   "url": "https://.../deals" }] }`, each field optional, answered `{ "ok": true }` (a 400 for a body that is not
-  one).
+  one). It also takes `"title": "Brick Tracker - Deals"`, the page's `document.title` (80 characters at most; the 4 newest are
+  kept): the name of the page's window, which Exit finds the window by (below).
 
 #### An app's own menu and tooltip (CHROME.LT.TRAY-MENU)
 
@@ -1066,23 +1066,81 @@ The same `POST /tray/<app>` takes two more fields, kept in `tray.json` like the 
 - `"menu": ["open", "action:refresh", "action:settings", "-", "services", "-", "autostart", "-", "quit"]`: the app's
   menu in its own order, 16 entries at most, from `open`, `actions` (all its quick actions), `action:<id>` (one of
   them), `services` (the entries its services add with `ctx.tray.setEntries`, above), `pending`, `pause`, `hide`,
-  `autostart`, `quit` and `-` (a separator, shown only between two entries). Each entry shows once. An empty list
+  `autostart`, `quit` and `-` (a separator, shown only between two entries). Each entry shows once. `quit` (and `exit`) is
+  accepted and places nothing: Exit is always the last entry, whatever the menu names. An empty list
   gives the menu above back. The default menu has `services` between the quick actions and Changes waiting, but a
   custom menu without a `services` token shows no service entries at all, so name it where they should sit.
 
-Two entries exist only in an app's own menu:
+Start with Windows is the one entry that exists only in an app's own menu: a check box for the service's own start at
+sign-in, the same Startup shortcut as `autostart on | off` and `ctx.tray.autostart` (shared by every app, so each icon
+that has the entry shows the same state). A host started from code with no `autostart` has none: the box stays off and a
+click logs the failure.
 
-- **Start with Windows**, a check box for the service's own start at sign-in: the same Startup shortcut as
-  `autostart on | off` and `ctx.tray.autostart` (shared by every app, so each icon that has the entry shows the same
-  state). A host started from code with no `autostart` has none: the box stays off and a click logs the failure;
-- **Quit**: the app's open pages get `event: action` with `data: {"id":"quit"}` (they close their windows) and the app
-  is quit like `ctx.tray.quit()` does it: the icon stays, its tooltip says `(quit)` instead of the status line, its
-  services' entries hide and its timed jobs are held. The tray's Open (the left click, Open, Changes waiting, a quick
-  action) or a window of the app opening ends it. The service itself keeps running. A click on `quit` is ignored for
-  an app whose reported menu does not have it.
+pwa-kit 0.6.0's `connectService` sends only `count`, `pending` and `actions`, so a page posts the others (`status`,
+`menu`, `title`) itself (the same route, the same origin rules).
 
-pwa-kit 0.6.0's `connectService` sends only `count`, `pending` and `actions`, so a page posts these two itself (the
-same route, the same origin rules).
+#### Exit (DK.TRAY.EXIT)
+
+The user, 2026-12-28: "the chrome apps should have an exit (close) option that truly closes them, not just to the
+tray". Every app's menu, the default one and an app's own whatever it names, ends with a separator and **Exit** (an
+update's "Restart to update" sits above them). An app's old `quit` token is this Exit, so an app that reports it needs
+no change, and so is `ctx.tray.quit()` (now also `ctx.tray.exit()`). Exit does this, in this order:
+
+1. The app is **exited**: kept in `tray.json` (`exited: true`; a file from before it with `quit: true` reads as exited),
+   so a restart of the service or a sign-in keeps it. Its timed jobs are held, its services are stopped (a running job
+   is cut off by its `signal`; a leased service keeps its lease and its jobs are held, as with Pause, not handed to
+   another PC) and **the icon is removed** (it is not kept with "(quit)" as the old Quit did). A click that was already
+   on its way when the icon went does nothing.
+2. Every open page is told to close its window: `GET /tray/<app>/events` sends
+
+   ```text
+   event: exit
+   data: {"app":"brickbudget"}
+   ```
+
+   and, for a page built before it, the old `event: action` with `data: {"id":"quit"}` as well (so a page that only
+   knows `quit` still closes). The stream is **not** ended by the service: a page that reconnects would look like the
+   app opening again. A page's answer to `exit` is `window.close()` (a window opened with `--app` or an installed
+   app's window closes; the page's stream ends with it). pwa-kit's `connectService` is to hand `exit` to the app's own
+   handler first, then close the window (PWA.SERVICE.EXIT).
+3. The tray host closes what is left of the app's windows, so a page that does not answer (an app built against an
+   older pwa-kit) is closed too. 1.5 s after the click, then every 2 s (twice at least, up to 4 times while a page's
+   stream is still open), the service sends the host `{"close":{"app":..,"names":[..],"origins":[..]}}` and the host
+   asks each of the app's own top-level Chrome windows to close with UI Automation (`WindowPattern.Close`, the same as
+   the window's close button; nothing is killed) and answers `{"closed":"<app>","n":<windows closed>}` (the log
+   line "the tray host closed N windows of it"). The host stays Windows' signed PowerShell 5.1 with its fixed script on
+   stdin: only installed assemblies, no `Add-Type -TypeDefinition` and no script file. A window is the app's when
+   - its **name** is the tray's name for the app (`--name`), or a title a page reported (`title`, above), exactly or
+     before a separator (`Brick Tracker - Deals`, `Brick Tracker | Deals`). A Chrome app window's name is its page's
+     title; measured on this PC, nothing else on the window says which app it is (its process is the browser's, shared
+     by every app of the profile);
+   - or the page's **origin** (`http://...`) is one the tray has seen (kept in `tray.json` as `origins`, 4 at most),
+     where Chrome shows the page's URL to UI Automation. On this PC it does not: Chrome builds a web page's accessibility
+     tree for a screen reader, not for a plain UI Automation client, so the page's document is empty and this only
+     helps where it is there.
+
+   Only a window of a `chrome.exe` process is looked at, so the same product's Electron desktop app (also a
+   `Chrome_WidgetWin_1` window, often with the same title) is left running. A tabbed Chrome or Edge window
+   (`<title> - Google Chrome`) is never closed, whatever its page. After the last pass,
+   a page of the app whose stream is still open logs a warning ("a window of it is still open after Exit; it stays
+   exited"): **a window that refuses to close only warns**, the exit stands. An app whose window title is not its tray
+   name has to report its `title`, or the host finds no window of it to close.
+4. The app is back **only when a window of it opens**: its page's event stream connecting (the pin, the Start menu, a
+   window of it). Then its icon, its jobs and its services come back
+   as at a normal start, with the count and status it last had, and a pass of the host still closing windows stops. A
+   report (`POST /tray/<app>`) from a page without a stream does not bring it back, and neither does a click.
+
+When no app has an icon left, the service and the tray host run on unseen (the other apps' services, the lease, the
+routes and the next sign-in's icons need them; stopping would make "Exit" end the service for every app, which the user
+did not ask for). `tray status` names an exited app: `exited (no icon, no timed jobs, until a window of it opens)`.
+
+Whether Chrome itself ends with the last app window: measured on this PC on 2026-12-28 with a throwaway Chrome profile
+and one app window of a local page, it had 10 to 14 chrome.exe processes with the window open and none within 9 seconds of the host closing that window (the
+whole PC: 22 before and after, in two runs), so Chrome ends with its last window when nothing keeps it. Two settings can keep it
+alive in the user's own profile: "Continue running background apps when Google Chrome is closed" (chrome://settings/system)
+and an installed app or extension that asks for background permission; a service worker alone does not. This was not
+read from the user's profile, and desktop-kit changes none of Chrome's settings: if chrome.exe stays after the last app
+window closed, look there.
 
 ### The lease
 

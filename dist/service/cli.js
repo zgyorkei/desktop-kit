@@ -1379,9 +1379,16 @@ var ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
 var TITLE_MAX = 60;
 var STATUS_MAX = 120;
 var MENU_MAX = 16;
-var MENU_TOKEN = /^(?:open|actions|services|pending|pause|autostart|hide|quit|-|action:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})$/;
+var MENU_TOKEN = /^(?:open|actions|services|pending|pause|autostart|hide|quit|exit|-|action:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})$/;
 var DEFAULT_MENU = ["open", "-", "actions", "-", "services", "-", "pending", "pause", "-", "hide"];
-var emptyTrayState = () => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, quit: false });
+var EXIT_ID = "exit";
+var CLOSE_DELAY_MS = 1500;
+var CLOSE_RETRY_MS = 2e3;
+var CLOSE_PASSES = 4;
+var MAX_ORIGINS = 4;
+var MAX_TITLES = 4;
+var WINDOW_TITLE_MAX = 80;
+var emptyTrayState = () => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, exited: false });
 var whole = (n) => typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 var trayCount = (s) => whole(s.page) + Object.values(s.services).reduce((a, n) => a + whole(n), 0);
 var trayLabel = (count) => count < 1 ? "" : count > 99 ? "99+" : String(Math.floor(count));
@@ -1393,7 +1400,7 @@ function trayTip(name, s, status, update) {
   const line = s.status ? s.status : `${n} new${n ? "" : " (none)"}`;
   const note = update ? updateTip(update) : "";
   return cut(
-    `${name}: ${line}${pending ? `, ${pending} changes waiting` : ""}${s.paused ? " (timed jobs paused)" : ""}${s.quit ? " (quit)" : ""}${status && !s.quit ? ` - ${status}` : ""}`,
+    `${name}: ${line}${pending ? `, ${pending} changes waiting` : ""}${s.paused ? " (timed jobs paused)" : ""}${status ? ` - ${status}` : ""}`,
     TIP_MAX - note.length
   ) + note;
 }
@@ -1402,6 +1409,7 @@ var SERVICE_ENTRY_MAX = 12;
 var UPDATE_ID = "update";
 var updateEntry = (u) => u.state === "ready" ? { id: UPDATE_ID, text: "Restart to update", bold: true } : { id: UPDATE_ID, text: u.state === "waiting" ? "Restarting when the running jobs finish..." : "Restarting...", disabled: true };
 var updateTip = (u) => u.state === "ready" ? " - update ready" : u.state === "waiting" ? " - update waits for jobs" : " - restarting";
+var exitEntry = () => ({ id: EXIT_ID, text: "Exit" });
 function trayMenu(name, s, entries = {}, autostart = false, update) {
   const pending = whole(s.pending);
   const items = [];
@@ -1424,7 +1432,6 @@ function trayMenu(name, s, entries = {}, autostart = false, update) {
     } else if (entry === "services") {
       if (placed.has("services")) continue;
       placed.add("services");
-      if (s.quit) continue;
       for (const service of Object.keys(entries).sort()) {
         for (const e of entries[service] ?? []) {
           if ("sep" in e) {
@@ -1438,12 +1445,13 @@ function trayMenu(name, s, entries = {}, autostart = false, update) {
     else if (entry === "pause") add({ id: "pause", text: "Pause timed jobs", checked: s.paused });
     else if (entry === "autostart") add({ id: "autostart", text: "Start with Windows", checked: autostart });
     else if (entry === "hide") add({ id: "hide", text: "Hide this icon until next close" });
-    else if (entry === "quit") add({ id: "quit", text: "Quit" });
   }
   if (update) {
     items.push({ sep: true });
     items.push(updateEntry(update));
   }
+  items.push({ sep: true });
+  items.push(exitEntry());
   return items.filter((item, i) => !item.sep || i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep));
 }
 var trayName = (app, conf) => conf.name?.trim() || app;
@@ -1481,7 +1489,17 @@ function readAppState(raw) {
   s.page = whole(r.page);
   s.pending = whole(r.pending);
   s.paused = r.paused === true;
-  s.quit = r.quit === true;
+  s.exited = r.exited === true || r.quit === true;
+  if (Array.isArray(r.origins)) {
+    const origins = r.origins.map(pageOrigin).filter((o) => o !== void 0);
+    const unique = origins.filter((o, i) => origins.indexOf(o) === i).slice(-MAX_ORIGINS);
+    if (unique.length) s.origins = unique;
+  }
+  if (Array.isArray(r.titles)) {
+    const titles = r.titles.map(windowTitle).filter((x) => x !== void 0);
+    const unique = titles.filter((x, i) => titles.indexOf(x) === i).slice(-MAX_TITLES);
+    if (unique.length) s.titles = unique;
+  }
   if (typeof r.services === "object" && r.services !== null) {
     for (const [k, v] of Object.entries(r.services)) if (whole(v)) s.services[k] = whole(v);
   }
@@ -1519,6 +1537,7 @@ var TRAY_SCRIPT = [
   "function SetIcon($j) { $a = [string]$j.app; $e = $s.icons[$a]; if (-not $e) { $ni = New-Object System.Windows.Forms.NotifyIcon; $ni.Tag = $a; $ni.Add_MouseClick({ param($o, $ev) if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Send @{ app = [string]$o.Tag; click = 'open' } } }); $e = @{ ni = $ni; menu = '' }; $s.icons[$a] = $e }; $e.ni.Icon = (Face $j); $e.ni.Text = [string]$j.tip; $mk = ConvertTo-Json -InputObject @($j.menu) -Compress -Depth 4; if ($mk -ne $e.menu) { SetMenu $e $a $j.menu; $e.menu = $mk }; $e.ni.Visible = [bool]$j.visible }",
   "function DropIcon($a) { $e = $s.icons[$a]; if ($e) { $e.ni.Visible = $false; $e.ni.Dispose(); $s.icons.Remove($a) } }",
   "function Balloon($j) { $e = $s.icons[[string]$j.app]; if ([string]::IsNullOrWhiteSpace([string]$j.text)) { return }; if ($e -and $e.ni.Visible) { $e.ni.ShowBalloonTip(6000, [string]$j.title, [string]$j.text, [System.Windows.Forms.ToolTipIcon]::Info) } }",
+  "function CloseApp($j) { $n = 0; $sep = '\\s+[-|:' + [char]0x2013 + [char]0x2014 + [char]0x00b7 + ']\\s+'; try { $A = [System.Windows.Automation.AutomationElement]; $ws = $A::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Chrome_WidgetWin_1'))); foreach ($w in $ws) { try { $nm = [string]$w.Current.Name; if ($nm -match 'Google Chrome' -or $nm -match 'Microsoft.{0,2}Edge') { continue }; $pn = ''; try { $pn = [System.Diagnostics.Process]::GetProcessById([int]$w.Current.ProcessId).ProcessName } catch { }; if ($pn -ne 'chrome') { continue }; $hit = $false; foreach ($x in @($j.names)) { if ($x -and ($nm -eq [string]$x -or $nm -match ('^' + [regex]::Escape([string]$x) + $sep))) { $hit = $true } }; if (-not $hit) { $d = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document))); if ($d) { $u = [string]$d.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value; try { $o = ([System.Uri]$u).GetLeftPart([System.UriPartial]::Authority) } catch { $o = '' }; if ($o -and (@($j.origins) -contains $o)) { $hit = $true } } }; if ($hit) { $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close(); $n++ } } catch { } } } catch { }; Send @{ closed = [string]$j.app; n = $n } }",
   "function ShellCheck() { try { $A = [System.Windows.Automation.AutomationElement]; $e = $A::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Shell_TrayWnd'))); if ($e -eq $null) { return }; $h = [int]$e.Current.NativeWindowHandle; if ($s.tw -and $h -ne $s.tw) { foreach ($x in @($s.icons.Values)) { if ($x.ni.Visible) { $x.ni.Visible = $false; $x.ni.Visible = $true } }; Send @{ readded = $true } }; $s.tw = $h } catch { } }",
   "[Console]::Out.WriteLine('ready')",
   "[Console]::Out.Flush()",
@@ -1528,7 +1547,7 @@ var TRAY_SCRIPT = [
   "$tm = New-Object System.Windows.Forms.Timer",
   "$tm.Interval = 250",
   "$s.t = $r.ReadLineAsync()",
-  "$tm.Add_Tick({ try { if ($s.bp.HasExited) { $ctx.ExitThread(); return }; while ($s.t.IsCompleted) { $l = $s.t.Result; if ($l -eq $null) { $ctx.ExitThread(); return }; $s.t = $r.ReadLineAsync(); $j = $l | ConvertFrom-Json; if ($j.set) { SetIcon $j.set }; if ($j.remove) { DropIcon ([string]$j.remove) }; if ($j.notify) { Balloon $j.notify }; if ($j.exit) { $ctx.ExitThread(); return } } } catch { Send @{ error = [string]$_.Exception.Message }; $ctx.ExitThread() } })",
+  "$tm.Add_Tick({ try { if ($s.bp.HasExited) { $ctx.ExitThread(); return }; while ($s.t.IsCompleted) { $l = $s.t.Result; if ($l -eq $null) { $ctx.ExitThread(); return }; $s.t = $r.ReadLineAsync(); $j = $l | ConvertFrom-Json; if ($j.set) { SetIcon $j.set }; if ($j.remove) { DropIcon ([string]$j.remove) }; if ($j.notify) { Balloon $j.notify }; if ($j.close) { CloseApp $j.close }; if ($j.exit) { $ctx.ExitThread(); return } } } catch { Send @{ error = [string]$_.Exception.Message }; $ctx.ExitThread() } })",
   "$shw = New-Object System.Windows.Forms.Timer",
   "$shw.Interval = 5000",
   "$shw.Add_Tick({ ShellCheck })",
@@ -1685,6 +1704,8 @@ var Tray = class {
   update;
   /** Clicks on a service's entry that have not finished: work the host lets end before it restarts. */
   clicking = 0;
+  /** app -> the timer of the host's next close pass of its windows (after an Exit) */
+  closing = /* @__PURE__ */ new Map();
   /** Takes the tray setting (at the start and on each reload): the host starts, follows or ends with it. */
   configure(setting) {
     const next = setting ?? { on: false, apps: {} };
@@ -1696,6 +1717,7 @@ var Tray = class {
         this.sent.delete(app);
         if (this.up) this.child?.write(asciiJson({ remove: app }));
         this.closeStreams(app);
+        this.stopClosing(app);
       }
     }
     if (!this.shouldRun()) {
@@ -1732,13 +1754,13 @@ var Tray = class {
   paused(app) {
     return this.enabled(app) && this.state[app]?.paused === true;
   }
-  /** The app is quit on this PC (ServiceTray.quit). */
-  quit(app) {
-    return this.enabled(app) && this.state[app]?.quit === true;
+  /** The app has exited on this PC (the tray's Exit, ServiceTray.exit): no icon, no jobs, until a window of it opens. */
+  exited(app) {
+    return this.enabled(app) && this.state[app]?.exited === true;
   }
-  /** The app's timed jobs are held back: paused from the menu, or the app is quit. */
+  /** The app's timed jobs are held back: paused from the menu, or the app has exited. */
   held(app) {
-    return this.paused(app) || this.quit(app);
+    return this.paused(app) || this.exited(app);
   }
   /** A service's part of its app's tray (ServiceContext.tray); `release` ends it when the service stops. */
   forService(app, service, autostart) {
@@ -1771,8 +1793,11 @@ var Tray = class {
       onWindow: (cb) => {
         if (!b.dead) b.windows.push(cb);
       },
+      exit: () => {
+        if (!b.dead) this.exitApp(app, `${service} (ctx.tray.exit)`);
+      },
       quit: () => {
-        if (!b.dead) this.quitApp(app, service);
+        if (!b.dead) this.exitApp(app, `${service} (ctx.tray.quit)`);
       },
       autostart
     };
@@ -1788,7 +1813,7 @@ var Tray = class {
   /** A balloon from the app's icon: only while the host draws it (Windows, the icon shown). */
   notify(app, title, text2) {
     const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
-    if (!conf || !this.up || !this.child) return;
+    if (!conf || !this.up || !this.child || this.exited(app)) return;
     const body = cut(String(text2).trim(), 255);
     if (!body) {
       this.o.log.warn(`${app}: no balloon sent: its text is empty`);
@@ -1818,9 +1843,12 @@ var Tray = class {
     }
     if (b.actions !== void 0 && !Array.isArray(b.actions)) return { error: "actions is not a list" };
     if (b.status !== void 0 && typeof b.status !== "string") return { error: "status is not a text" };
+    if (b.title !== void 0 && typeof b.title !== "string") return { error: "title is not a text" };
     if (b.menu !== void 0 && !isMenu(b.menu)) return { error: `menu is not a list of up to ${MENU_MAX} menu entries` };
     const actions = Array.isArray(b.actions) ? b.actions.map(readAction).filter((a) => !!a && sameOrigin(a.url, origin)).slice(0, MAX_ACTIONS) : void 0;
     this.change(app, (s) => {
+      noteOrigin(s, origin);
+      if (typeof b.title === "string") noteTitle(s, b.title);
       if (b.count !== void 0) {
         s.page = whole(b.count);
         s.services = {};
@@ -1841,7 +1869,8 @@ var Tray = class {
   }
   /**
    * GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next
-   * close"; its start clears Quit.
+   * close"; a stream that starts while the app has exited ends the exit (the app was opened again: a window of it, the pin
+   * or the Start menu). The page's origin is kept, to find the app's windows by it when it exits.
    */
   connect(app, req, res, headers) {
     res.writeHead(200, {
@@ -1858,7 +1887,11 @@ var Tray = class {
       this.streams.set(app, set);
     }
     set.add(res);
-    this.unquit(app, "a window opened");
+    const seen = pageOrigin(req.headers.origin);
+    if (seen && !(this.state[app]?.origins ?? []).includes(seen)) this.change(app, (s) => {
+      noteOrigin(s, seen);
+    });
+    this.unexit(app, "a window opened");
     if (set.size === 1) this.tellWindows(app, true);
     const ping = setInterval(() => {
       res.write(": ping\n\n");
@@ -1887,6 +1920,11 @@ var Tray = class {
   async click(app, id) {
     const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
     if (!conf) return;
+    if (this.exited(app)) return;
+    if (id === EXIT_ID || id === "quit") {
+      this.exitApp(app, "its tray menu");
+      return;
+    }
     if (id.startsWith("svc:")) {
       await this.serviceClick(app, id.slice("svc:".length));
       return;
@@ -1895,7 +1933,6 @@ var Tray = class {
       if (this.update?.state === "ready") this.o.restart?.();
       return;
     }
-    if (id === "open" || id === "pending" || id.startsWith("action:")) this.unquit(app, "opened from the tray");
     if (id === "open" || id === "pending") {
       await this.launch(app, conf);
       return;
@@ -1924,12 +1961,6 @@ var Tray = class {
       this.renderAll();
       return;
     }
-    if (id === "quit") {
-      if (!this.appState(app).menu?.includes("quit")) return;
-      this.send(app, { id: "quit" });
-      this.quitApp(app, "its tray menu");
-      return;
-    }
     if (id.startsWith("action:")) {
       const action = this.appState(app).actions.find((a) => a.id === id.slice("action:".length));
       if (!action) return;
@@ -1946,14 +1977,14 @@ var Tray = class {
     const apps = {};
     for (const app of Object.keys(this.setting.apps)) {
       const s = this.appState(app);
-      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, quit: s.quit, hidden: this.hidden.has(app), open: this.open(app) };
+      apps[app] = { count: trayCount(s), pending: whole(s.pending), paused: s.paused, exited: s.exited, hidden: this.hidden.has(app), open: this.open(app) };
     }
     return { on: this.setting.on, drawing: this.up, apps };
   }
-  /** The view of an app's icon as it is now (undefined when the tray has none for it). */
+  /** The view of an app's icon as it is now (undefined when the tray has none for it: not named, or the app has exited). */
   view(app) {
     const conf = this.enabled(app) ? this.setting.apps[app] : void 0;
-    if (!conf) return void 0;
+    if (!conf || this.exited(app)) return void 0;
     const s = this.appState(app);
     const entries = {};
     const statuses = [];
@@ -1965,6 +1996,7 @@ var Tray = class {
   }
   async stop() {
     this.stopped = true;
+    for (const app of [...this.closing.keys()]) this.stopClosing(app);
     for (const app of [...this.streams.keys()]) this.closeStreams(app);
     const child = this.child;
     this.endHost();
@@ -1994,9 +2026,9 @@ var Tray = class {
     }
     return true;
   }
-  /** A click on a service's entry (`<service>:<entry id>`); ignored while the app is quit (the entries are hidden then). */
+  /** A click on a service's entry (`<service>:<entry id>`); ignored while the app has exited (it has no icon then). */
   async serviceClick(app, rest) {
-    if (this.quit(app)) return;
+    if (this.exited(app)) return;
     const i = rest.indexOf(":");
     const service = rest.slice(0, i);
     const entry = rest.slice(i + 1);
@@ -2011,19 +2043,69 @@ var Tray = class {
       this.clicking--;
     }
   }
-  quitApp(app, service) {
-    if (!this.enabled(app) || this.appState(app).quit) return;
+  /**
+   * Exit (DK.TRAY.EXIT): the state is kept, the icon is removed, every open page gets an `exit` event (and, for a page
+   * built before it, the old `action` event with the id `quit`) and closes its window, the host stops the app's services
+   * and timed jobs, and the tray host closes what is left of the app's windows. The pages' streams are not ended: a page
+   * that reconnects would look like the app opening again.
+   */
+  exitApp(app, by) {
+    if (!this.enabled(app) || this.appState(app).exited) return;
+    this.hidden.delete(app);
     this.change(app, (s) => {
-      s.quit = true;
+      s.exited = true;
     });
-    this.o.log.info(`${app}: quit by ${service}; its timed jobs are held until it is opened from the tray or a window opens`);
+    this.o.log.info(`${app}: exited by ${by}; no icon, no timed jobs or services until a window of it opens`);
+    this.sendEvent(app, "exit", { app });
+    this.sendEvent(app, "action", { id: "quit" });
+    this.o.onExitChange?.(app, true);
+    this.scheduleClose(app, 1);
   }
-  unquit(app, why) {
-    if (!this.appState(app).quit) return;
+  /** A window of an exited app opened: its icon, jobs and services come back as at a normal start. */
+  unexit(app, why) {
+    if (!this.appState(app).exited) return;
+    this.stopClosing(app);
     this.change(app, (s) => {
-      s.quit = false;
+      s.exited = false;
     });
     this.o.log.info(`${app}: running again (${why})`);
+    this.o.onExitChange?.(app, false);
+  }
+  /** The host's pass `pass` over the app's windows, after the pages had time to close their own. */
+  scheduleClose(app, pass) {
+    this.stopClosing(app);
+    const ms = pass === 1 ? this.o.closeDelayMs ?? CLOSE_DELAY_MS : this.o.closeRetryMs ?? CLOSE_RETRY_MS;
+    const timer = setTimeout(() => {
+      this.closePass(app, pass);
+    }, ms);
+    timer.unref();
+    this.closing.set(app, timer);
+  }
+  stopClosing(app) {
+    const t = this.closing.get(app);
+    if (t) clearTimeout(t);
+    this.closing.delete(app);
+  }
+  /**
+   * Asks the tray host to close the app's windows through UI Automation (WindowPattern.Close on its own top-level Chrome
+   * windows, found by the page origins the tray has seen or by the app's name; never a tabbed browser window). At least
+   * two passes, as Chrome shows a window's page to UI Automation only after the first query; up to CLOSE_PASSES while a
+   * page of the app still has its stream open. A window that stays open is a warning: the exit stands.
+   */
+  closePass(app, pass) {
+    this.closing.delete(app);
+    if (this.stopped || !this.exited(app)) return;
+    if (pass > CLOSE_PASSES) {
+      if (this.open(app)) this.o.log.warn(`${app}: a window of it is still open after Exit; it stays exited (a window of it opening ends that)`);
+      return;
+    }
+    const conf = this.setting.apps[app];
+    if (this.up && this.child && conf) {
+      this.child.write(asciiJson({ close: { app, names: windowNames(trayName(app, conf), this.appState(app).titles), origins: this.appState(app).origins ?? [] } }));
+    }
+    const left = this.open(app);
+    if (pass < 2 || left && pass < CLOSE_PASSES) this.scheduleClose(app, pass + 1);
+    else if (left) this.scheduleClose(app, CLOSE_PASSES + 1);
   }
   tellWindows(app, open) {
     for (const [service, b] of this.svc.get(app) ?? []) {
@@ -2052,11 +2134,20 @@ var Tray = class {
   }
   /** An `action` event to every open page of the app. */
   send(app, data) {
-    const event = `event: action
+    this.sendEvent(app, "action", data);
+  }
+  /** A server-sent event to every open page of the app. */
+  sendEvent(app, event, data) {
+    const text2 = `event: ${event}
 data: ${JSON.stringify(data)}
 
 `;
-    for (const res of this.streams.get(app) ?? []) res.write(event);
+    for (const res of this.streams.get(app) ?? []) {
+      try {
+        res.write(text2);
+      } catch {
+      }
+    }
   }
   change(app, fn) {
     const s = this.appState(app);
@@ -2078,7 +2169,10 @@ data: ${JSON.stringify(data)}
   render(app) {
     if (!this.up || !this.child) return;
     const v = this.view(app);
-    if (!v) return;
+    if (!v) {
+      if (this.exited(app) && this.sent.delete(app)) this.child.write(asciiJson({ remove: app }));
+      return;
+    }
     const line = asciiJson({ set: v });
     if (this.sent.get(app) === line) return;
     this.sent.set(app, line);
@@ -2110,7 +2204,7 @@ data: ${JSON.stringify(data)}
       this.line(child, l);
     });
     child.onExit((code, detail) => {
-      this.exited(child, code, detail);
+      this.hostEnded(child, code, detail);
     });
   }
   line(child, l) {
@@ -2142,9 +2236,13 @@ data: ${JSON.stringify(data)}
       this.o.log.info("the taskbar started again: the tray icons were added again");
       return;
     }
+    if (typeof m.closed === "string" && typeof m.n === "number") {
+      if (m.n > 0) this.o.log.info(`${m.closed}: the tray host closed ${m.n} window${m.n === 1 ? "" : "s"} of it`);
+      return;
+    }
     if (typeof m.error === "string") this.o.log.warn(`the tray host failed: ${m.error}`);
   }
-  exited(child, code, detail) {
+  hostEnded(child, code, detail) {
     if (child !== this.child) return;
     this.child = void 0;
     this.up = false;
@@ -2198,6 +2296,34 @@ data: ${JSON.stringify(data)}
     }
   }
 };
+function pageOrigin(value) {
+  if (typeof value !== "string") return void 0;
+  try {
+    const u = new URL(value);
+    if (u.protocol === "https:" || u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost")) return u.origin;
+  } catch {
+  }
+  return void 0;
+}
+function noteOrigin(s, origin) {
+  const o = pageOrigin(origin);
+  if (!o) return;
+  s.origins = [...(s.origins ?? []).filter((x) => x !== o), o].slice(-MAX_ORIGINS);
+}
+function windowTitle(value) {
+  if (typeof value !== "string") return void 0;
+  const t = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, WINDOW_TITLE_MAX).trim();
+  return t || void 0;
+}
+function noteTitle(s, title) {
+  const x = windowTitle(title);
+  if (!x) return;
+  s.titles = [...(s.titles ?? []).filter((y) => y !== x), x].slice(-MAX_TITLES);
+}
+function windowNames(name, titles = []) {
+  const names = [name, ...titles];
+  return names.filter((x, i) => x && names.indexOf(x) === i);
+}
 function sameOrigin(url, origin) {
   try {
     const u = new URL(url);
@@ -2456,6 +2582,11 @@ async function startServiceHost(o = {}) {
     ...o.tray || {},
     home,
     log: log.child("tray"),
+    // an app exiting stops its services, a window of it opening starts them again (DK.TRAY.EXIT)
+    onExitChange: (app, exited) => {
+      if (o.tray) o.tray.onExitChange?.(app, exited);
+      if (!stopping) enqueue(reconcile).catch((err) => log.error("could not follow the app exiting or opening", err));
+    },
     // "Restart to update" is offered only by a host that can start its own successor
     ...o.onRestart ? { restart: () => {
       requestRestart("tray");
@@ -2848,7 +2979,7 @@ async function startServiceHost(o = {}) {
     slot.running = void 0;
     if (slot.def) tray.release(slot.def.app, slot.name);
     setState(slot, next);
-    log.info(`stopped ${slot.name}${next === "waiting" ? " (the lease is held elsewhere)" : ""}`);
+    log.info(`stopped ${slot.name}${next === "waiting" ? " (the lease is held elsewhere)" : next === "exited" ? " (its app exited)" : ""}`);
   };
   const reconcile = async () => {
     if (stopping) return;
@@ -2889,6 +3020,14 @@ async function startServiceHost(o = {}) {
         }
       }
       const def = slot.def;
+      if (tray.exited(def.app)) {
+        if (def.kind === "leased") {
+          wanted.add(def.app);
+          lease.want(def.app);
+        }
+        await stopSlot(slot, "exited");
+        continue;
+      }
       if (def.kind === "local") {
         if (!active(slot)) await startSlot(slot);
         continue;
@@ -3713,7 +3852,7 @@ async function trayCommand(home, sub, rest, out, err) {
       for (const app of apps) {
         const a = t.apps[app];
         const c = counts[app];
-        const state = c ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ", timed jobs paused" : ""}${c.status ? ` ("${c.status}")` : ""}` : "nothing reported yet";
+        const state = c?.exited ? "exited (no icon, no timed jobs, until a window of it opens)" : c ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ", timed jobs paused" : ""}${c.status ? ` ("${c.status}")` : ""}` : "nothing reported yet";
         out(`  ${app.padEnd(18)} ${a.appId}  ${a.name ?? app}  ${state}`);
       }
       return 0;

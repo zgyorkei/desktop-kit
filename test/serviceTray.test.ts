@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  CLOSE_PASSES, DEFAULT_MENU, MAX_ORIGINS, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, UPDATE_ID, addOrigin, asciiJson, checkEntries, defineService,
+  CLOSE_PASSES, DEFAULT_MENU, MAX_ORIGINS, MAX_TITLES, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, UPDATE_ID, WINDOW_TITLE_MAX, addOrigin, asciiJson, checkEntries, defineService,
   loadOpenApp, loadSettings, memoryLogger, parseSettings, powershellPath, readTrayState, removeTrayApp, setTrayApp, setTrayOn,
   startServiceHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, updateSettings, type AutostartControl,
   type ServiceContext, type ServiceHost, type ServiceHostOptions, type TrayAppState, type TrayChild, type TrayEntry, type TrayView,
@@ -320,6 +320,32 @@ describe('the tray host', () => {
     expect(TRAY_SCRIPT).toContain('NotifyIcon');
   });
 
+  // DK.TRAY.EXIT: the host closes what is left of an exited app's windows. Measured on this PC (2026-12-28, Chrome with a throwaway
+  // profile): a window's UI Automation name is its page's title, WindowPattern.Close closes it and Chrome ends with its last window;
+  // the page's own document (its URL) is empty to a UI Automation client that is not a screen reader.
+  it('closes an exited app\'s windows from the host script: its own top-level Chrome windows, by name or origin, never a tabbed browser window', () => {
+    const close = TRAY_SCRIPT.match(/function CloseApp\(\$j\) \{.*?Send @\{ closed = /)?.[0] ?? '';
+    expect(close).toContain("ClassNameProperty, 'Chrome_WidgetWin_1'");
+    expect(close).toContain('[System.Windows.Automation.WindowPattern]::Pattern).Close()');
+    // a tabbed Chrome or Edge window ("<title> - Google Chrome") is skipped before anything is matched
+    expect(close.indexOf("'Google Chrome'")).toBeGreaterThan(0);
+    expect(close.indexOf("'Google Chrome'")).toBeLessThan(close.indexOf('.Close()'));
+    expect(close).toContain('Microsoft.{0,2}Edge');
+    // only a window of a chrome.exe process: an Electron desktop app (also Chrome_WidgetWin_1, often titled like its Chrome app) is not closed
+    expect(close).toContain('GetProcessById([int]$w.Current.ProcessId).ProcessName');
+    expect(close).toContain("if ($pn -ne 'chrome') { continue }");
+    expect(close.indexOf("$pn -ne 'chrome'")).toBeLessThan(close.indexOf('.Close()'));
+    // by the window's name (the tray's name or a title the page reported), as it is or before a separator; else by the page's origin
+    expect(close).toContain('$nm -eq [string]$x');
+    expect(close).toContain('[regex]::Escape([string]$x) + $sep');
+    expect(close).toContain('GetLeftPart([System.UriPartial]::Authority)');
+    expect(close).toContain('@($j.origins) -contains $o');
+    // the host asks for a close, never a kill, and a failure of one window does not stop the rest
+    expect(TRAY_SCRIPT).not.toMatch(/Stop-Process|\.Kill\(|taskkill|CloseMainWindow/i);
+    expect(TRAY_SCRIPT).toContain('if ($j.close) { CloseApp $j.close }');
+    expect(TRAY_SCRIPT).toContain('Send @{ closed = [string]$j.app; n = $n }');
+  });
+
   it('gives the host only the environment Windows needs, none of the service\'s keys', () => {
     const env = trayEnv({ SystemRoot: 'C:\\Windows', Path: 'C:\\Windows', TEMP: 'C:\\t', GITHUB_TOKEN: 'x', DESKTOP_KIT_SERVICE_HOME: 'C:\\h', NODE_OPTIONS: '--inspect' });
     expect(Object.keys(env).sort()).toEqual(['Path', 'SystemRoot', 'TEMP']);
@@ -586,7 +612,8 @@ describe('the tray in the service', () => {
     const r = await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 0, actions, status: '57 sets in Firebase, prices 1 Dec, 04:02', menu: BRICK_MENU }), { origin: VERCEL });
     expect(r).toEqual({ status: 200, json: { ok: true } });
     expect(h.last()?.tip).toBe('Brick Tracker: 57 sets in Firebase, prices 1 Dec, 04:02');
-    expect(h.last()?.menu.map((i) => (i.sep ? '-' : i.id))).toEqual(BRICK_MENU);
+    // the app's own `quit` token is the Exit entry (DK.TRAY.EXIT); the menu as reported is kept as it was
+    expect(h.last()?.menu.map((i) => (i.sep ? '-' : i.id))).toEqual([...BRICK_MENU.slice(0, -1), 'exit']);
     expect(readTrayState(home)[APP]).toMatchObject({ status: '57 sets in Firebase, prices 1 Dec, 04:02', menu: BRICK_MENU });
     expect((await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: ['open', 'reboot'] }), { origin: VERCEL })).status).toBe(400);
     expect((await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: 'open' }), { origin: VERCEL })).status).toBe(400);
@@ -784,6 +811,34 @@ describe('the tray in the service', () => {
     expect(readTrayState(home)[APP].origins).toHaveLength(MAX_ORIGINS);
   });
 
+  it('keeps the window titles a page reports (newest last, 4 at most) and sends them to the host with the tray\'s name, to close the windows by', async () => {
+    const home = trayHome('Brick Tracker');
+    const { host, f } = await startTray(home);
+    const h = f.spawned[0];
+    h.boot();
+    const report = (body: unknown) => post(host.port, `/tray/${APP}`, JSON.stringify(body), { origin: VERCEL });
+    expect((await report({ count: 0, title: 'Brick Tracker - Deals' })).status).toBe(200);
+    expect(readTrayState(home)[APP].titles).toEqual(['Brick Tracker - Deals']);
+    // a title that is not a text is refused and changes nothing; a blank one is ignored; control characters and long ones are cleaned
+    expect((await report({ title: 5 })).status).toBe(400);
+    expect((await report({ title: '   ' })).status).toBe(200);
+    expect((await report({ title: 'Wish\tlist\n  page' })).status).toBe(200);
+    expect((await report({ title: 'x'.repeat(200) })).status).toBe(200);
+    expect(readTrayState(home)[APP].titles).toEqual(['Brick Tracker - Deals', 'Wish list page', 'x'.repeat(WINDOW_TITLE_MAX)]);
+    for (const t of ['One', 'Two', 'Brick Tracker - Deals']) await report({ title: t });
+    // a title seen again moves to the end
+    expect(readTrayState(home)[APP].titles).toEqual(['x'.repeat(WINDOW_TITLE_MAX), 'One', 'Two', 'Brick Tracker - Deals']);
+    expect(readTrayState(home)[APP].titles).toHaveLength(MAX_TITLES);
+    // an exit sends the tray's name first, then the titles, each once
+    h.say(`{"app":"${APP}","click":"exit"}`);
+    await until(() => h.messages().some((m) => m.close !== undefined), 'the first pass');
+    const names = (h.messages().find((m) => m.close !== undefined) as { close: { names: string[] } }).close.names;
+    expect(names[0]).toBe('Brick Tracker');
+    expect(names).toEqual([...new Set(names)]);
+    expect(names).toContain('Brick Tracker - Deals');
+    expect(names).toHaveLength(1 + MAX_TITLES);
+  });
+
   it('puts the services\' entries on an app\'s own menu where it names `services`, and ends it with Exit whatever it names', async () => {
     const home = trayHome('Brick Tracker');
     updateSettings(home, (s) => { s.services['bt-tray'] = { on: true }; });
@@ -813,7 +868,7 @@ describe('the tray in the service', () => {
   });
 });
 
-// CHROME.BT.TRAY-MENU: a service's own entries on its app's menu (ctx.tray), its balloon, status, window events and quit.
+// CHROME.BT.TRAY-MENU: a service's own entries on its app's menu (ctx.tray), its balloon, status, window events and exit (DK.TRAY.EXIT).
 describe('a service on the tray menu', () => {
   const SVC = 'bt-tray';
   const clickLine = (id: string, app = APP): string => JSON.stringify({ app, click: id });
@@ -962,82 +1017,103 @@ describe('a service on the tray menu', () => {
     expect(seen).toEqual([true, false, true]);
   });
 
-  it('quits the app on this PC: timed jobs held, its entries gone, the tooltip says so, kept across a restart', async () => {
-    const { host, h, ctx, home } = await startSvc((c) => { c.tray.setEntries([{ id: 'check', text: 'Check' }]); });
+  // DK.TRAY.EXIT: ctx.tray.exit() is the menu's Exit, and ctx.tray.quit() (the name before it) is the same
+  it('exits the app from a service (ctx.tray.exit): its icon is removed, its service stops, the exit is kept across a restart', async () => {
+    let starts = 0;
+    const { host, h, ctx, home } = await startSvc((c) => { starts++; c.tray.setEntries([{ id: 'check', text: 'Check' }]); });
     h.boot();
     expect(svcIds(h.last())).toEqual(['svc:bt-tray:check']);
-    ctx.tray.quit();
-    expect(host.tray.quit(APP)).toBe(true);
+    expect(host.stateOf(SVC)).toBe('running');
+    ctx.tray.exit();
+    expect(host.tray.exited(APP)).toBe(true);
     expect(host.tray.held(APP)).toBe(true);
-    expect(host.tray.status().apps[APP].quit).toBe(true);
-    expect(svcIds(h.last())).toEqual([]);
-    expect(h.last()?.tip).toBe('BrickBudget: 0 new (none) (quit)');
-    expect(h.last()?.menu.some((i) => i.id === 'open')).toBe(true);
-    expect(readTrayState(home)[APP].quit).toBe(true);
-    // another quit changes nothing
+    expect(host.tray.status().apps[APP].exited).toBe(true);
+    expect(host.tray.view(APP)).toBeUndefined();
+    expect(h.messages().filter((m) => m.remove !== undefined)).toEqual([{ remove: APP }]);
+    expect(readTrayState(home)[APP].exited).toBe(true);
+    await until(() => host.stateOf(SVC) === 'exited', 'the service to stop with its app');
+    // another exit, by either name, changes nothing: the service is gone, and so is its context
     const sent = h.written.length;
+    ctx.tray.exit();
     ctx.tray.quit();
     expect(h.written.length).toBe(sent);
     await host.stop();
-    const again = await startTray(home);
-    expect(again.host.tray.quit(APP)).toBe(true);
-    expect(again.host.tray.status().apps[APP].quit).toBe(true);
+
+    // the service started again: the exit stands, no icon is drawn and the service is not started
+    const def = defineService({ name: SVC, app: APP, kind: 'local', start: () => { starts++; } });
+    const again = await startTray(home, { definitions: [def] });
+    again.f.spawned[0].boot();
+    await until(() => again.host.stateOf(SVC) === 'exited', 'the service to wait for its app');
+    expect(again.host.tray.exited(APP)).toBe(true);
+    expect(again.host.tray.status().apps[APP].exited).toBe(true);
+    expect(again.f.spawned[0].views()).toEqual([]);
+    expect(starts).toBe(1);
   });
 
-  it('holds the app\'s timed jobs while it is quit, and runs them once the tray\'s Open ends it', async () => {
+  it('holds the app\'s timed jobs and service while it has exited, and runs them once a window of it opens', async () => {
     const home = trayHome();
-    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { quit: true } } }));
+    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { exited: true } } }));
+    updateSettings(home, (s) => { s.services[SVC] = { on: true }; });
     let runs = 0;
-    const { host, f, h } = await startSvc((c) => {
-      c.tray.setEntries([{ id: 'check', text: 'Check' }]);
-      c.daily('00:00', () => { runs++; });
-    }, { now: () => new Date(2026, 10, 29, 9, 0) }, home);
+    let starts = 0;
+    const def = defineService({
+      name: SVC, app: APP, kind: 'local',
+      start: (c) => { starts++; c.tray.setEntries([{ id: 'check', text: 'Check' }]); c.daily('00:00', () => { runs++; }); },
+    });
+    const { host, f } = await startTray(home, { definitions: [def], now: () => new Date(2026, 10, 29, 9, 0) });
+    const h = f.spawned[0];
     h.boot();
-    expect(host.tray.quit(APP)).toBe(true);
-    expect(svcIds(h.last())).toEqual([]);
+    await until(() => host.stateOf(SVC) === 'exited', 'the service to wait for its app');
     await wait(200);
+    expect(starts).toBe(0);
     expect(runs).toBe(0);
+    expect(h.views()).toEqual([]);
+    // the icon's menu is gone: a click that was on its way, even Open, does nothing
     h.say(clickLine('open'));
-    await until(() => f.opened.length === 1, 'the app to open');
-    expect(host.tray.quit(APP)).toBe(false);
-    expect(svcIds(h.last())).toEqual(['svc:bt-tray:check']);
-    expect(readTrayState(home)[APP].quit).toBe(false);
-    await until(() => runs === 1, 'the daily job to run after the quit');
-  });
-
-  it('is run again by the icon, Changes waiting or a quick action, or by a window of the app opening', async () => {
-    const { host, f, h, ctx } = await startSvc((c) => { c.tray.setEntries([{ id: 'check', text: 'Check' }]); });
-    h.boot();
-    await post(host.port, `/tray/${APP}`, JSON.stringify({ pending: 1, actions: [{ id: 'add', title: 'Add', url: `${VERCEL}/add` }] }), { origin: VERCEL });
-    const quitThen = async (id: string | undefined, n: number) => {
-      ctx.tray.quit();
-      expect(host.tray.quit(APP)).toBe(true);
-      if (id) h.say(clickLine(id));
-      await until(() => f.opened.length === n, `the app to open from ${id}`);
-      expect(host.tray.quit(APP)).toBe(false);
-    };
-    await quitThen('open', 1);
-    await quitThen('pending', 2);
-    await quitThen('action:add', 3);
-    // Pause timed jobs and Hide do not end it
-    ctx.tray.quit();
-    h.say(clickLine('pause'));
-    h.say(clickLine('hide'));
-    expect(host.tray.quit(APP)).toBe(true);
+    await wait(40);
+    expect(f.opened).toEqual([]);
+    // a window of the app opening: the icon, the service and its jobs come back as at a normal start
     const page = await events(host.port);
-    await until(() => !host.tray.quit(APP), 'a window to end the quit');
+    await until(() => host.stateOf(SVC) === 'running', 'the service to start again');
+    expect(host.tray.exited(APP)).toBe(false);
+    expect(host.tray.held(APP)).toBe(false);
+    expect(starts).toBe(1);
     expect(svcIds(h.last())).toEqual(['svc:bt-tray:check']);
+    expect(readTrayState(home)[APP].exited).toBe(false);
+    await until(() => runs === 1, 'the daily job to run after the exit');
     page.close();
   });
 
-  it('ignores a click on its entry while the app is quit', async () => {
+  it('stays exited until a window of the app opens: a click on its way, a report, Pause or Hide do not bring it back', async () => {
+    const { host, f, h, ctx } = await startSvc((c) => { c.tray.setEntries([{ id: 'check', text: 'Check' }]); });
+    h.boot();
+    const report = JSON.stringify({ pending: 1, actions: [{ id: 'add', title: 'Add', url: `${VERCEL}/add` }] });
+    await post(host.port, `/tray/${APP}`, report, { origin: VERCEL });
+    ctx.tray.exit();
+    expect(host.tray.exited(APP)).toBe(true);
+    for (const id of ['open', 'pending', 'action:add', 'pause', 'hide', 'autostart', 'svc:bt-tray:check']) h.say(clickLine(id));
+    expect((await post(host.port, `/tray/${APP}`, report, { origin: VERCEL })).status).toBe(200);
+    await wait(60);
+    expect(f.opened).toEqual([]);
+    expect(host.tray.exited(APP)).toBe(true);
+    expect(host.tray.status().apps[APP]).toMatchObject({ exited: true, paused: false, hidden: false });
+    // a window of the app opening does
+    const page = await events(host.port);
+    await until(() => !host.tray.exited(APP), 'a window to end the exit');
+    await until(() => svcIds(h.last()).length === 1, 'the service to set its entries again');
+    expect(svcIds(h.last())).toEqual(['svc:bt-tray:check']);
+    expect(host.tray.status().apps[APP]).toMatchObject({ exited: false, pending: 1 });
+    page.close();
+  });
+
+  it('ignores a click on a service\'s entry while the app has exited', async () => {
     const clicks: string[] = [];
     const { h, ctx } = await startSvc((c) => {
       c.tray.setEntries([{ id: 'check', text: 'Check' }]);
       c.tray.onClick((id) => { clicks.push(id); });
     });
     h.boot();
-    ctx.tray.quit();
+    ctx.tray.exit();
     h.say(clickLine('svc:bt-tray:check'));
     await wait(40);
     expect(clicks).toEqual([]);
@@ -1063,9 +1139,9 @@ describe('a service on the tray menu', () => {
     ctx.tray.setEntries([{ id: 'late', text: 'Late' }]);
     ctx.tray.setStatus('late');
     ctx.tray.notify('Late', 'late');
-    ctx.tray.quit();
+    ctx.tray.exit();
     expect(h.written.length).toBe(sent);
-    expect(host.tray.quit(APP)).toBe(false);
+    expect(host.tray.exited(APP)).toBe(false);
     h.say(clickLine('svc:bt-tray:check'));
     const page = await events(host.port);
     await until(() => host.tray.status().apps[APP].open, 'the page to connect');
@@ -1090,9 +1166,10 @@ describe('a service on the tray menu', () => {
     t.setEntries([{ id: 'a', text: 'A' }]);
     t.setStatus('x');
     t.notify('x', 'y');
+    t.exit();
     t.quit();
     expect(t.windowOpen()).toBe(false);
-    expect(host.tray.quit('other-app')).toBe(false);
+    expect(host.tray.exited('other-app')).toBe(false);
     expect(host.tray.held('other-app')).toBe(false);
     expect(f.spawned.length).toBe(0);
     expect(() => t.setEntries([{ id: 'bad id', text: 'x' }])).toThrow();

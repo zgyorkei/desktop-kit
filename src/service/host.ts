@@ -685,14 +685,6 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       // the switch first: a service that is off is never imported
       if (!isOn(settings, name)) { await stopSlot(slot, 'off'); continue; }
       if (slot.state === 'failed') continue;
-      // DK.TRAY.EXIT: an app that has exited runs no service until a window of it opens; a leased app keeps its lease
-      // (the jobs are held, as with Pause, not handed to another machine)
-      const exitedApp = slot.def?.app ?? settings.services[name]?.app;
-      if (exitedApp !== undefined && tray.exited(exitedApp)) {
-        if ((slot.def?.kind ?? settings.services[name]?.kind) === 'leased') { wanted.add(exitedApp); lease.want(exitedApp); }
-        await stopSlot(slot, 'exited');
-        continue;
-      }
       if (slot.def && slot.module !== settings.services[name]?.module && !inline.has(name)) {
         await stopSlot(slot, 'off');
         slot.def = undefined;
@@ -712,6 +704,13 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
         }
       }
       const def = slot.def;
+      // DK.TRAY.EXIT: an app that has exited runs no service until a window of it opens; a leased app keeps its lease
+      // (the jobs are held, as with Pause, not handed to another machine)
+      if (tray.exited(def.app)) {
+        if (def.kind === 'leased') { wanted.add(def.app); lease.want(def.app); }
+        await stopSlot(slot, 'exited');
+        continue;
+      }
       if (def.kind === 'local') {
         if (!active(slot)) await startSlot(slot);
         continue;

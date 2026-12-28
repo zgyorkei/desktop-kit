@@ -52,8 +52,8 @@ export {
 } from './profile';
 export { SHORTCUT_FILE, SHORTCUT_PS, autostartShortcut, hostAutostart, startupFolder, type Shortcut } from './autostart';
 export {
-  CLOSE_DELAY_MS, CLOSE_PASSES, CLOSE_RETRY_MS, DEFAULT_MENU, EXIT_ID, MAX_ORIGINS, MENU_MAX, MENU_TOKEN, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT,
-  TRAY_STATE_FILE, Tray, asciiJson, checkEntries, exitEntry, loadOpenApp, UPDATE_ID, powershellPath, readTrayState, spawnTrayHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView,
+  CLOSE_DELAY_MS, CLOSE_PASSES, CLOSE_RETRY_MS, DEFAULT_MENU, EXIT_ID, MAX_ORIGINS, MAX_TITLES, MENU_MAX, MENU_TOKEN, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT,
+  TRAY_STATE_FILE, Tray, WINDOW_TITLE_MAX, asciiJson, checkEntries, exitEntry, loadOpenApp, UPDATE_ID, powershellPath, readTrayState, spawnTrayHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView,
   updateEntry, updateTip,
   type TrayAction, type TrayAppState, type TrayAppStatus, type TrayChild, type TrayLauncher, type TrayMenuItem, type TrayOptions, type TrayReport,
   type TraySpawn, type TrayUpdate, type TrayView,

@@ -49,6 +49,16 @@ Each entry holds the user's words verbatim (a quote is the user's own, never an 
 - Applies to: docs/sync-plan.md#the-sync-standard-for-the-desktop-apps
 - Status: live
 
+## D-DKIT-0006: The tray's Exit truly closes an app (DK.TRAY.EXIT) (D-DKIT-0006)
+
+- Date: 2026-12-28
+- The user: "the chrome apps should have an exit (close) option that truly closes them, not just to the tray"
+- Also the user, just before: "chrome is closed, only the apps are running that can't be quit"
+- Decision: Every Chrome app's tray menu ends with Exit; it closes the app's windows, removes the icon, and stops the app's timed jobs and services until a window of the app opens again. It replaces the old Quit, which kept the icon with "(quit)".
+- Taken under the item (the agent's choices, not the user's words; the user may reverse any): the exit is kept in tray.json, so a restart of the service or a sign-in keeps it; the service and the tray host run on unseen when no app has an icon left, and `tray status` names the exited apps; a window that refuses to close only warns in the log, the exit stands; only a page's event stream connecting (a window opening) brings an app back, not a report or a click; a running job is cut off by its abort signal; a leased app keeps its lease (its jobs are held, not handed to another PC); an app's old `quit` token and `ctx.tray.quit()` are this Exit.
+- Applies to: README.md#exit-dktrayexit, src/service/tray.ts, src/service/host.ts
+- Status: live
+
 ## Left out
 
 Quotes the extractor found that are not the user's own words (a template, an agent's example, a quote of someone else), kept so a re-run does not add them again.

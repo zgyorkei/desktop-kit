@@ -24,11 +24,17 @@ import type { TrayApp, TraySetting } from './profile';
 // its old `quit` token is accepted and is this Exit, wherever it stands). Exit really closes the app: every open page
 // gets an `exit` event (and, for a page built before it, the old `action` event with the id `quit`) and closes its
 // window; the tray host then closes what is left of the app's windows through UI Automation (WindowPattern.Close on the
-// app's own top-level Chrome windows, found by the page's origin or the app's name), so a page that does not answer is
-// closed too. The app's icon is removed, not kept; its timed jobs and services stop (the host's reconcile does not start
-// them) until the app opens again: a page's event stream connecting (the pin, the Start menu, a window of it) brings
-// the icon, the jobs and the services back as at a normal start. The state is kept in tray.json, so a restart of the
-// service keeps the app exited. The service and the tray host run on when no app has an icon left.
+// app's own top-level windows of chrome.exe, never an Electron app's), so a page that does not answer is closed too. A window is the app's when its name
+// (a Chrome app window's name is its page's title) is the tray's name for the app or a title a page reported (`title` in
+// its report), as it stands or before a separator (" - ", " | "); a window whose page origin is one the tray has seen is
+// too, where Chrome shows the page to UI Automation (it does not to a client that is not a screen reader: measured on
+// this PC with a throwaway profile, the page's document was empty). A tabbed Chrome or Edge window ("<title> - Google
+// Chrome") is never closed. The app's icon is removed, not kept; its timed jobs and services stop (the host's reconcile
+// does not start them) until the app opens again: a page's event stream connecting (the pin, the Start menu, a window of
+// it) brings the icon, the jobs and the services back as at a normal start. The state is kept in tray.json, so a restart
+// of the service keeps the app exited. The service and the tray host run on when no app has an icon left. Chrome itself
+// ends with its last window unless "Continue running background apps" or an app's background permission keeps it (the
+// host does not ask Chrome to quit and changes none of its settings).
 //
 // The icons are drawn by Windows' own signed PowerShell 5.1 (System32), hidden, with a fixed script fed on its stdin
 // (-Command -): no script file, no -EncodedCommand, no compiled code (Add-Type loads only the installed Windows Forms,
@@ -70,6 +76,9 @@ export const CLOSE_RETRY_MS = 2000;
 export const CLOSE_PASSES = 4;
 /** The page origins the tray remembers per app (the windows are found by them). */
 export const MAX_ORIGINS = 4;
+/** The window titles a page reported (`title` in its report) the tray remembers per app, and the longest one: the windows are found by them too. */
+export const MAX_TITLES = 4;
+export const WINDOW_TITLE_MAX = 80;
 
 /** A quick action a page offers on its tray menu: opened in the app at `url` (the page's own origin). */
 export interface TrayAction { id: string; title: string; url: string }
@@ -96,6 +105,8 @@ export interface TrayAppState {
   menu?: string[];
   /** The origins the app's pages were seen at (their requests' Origin), the newest last: its windows are found by them. */
   origins?: string[];
+  /** The titles the app's pages reported for their windows (a window's name is its page's title), the newest last: its windows are found by them too. */
+  titles?: string[];
 }
 
 export interface TrayMenuItem { id?: string; text?: string; bold?: boolean; disabled?: boolean; checked?: boolean; sep?: boolean }
@@ -157,7 +168,7 @@ export const SERVICE_ENTRY_MAX = 12;
  */
 export interface TrayUpdate { state: 'ready' | 'waiting' | 'restarting' }
 
-/** The menu entry's id and text for an update; the entry sits last on every app's menu, custom or not. */
+/** The menu entry's id and text for an update; the entry sits above Exit (the last) on every app's menu, custom or not. */
 export const UPDATE_ID = 'update';
 export const updateEntry = (u: TrayUpdate): TrayMenuItem =>
   u.state === 'ready' ? { id: UPDATE_ID, text: 'Restart to update', bold: true }
@@ -262,6 +273,11 @@ function readAppState(raw: unknown): TrayAppState {
     const unique = origins.filter((o, i) => origins.indexOf(o) === i).slice(-MAX_ORIGINS);
     if (unique.length) s.origins = unique;
   }
+  if (Array.isArray(r.titles)) {
+    const titles = r.titles.map(windowTitle).filter((x): x is string => x !== undefined);
+    const unique = titles.filter((x, i) => titles.indexOf(x) === i).slice(-MAX_TITLES);
+    if (unique.length) s.titles = unique;
+  }
   if (typeof r.services === 'object' && r.services !== null) {
     for (const [k, v] of Object.entries(r.services)) if (whole(v)) s.services[k] = whole(v);
   }
@@ -312,7 +328,7 @@ export const TRAY_SCRIPT = [
   "function SetIcon($j) { $a = [string]$j.app; $e = $s.icons[$a]; if (-not $e) { $ni = New-Object System.Windows.Forms.NotifyIcon; $ni.Tag = $a; $ni.Add_MouseClick({ param($o, $ev) if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Send @{ app = [string]$o.Tag; click = 'open' } } }); $e = @{ ni = $ni; menu = '' }; $s.icons[$a] = $e }; $e.ni.Icon = (Face $j); $e.ni.Text = [string]$j.tip; $mk = ConvertTo-Json -InputObject @($j.menu) -Compress -Depth 4; if ($mk -ne $e.menu) { SetMenu $e $a $j.menu; $e.menu = $mk }; $e.ni.Visible = [bool]$j.visible }",
   'function DropIcon($a) { $e = $s.icons[$a]; if ($e) { $e.ni.Visible = $false; $e.ni.Dispose(); $s.icons.Remove($a) } }',
   'function Balloon($j) { $e = $s.icons[[string]$j.app]; if ([string]::IsNullOrWhiteSpace([string]$j.text)) { return }; if ($e -and $e.ni.Visible) { $e.ni.ShowBalloonTip(6000, [string]$j.title, [string]$j.text, [System.Windows.Forms.ToolTipIcon]::Info) } }',
-  "function CloseApp($j) { $n = 0; try { $A = [System.Windows.Automation.AutomationElement]; $ws = $A::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Chrome_WidgetWin_1'))); foreach ($w in $ws) { try { $nm = [string]$w.Current.Name; if ($nm -match 'Google Chrome' -or $nm -match 'Microsoft.{0,2}Edge') { continue }; $hit = $false; foreach ($x in @($j.names)) { if ($x -and $nm -eq [string]$x) { $hit = $true } }; if (-not $hit) { $d = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document))); if ($d) { $u = [string]$d.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value; try { $o = ([System.Uri]$u).GetLeftPart([System.UriPartial]::Authority) } catch { $o = '' }; if ($o -and (@($j.origins) -contains $o)) { $hit = $true } } }; if ($hit) { $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close(); $n++ } } catch { } } } catch { }; Send @{ closed = [string]$j.app; n = $n } }",
+  "function CloseApp($j) { $n = 0; $sep = '\\s+[-|:' + [char]0x2013 + [char]0x2014 + [char]0x00b7 + ']\\s+'; try { $A = [System.Windows.Automation.AutomationElement]; $ws = $A::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Chrome_WidgetWin_1'))); foreach ($w in $ws) { try { $nm = [string]$w.Current.Name; if ($nm -match 'Google Chrome' -or $nm -match 'Microsoft.{0,2}Edge') { continue }; $pn = ''; try { $pn = [System.Diagnostics.Process]::GetProcessById([int]$w.Current.ProcessId).ProcessName } catch { }; if ($pn -ne 'chrome') { continue }; $hit = $false; foreach ($x in @($j.names)) { if ($x -and ($nm -eq [string]$x -or $nm -match ('^' + [regex]::Escape([string]$x) + $sep))) { $hit = $true } }; if (-not $hit) { $d = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document))); if ($d) { $u = [string]$d.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value; try { $o = ([System.Uri]$u).GetLeftPart([System.UriPartial]::Authority) } catch { $o = '' }; if ($o -and (@($j.origins) -contains $o)) { $hit = $true } } }; if ($hit) { $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close(); $n++ } } catch { } } } catch { }; Send @{ closed = [string]$j.app; n = $n } }",
   "function ShellCheck() { try { $A = [System.Windows.Automation.AutomationElement]; $e = $A::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Shell_TrayWnd'))); if ($e -eq $null) { return }; $h = [int]$e.Current.NativeWindowHandle; if ($s.tw -and $h -ne $s.tw) { foreach ($x in @($s.icons.Values)) { if ($x.ni.Visible) { $x.ni.Visible = $false; $x.ni.Visible = $true } }; Send @{ readded = $true } }; $s.tw = $h } catch { } }",
   "[Console]::Out.WriteLine('ready')",
   '[Console]::Out.Flush()',
@@ -647,12 +663,14 @@ export class Tray {
     }
     if (b.actions !== undefined && !Array.isArray(b.actions)) return { error: 'actions is not a list' };
     if (b.status !== undefined && typeof b.status !== 'string') return { error: 'status is not a text' };
+    if (b.title !== undefined && typeof b.title !== 'string') return { error: 'title is not a text' };
     if (b.menu !== undefined && !isMenu(b.menu)) return { error: `menu is not a list of up to ${MENU_MAX} menu entries` };
     const actions = Array.isArray(b.actions)
       ? b.actions.map(readAction).filter((a): a is TrayAction => !!a && sameOrigin(a.url, origin)).slice(0, MAX_ACTIONS)
       : undefined;
     this.change(app, (s) => {
       noteOrigin(s, origin);
+      if (typeof b.title === 'string') noteTitle(s, b.title);
       if (b.count !== undefined) { s.page = whole(b.count); s.services = {}; }
       if (b.pending !== undefined) s.pending = whole(b.pending);
       if (actions) s.actions = actions;
@@ -884,7 +902,7 @@ export class Tray {
     }
     const conf = this.setting.apps[app];
     if (this.up && this.child && conf) {
-      this.child.write(asciiJson({ close: { app, names: [trayName(app, conf)], origins: this.appState(app).origins ?? [] } }));
+      this.child.write(asciiJson({ close: { app, names: windowNames(trayName(app, conf), this.appState(app).titles), origins: this.appState(app).origins ?? [] } }));
     }
     const left = this.open(app);
     if (pass < 2 || (left && pass < CLOSE_PASSES)) this.scheduleClose(app, pass + 1);
@@ -1067,6 +1085,26 @@ function noteOrigin(s: TrayAppState, origin: string | undefined): void {
   const o = pageOrigin(origin);
   if (!o) return;
   s.origins = [...(s.origins ?? []).filter((x) => x !== o), o].slice(-MAX_ORIGINS);
+}
+
+/** A page's window title as kept: no control characters, trimmed, cut; undefined for an empty one. */
+function windowTitle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const t = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, WINDOW_TITLE_MAX).trim();
+  return t || undefined;
+}
+
+/** Keeps the title a page reported for its window (newest last, MAX_TITLES at most), so the app's windows can be found by it. */
+function noteTitle(s: TrayAppState, title: string): void {
+  const x = windowTitle(title);
+  if (!x) return;
+  s.titles = [...(s.titles ?? []).filter((y) => y !== x), x].slice(-MAX_TITLES);
+}
+
+/** The names the host looks for in the app's windows: the tray's name for it, then the titles its pages reported. */
+function windowNames(name: string, titles: readonly string[] = []): string[] {
+  const names = [name, ...titles];
+  return names.filter((x, i) => x && names.indexOf(x) === i);
 }
 
 /** An action's url is of the page's own origin (or, from no page, an https or loopback address). */

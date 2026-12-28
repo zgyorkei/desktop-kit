@@ -270,9 +270,13 @@ interface ServiceTray {
     /** Called when the first window of the app opens (true) and when the last one closes (false). */
     onWindow(cb: (open: boolean) => void): void;
     /**
-     * Quit the app's part of the service on this PC: its timed jobs are held (paused is a separate check box), its service
-     * entries hide and the tooltip says so, until the tray's Open, or a window of the app opening, ends it. Kept across restarts.
+     * Exit the app on this PC, as the tray menu's Exit does (DK.TRAY.EXIT): every open page of the app is told to close
+     * (the `exit` event, see the README's protocol) and the tray host closes what is left of its windows, its tray icon is
+     * removed, and its timed jobs and services stop (this service included, so code after the call may find its signal
+     * aborted), until a window of the app opens again (its pin, the Start menu). Kept across restarts of the service.
      */
+    exit(): void;
+    /** The same as exit(): the name this method had when it only held the app's jobs and kept its icon. */
     quit(): void;
     /** Start at sign-in (the service's Startup shortcut); set throws where the host has no autostart. */
     autostart: AutostartControl;
@@ -297,7 +301,7 @@ interface ServiceContext {
     appDataDir: string;
     /** The host's own address (http://127.0.0.1:<port>), for a service that calls another service's routes. */
     hostUrl: string;
-    /** The app's tray menu, its notifications, its window and quit (see ServiceTray). */
+    /** The app's tray menu, its notifications, its window and exit (see ServiceTray). */
     tray: ServiceTray;
     /**
      * Runs `job` every `ms` (at least a second), never two at once, until the service stops. For a leased service `ms` is
@@ -404,11 +408,24 @@ declare const STATUS_MAX = 120;
 declare const MENU_MAX = 16;
 /**
  * An entry of an app's own menu: '-' is a separator, `actions` all its quick actions, `action:<id>` one of them,
- * `services` the entries its services set (ServiceTray.setEntries), `autostart` Start with Windows, `quit` Quit.
+ * `services` the entries its services set (ServiceTray.setEntries), `autostart` Start with Windows. `quit` and `exit` are
+ * accepted and name no place: Exit is on every menu, last (DK.TRAY.EXIT).
  */
 declare const MENU_TOKEN: RegExp;
-/** The menu of an app that names none. */
+/** The menu of an app that names none (Exit is added last to this and to every app's own menu). */
 declare const DEFAULT_MENU: readonly string[];
+/** The menu entry that exits the app (a stale click id `quit` is the same). */
+declare const EXIT_ID = "exit";
+/** Open pages are asked to close; what is left of the app's windows is closed by the host this long after (and again, see CLOSE_PASSES). */
+declare const CLOSE_DELAY_MS = 1500;
+declare const CLOSE_RETRY_MS = 2000;
+/** At least two passes of the host's window close (Chrome shows a window's page to UI Automation only after the first query), up to this many while a page stream is still open. */
+declare const CLOSE_PASSES = 4;
+/** The page origins the tray remembers per app (the windows are found by them). */
+declare const MAX_ORIGINS = 4;
+/** The window titles a page reported (`title` in its report) the tray remembers per app, and the longest one: the windows are found by them too. */
+declare const MAX_TITLES = 4;
+declare const WINDOW_TITLE_MAX = 80;
 /** A quick action a page offers on its tray menu: opened in the app at `url` (the page's own origin). */
 interface TrayAction {
     id: string;
@@ -426,12 +443,19 @@ interface TrayAppState {
     actions: TrayAction[];
     /** The app's timed jobs are paused (the menu's check box). */
     paused: boolean;
-    /** The app is quit on this PC (ServiceTray.quit): its timed jobs are held until the tray's Open or a window of the app ends it. */
-    quit: boolean;
+    /**
+     * The app has exited on this PC (the tray's Exit, ServiceTray.exit; DK.TRAY.EXIT): no icon, its timed jobs and services
+     * stopped, until a window of the app opens (its page's stream connects). tray.json before DK.TRAY.EXIT held `quit` for it.
+     */
+    exited: boolean;
     /** The app's own tooltip line (CHROME.LT.TRAY-MENU), in place of "N new". */
     status?: string;
     /** The app's own menu (MENU_TOKEN entries); none: DEFAULT_MENU. */
     menu?: string[];
+    /** The origins the app's pages were seen at (their requests' Origin), the newest last: its windows are found by them. */
+    origins?: string[];
+    /** The titles the app's pages reported for their windows (a window's name is its page's title), the newest last: its windows are found by them too. */
+    titles?: string[];
 }
 interface TrayMenuItem {
     id?: string;
@@ -460,9 +484,9 @@ declare const trayLabel: (count: number) => string;
 /** A reported status as one line: control characters and runs of spaces made one space, STATUS_MAX at most. */
 declare const trayStatusText: (text: string) => string;
 /**
- * "BrickBudget: 3 new, 2 changes waiting (timed jobs paused) - checking wishlist prices", "SmakMal: 0 new (none)",
- * "BrickBudget: 0 new (none) (quit)", or with the app's own status line (CHROME.LT.TRAY-MENU) "Brick Tracker: 57 sets in
- * Firebase, prices 1 Dec, 04:02"; 63 characters at most. `status` is a service's short state (ServiceTray.setStatus).
+ * "BrickBudget: 3 new, 2 changes waiting (timed jobs paused) - checking wishlist prices", "SmakMal: 0 new (none)", or with
+ * the app's own status line (CHROME.LT.TRAY-MENU) "Brick Tracker: 57 sets in Firebase, prices 1 Dec, 04:02"; 63 characters
+ * at most. `status` is a service's short state (ServiceTray.setStatus). An exited app has no icon, so no tooltip.
  */
 declare function trayTip(name: string, s: TrayAppState, status?: string, update?: TrayUpdate): string;
 declare const SERVICE_ENTRY_MAX = 12;
@@ -474,17 +498,19 @@ declare const SERVICE_ENTRY_MAX = 12;
 interface TrayUpdate {
     state: 'ready' | 'waiting' | 'restarting';
 }
-/** The menu entry's id and text for an update; the entry sits last on every app's menu, custom or not. */
+/** The menu entry's id and text for an update; the entry sits above Exit (the last) on every app's menu, custom or not. */
 declare const UPDATE_ID = "update";
 declare const updateEntry: (u: TrayUpdate) => TrayMenuItem;
 /** The words the tooltip ends with while an update is there. */
 declare const updateTip: (u: TrayUpdate) => string;
+/** The menu entry Exit: the last entry of every app's menu (DK.TRAY.EXIT). */
+declare const exitEntry: () => TrayMenuItem;
 /**
  * The app's menu, in its own order (`s.menu`) or DEFAULT_MENU's; each entry once, a separator only between two entries.
- * Open, the page's quick actions, the services' entries (`services`: ids svc:<service>:<id>, by service name; none while
- * the app is quit), Changes waiting, Pause timed jobs, Start with Windows, Hide, Quit. `entries` are the services' own,
- * by service name; a custom menu without `services` shows none. While an update waits, "Restart to update" is the last
- * entry whatever the menu is.
+ * Open, the page's quick actions, the services' entries (`services`: ids svc:<service>:<id>, by service name), Changes
+ * waiting, Pause timed jobs, Start with Windows, Hide. `entries` are the services' own, by service name; a custom menu
+ * without `services` shows none. While an update waits, "Restart to update" comes after them, and Exit is the last entry
+ * whatever the menu is (the tokens `quit` and `exit` in an app's menu place nothing: Exit is always there, last).
  */
 declare function trayMenu(name: string, s: TrayAppState, entries?: Record<string, readonly TrayEntry[]>, autostart?: boolean, update?: TrayUpdate): TrayMenuItem[];
 declare function trayView(app: string, conf: TrayApp, s: TrayAppState, hidden: boolean, entries?: Record<string, readonly TrayEntry[]>, status?: string, autostart?: boolean, update?: TrayUpdate): TrayView;
@@ -553,12 +579,20 @@ interface TrayOptions {
      * itself (a foreground `run`, a case), so the tray never offers the entry.
      */
     restart?: () => void;
+    /**
+     * An app exited (true) or its exit ended (false; a window of it opened): the host stops or starts that app's services
+     * (DK.TRAY.EXIT). Called after the state is kept and the icon removed or drawn.
+     */
+    onExitChange?: (app: string, exited: boolean) => void;
+    /** How long after Exit the host closes what is left of the app's windows (default CLOSE_DELAY_MS), and between its passes (CLOSE_RETRY_MS). */
+    closeDelayMs?: number;
+    closeRetryMs?: number;
 }
 interface TrayAppStatus {
     count: number;
     pending: number;
     paused: boolean;
-    quit: boolean;
+    exited: boolean;
     hidden: boolean;
     open: boolean;
 }
@@ -596,6 +630,8 @@ declare class Tray {
     private update?;
     /** Clicks on a service's entry that have not finished: work the host lets end before it restarts. */
     private clicking;
+    /** app -> the timer of the host's next close pass of its windows (after an Exit) */
+    private readonly closing;
     constructor(o: TrayOptions);
     /** Takes the tray setting (at the start and on each reload): the host starts, follows or ends with it. */
     configure(setting: TraySetting | undefined): void;
@@ -609,9 +645,9 @@ declare class Tray {
     enabled(app: string): boolean;
     /** The menu's Pause timed jobs: the host skips the app's every() and daily() runs while it is checked. */
     paused(app: string): boolean;
-    /** The app is quit on this PC (ServiceTray.quit). */
-    quit(app: string): boolean;
-    /** The app's timed jobs are held back: paused from the menu, or the app is quit. */
+    /** The app has exited on this PC (the tray's Exit, ServiceTray.exit): no icon, no jobs, until a window of it opens. */
+    exited(app: string): boolean;
+    /** The app's timed jobs are held back: paused from the menu, or the app has exited. */
     held(app: string): boolean;
     /** A service's part of its app's tray (ServiceContext.tray); `release` ends it when the service stops. */
     forService(app: string, service: string, autostart: AutostartControl): ServiceTray;
@@ -630,7 +666,8 @@ declare class Tray {
     };
     /**
      * GET /tray/<app>/events: the page's stream, open while its window is. Its end clears "Hide this icon until next
-     * close"; its start clears Quit.
+     * close"; a stream that starts while the app has exited ends the exit (the app was opened again: a window of it, the pin
+     * or the Start menu). The page's origin is kept, to find the app's windows by it when it exits.
      */
     connect(app: string, req: http.IncomingMessage, res: http.ServerResponse, headers: Record<string, string>): void;
     /** Whether a page of the app has its stream open. */
@@ -643,14 +680,31 @@ declare class Tray {
         drawing: boolean;
         apps: Record<string, TrayAppStatus>;
     };
-    /** The view of an app's icon as it is now (undefined when the tray has none for it). */
+    /** The view of an app's icon as it is now (undefined when the tray has none for it: not named, or the app has exited). */
     view(app: string): TrayView | undefined;
     stop(): Promise<void>;
     private shouldRun;
-    /** A click on a service's entry (`<service>:<entry id>`); ignored while the app is quit (the entries are hidden then). */
+    /** A click on a service's entry (`<service>:<entry id>`); ignored while the app has exited (it has no icon then). */
     private serviceClick;
-    private quitApp;
-    private unquit;
+    /**
+     * Exit (DK.TRAY.EXIT): the state is kept, the icon is removed, every open page gets an `exit` event (and, for a page
+     * built before it, the old `action` event with the id `quit`) and closes its window, the host stops the app's services
+     * and timed jobs, and the tray host closes what is left of the app's windows. The pages' streams are not ended: a page
+     * that reconnects would look like the app opening again.
+     */
+    private exitApp;
+    /** A window of an exited app opened: its icon, jobs and services come back as at a normal start. */
+    private unexit;
+    /** The host's pass `pass` over the app's windows, after the pages had time to close their own. */
+    private scheduleClose;
+    private stopClosing;
+    /**
+     * Asks the tray host to close the app's windows through UI Automation (WindowPattern.Close on its own top-level Chrome
+     * windows, found by the page origins the tray has seen or by the app's name; never a tabbed browser window). At least
+     * two passes, as Chrome shows a window's page to UI Automation only after the first query; up to CLOSE_PASSES while a
+     * page of the app still has its stream open. A window that stays open is a warning: the exit stands.
+     */
+    private closePass;
     private tellWindows;
     private appState;
     private startup;
@@ -658,6 +712,8 @@ declare class Tray {
     private autostartIsOn;
     /** An `action` event to every open page of the app. */
     private send;
+    /** A server-sent event to every open page of the app. */
+    private sendEvent;
     private change;
     private save;
     private render;
@@ -665,7 +721,7 @@ declare class Tray {
     private closeStreams;
     private startHost;
     private line;
-    private exited;
+    private hostEnded;
     private endHost;
     private launch;
 }
@@ -710,7 +766,8 @@ declare const codeInfo: (s: CodeStamp) => CodeInfo;
 /** "0.2.1 (ebc957e), files of 2026-12-23T11:42:00Z": the one line the log and `status` show for a body of code. */
 declare function describeCode(c: CodeInfo): string;
 
-type ServiceState = 'off' | 'waiting' | 'starting' | 'running' | 'stopping' | 'failed';
+/** `exited`: the app of the service has exited from its tray (DK.TRAY.EXIT); the service starts again when a window of the app opens. */
+type ServiceState = 'off' | 'waiting' | 'exited' | 'starting' | 'running' | 'stopping' | 'failed';
 interface ServiceHostOptions {
     /** The settings folder in the profile (default serviceHome()). */
     home?: string;
@@ -865,5 +922,5 @@ declare function startServiceHost(o?: ServiceHostOptions): Promise<ServiceHost>;
 /** The control file a running host wrote (for the CLI), or null. */
 declare function readControl(home: string): ControlInfo | null;
 
-export { CONTROL_HEADER as C, DAILY_MAX_ATTEMPTS as D, SERVICE_ENTRY_MAX as E, SETTINGS_FILE as G, STATUS_MAX as I, MENU_MAX as M, PROJECT_ID as P, TRAY_SCRIPT as W, TRAY_STATE_FILE as X, Tray as Y, trayAppProblem as a$, parseSettings as aA, powershellPath as aB, publicMessage as aC, readControl as aD, readTrayState as aE, redact as aF, registerService as aG, removeLeaseApp as aH, removeOrigin as aI, removeTrayApp as aJ, retryAtOf as aK, retryDelayMs as aL, saveSettings as aM, serviceHome as aN, setFirestoreLease as aO, setLeaseApp as aP, setLeasePreferred as aQ, setServiceOn as aR, setTrayApp as aS, setTrayOn as aT, setTrayPwaKit as aU, settingsFile as aV, soloLease as aW, spawnTrayHost as aX, stampKit as aY, stampModule as aZ, startServiceHost as a_, UPDATE_ID as ab, addOrigin as ac, asciiJson as ad, assertDefinition as ae, assertOutsideRepository as af, checkEntries as ag, codeInfo as ah, commitOf as ai, defaultSettings as aj, defineService as ak, definitionOf as al, describeCode as am, dueDay as an, endOfDay as ao, failClosed as ap, fileLogger as aq, gitRootOf as ar, isFirestoreLease as as, isOn as at, leaseFromSetting as au, loadOpenApp as av, loadSettings as aw, localDay as ax, memoryLogger as ay, noLease as az, trayArgs as b0, trayCount as b1, trayEnv as b2, trayLabel as b3, trayMenu as b4, trayStatusText as b5, trayTip as b6, trayView as b7, unregisterService as b8, updateEntry as b9, updateSettings as ba, updateTip as bb, APP_ID as f, DAILY_RETRY_BACKOFF_MS as l, DATABASE_ID as m, DEFAULT_MENU as n, DEFAULT_PORT as o, MENU_TOKEN as x, MIN_RETRY_MS as y };
-export type { TrayAppState as $, ApiHandler as A, RunningService as B, FirestoreLeaseSetting as F, Health as H, ServiceDefinition as J, ServiceEntry as K, Lease as L, ServiceHost as N, ServiceHttpHandler as O, ServiceKind as Q, RestartState as R, ServiceHostOptions as S, ServiceSettings as T, ServiceState as U, ServiceTray as V, TrayAction as Z, TrayApp as _, LeaseContext as a, TrayAppStatus as a0, TrayChild as a1, TrayEntry as a2, TrayLauncher as a3, TrayMenuItem as a4, TrayOptions as a5, TrayReport as a6, TraySetting as a7, TraySpawn as a8, TrayUpdate as a9, TrayView as aa, LeaseHolder as b, Logger as c, ServiceContext as d, AutostartControl as e, ClaimOptions as g, CodeInfo as h, CodeStamp as i, ControlInfo as j, CreateLease as k, FileLoggerOptions as p, FirestoreLeaseApp as q, HealthCode as r, HealthLease as s, HealthService as t, LeaseRole as u, LeaseSetting as v, LeaseState as w, RetryAt as z };
+export { MAX_TITLES as B, CLOSE_DELAY_MS as C, DAILY_MAX_ATTEMPTS as D, EXIT_ID as E, MENU_MAX as G, MENU_TOKEN as I, MIN_RETRY_MS as J, MAX_ORIGINS as M, SERVICE_ENTRY_MAX as O, PROJECT_ID as P, SETTINGS_FILE as Q, STATUS_MAX as T, setTrayOn as a$, TRAY_SCRIPT as a0, TRAY_STATE_FILE as a1, Tray as a2, isFirestoreLease as aA, isOn as aB, leaseFromSetting as aC, loadOpenApp as aD, loadSettings as aE, localDay as aF, memoryLogger as aG, noLease as aH, parseSettings as aI, powershellPath as aJ, publicMessage as aK, readControl as aL, readTrayState as aM, redact as aN, registerService as aO, removeLeaseApp as aP, removeOrigin as aQ, removeTrayApp as aR, retryAtOf as aS, retryDelayMs as aT, saveSettings as aU, serviceHome as aV, setFirestoreLease as aW, setLeaseApp as aX, setLeasePreferred as aY, setServiceOn as aZ, setTrayApp as a_, UPDATE_ID as ah, WINDOW_TITLE_MAX as ai, addOrigin as aj, asciiJson as ak, assertDefinition as al, assertOutsideRepository as am, checkEntries as an, codeInfo as ao, commitOf as ap, defaultSettings as aq, defineService as ar, definitionOf as as, describeCode as at, dueDay as au, endOfDay as av, exitEntry as aw, failClosed as ax, fileLogger as ay, gitRootOf as az, setTrayPwaKit as b0, settingsFile as b1, soloLease as b2, spawnTrayHost as b3, stampKit as b4, stampModule as b5, startServiceHost as b6, trayAppProblem as b7, trayArgs as b8, trayCount as b9, trayEnv as ba, trayLabel as bb, trayMenu as bc, trayStatusText as bd, trayTip as be, trayView as bf, unregisterService as bg, updateEntry as bh, updateSettings as bi, updateTip as bj, APP_ID as f, CLOSE_PASSES as g, CLOSE_RETRY_MS as h, CONTROL_HEADER as i, DAILY_RETRY_BACKOFF_MS as o, DATABASE_ID as p, DEFAULT_MENU as q, DEFAULT_PORT as r };
+export type { ServiceTray as $, ApiHandler as A, FirestoreLeaseSetting as F, Health as H, RetryAt as K, Lease as L, RunningService as N, RestartState as R, ServiceHostOptions as S, ServiceDefinition as U, ServiceEntry as V, ServiceHost as W, ServiceHttpHandler as X, ServiceKind as Y, ServiceSettings as Z, ServiceState as _, LeaseContext as a, TrayAction as a3, TrayApp as a4, TrayAppState as a5, TrayAppStatus as a6, TrayChild as a7, TrayEntry as a8, TrayLauncher as a9, TrayMenuItem as aa, TrayOptions as ab, TrayReport as ac, TraySetting as ad, TraySpawn as ae, TrayUpdate as af, TrayView as ag, LeaseHolder as b, Logger as c, ServiceContext as d, AutostartControl as e, ClaimOptions as j, CodeInfo as k, CodeStamp as l, ControlInfo as m, CreateLease as n, FileLoggerOptions as s, FirestoreLeaseApp as t, HealthCode as u, HealthLease as v, HealthService as w, LeaseRole as x, LeaseSetting as y, LeaseState as z };

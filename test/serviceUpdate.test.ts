@@ -525,13 +525,15 @@ describe('the tray', () => {
     app.host.checkUpdate();
     let view = app.host.tray.view('brickbudget');
     expect(view?.tip.endsWith(' - update ready')).toBe(true);
-    expect(view?.menu.at(-1)).toEqual({ id: UPDATE_ID, text: 'Restart to update', bold: true });
+    // above Exit, which is last (DK.TRAY.EXIT)
+    expect(view?.menu.at(-1)).toEqual({ id: 'exit', text: 'Exit' });
+    expect(view?.menu.at(-3)).toEqual({ id: UPDATE_ID, text: 'Restart to update', bold: true });
 
     // a job runs: the click asks for the restart and the entry says it waits
     await app.host.tray.click('brickbudget', UPDATE_ID);
     view = app.host.tray.view('brickbudget');
     expect(view?.tip.endsWith(' - update waits for jobs')).toBe(true);
-    expect(view?.menu.at(-1)).toMatchObject({ id: UPDATE_ID, disabled: true });
+    expect(view?.menu.at(-3)).toMatchObject({ id: UPDATE_ID, disabled: true });
     expect(app.restarts()).toBe(0);
     g.open();
     await until(() => app.restarts() === 1, 'the restart');
