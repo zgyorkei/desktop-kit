@@ -9,9 +9,17 @@ were removed in the CHROME.RETIRE commits of 6 December 2026; the facts below we
 window close, which was run on this PC with a throwaway Chrome profile (see the last section).
 
 What Exit does today (desktop-kit README, "Exit (DK.TRAY.EXIT)", and docs/DECISIONS.md D-DKIT-0006): the app's icon is
-removed, its timed jobs and services are stopped, every open page gets the `exit` event and closes its window, and the
-tray host closes what is left of the app's windows with UI Automation (`WindowPattern.Close`). The app is back when a
+removed, its timed jobs and services are stopped, every open page gets the `exit` event (and may try to close its own
+window), and the tray host closes the app's windows with UI Automation (`WindowPattern.Close`). The app is back when a
 window of it opens. The service and the host keep running for the other apps.
+
+**Whose close is the way.** The page's `window.close()` is a fast path, not the way: with a real Chrome (159, started by
+Playwright over a pipe, in pwa-kit's `docs/parity/PWA.SERVICE.EXIT-parity.md`, "What Chrome lets the page do
+(measured)") a script closes an app window only while the window has one history entry (as launched) or when the page
+opened it. A window that has moved (`history.pushState`, a navigation: nearly every session) refuses it with "Scripts
+may close only the windows that were opened by them.", and no in-page way round it works. So the host's UI Automation
+close is the one that closes the window in a real session. An installed app's window (Chrome's Install) is the same kind
+of window as `--app`'s; one was not tried.
 
 ## Brick Tracker (lego-tracker)
 
@@ -25,7 +33,7 @@ for a running refresh. One instance.
 | Quit entry in the tray | Quit | Exit, last, after a separator (the app's own `quit` token is this Exit, no change in the app); offered once a page of the app has opened its event stream (DK.TRAY.EXIT.UNLINKED), since a window opening is its way back |
 | Window X | hides to the tray | closes the window; the icon stays (a normal Chrome window close) |
 | No confirmation | yes | yes |
-| Window closed by Exit | yes | yes: `exit` event, then the host's close pass for a page that does not answer |
+| Window closed by Exit | yes | yes: the host's close pass (UI Automation) closes it, after the `exit` event gave the page a moment to close its own, which Chrome allows only for a window that has not moved |
 | Icon removed, jobs stopped | the process ends | yes; services get the abort signal; they come back when a window opens |
 | Stop the Drive worker | yes | the Drive sync runs in the page; the page's window closing ends it. **Gap 3** |
 | Flush the local store | `flushSync()` | the Chrome app's data lives in the page (its storage, Firestore, the Drive backend) and in the services (backup, lookup, prices), not in an Electron main process; the backup service's `stop` clears its timers. Whether a write is lost when Exit cuts a running job off was not run on this PC. **Gap 3** |

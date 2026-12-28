@@ -22,9 +22,11 @@ import type { TrayApp, TraySetting } from './profile';
 //
 // DK.TRAY.EXIT: every app's menu ends with a separator and Exit (the default menu and an app's own, whatever it names;
 // its old `quit` token is accepted and is this Exit, wherever it stands). Exit really closes the app: every open page
-// gets an `exit` event (and, for a page built before it, the old `action` event with the id `quit`) and closes its
-// window; the tray host then closes what is left of the app's windows through UI Automation (WindowPattern.Close on the
-// app's own top-level windows of chrome.exe, never an Electron app's), so a page that does not answer is closed too. A window is the app's when its name
+// gets an `exit` event (and, for a page built before it, the old `action` event with the id `quit`) and may close its
+// window, but Chrome lets a script close its window only while it has one history entry or when the page opened it, so
+// a window that has moved refuses; the tray host's close is the way: it closes the app's windows through UI Automation
+// (WindowPattern.Close on the app's own top-level windows of chrome.exe, never an Electron app's), which also closes a
+// page that does not answer. A window is the app's when its name
 // (a Chrome app window's name is its page's title) is the tray's name for the app or a title a page reported (`title` in
 // its report), as it stands or before a separator (" - ", " | "); a window whose page origin is one the tray has seen is
 // too, where Chrome shows the page to UI Automation (it does not to a client that is not a screen reader: measured on
@@ -902,8 +904,9 @@ export class Tray {
 
   /**
    * Exit (DK.TRAY.EXIT): the state is kept, the icon is removed, every open page gets an `exit` event (and, for a page
-   * built before it, the old `action` event with the id `quit`) and closes its window, the host stops the app's services
-   * and timed jobs, and the tray host closes what is left of the app's windows. The pages' streams are not ended: a page
+   * built before it, the old `action` event with the id `quit`) and may close its window (a fast path: Chrome refuses it
+   * for a window that has moved), the host stops the app's services and timed jobs, and the tray host closes what is left
+   * of the app's windows (the way that works). The pages' streams are not ended: a page
    * that reconnects would look like the app opening again.
    */
   private exitApp(app: string, by: string): void {

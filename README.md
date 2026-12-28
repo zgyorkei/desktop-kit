@@ -1094,7 +1094,8 @@ this order:
    is cut off by its `signal`; a leased service keeps its lease and its jobs are held, as with Pause, not handed to
    another PC) and **the icon is removed** (it is not kept with "(quit)" as the old Quit did). A click that was already
    on its way when the icon went does nothing.
-2. Every open page is told to close its window: `GET /tray/<app>/events` sends
+2. Every open page is told to exit, and may try to close its own window (a fast path, not the way, see below):
+   `GET /tray/<app>/events` sends
 
    ```text
    event: exit
@@ -1103,13 +1104,20 @@ this order:
 
    and, for a page built before it, the old `event: action` with `data: {"id":"quit"}` as well (so a page that only
    knows `quit` still closes). The stream is **not** ended by the service: a page that reconnects would look like the
-   app opening again. A page's answer to `exit` is `window.close()` (a window opened with `--app` or an installed
-   app's window closes; the page's stream ends with it). pwa-kit's `connectService` is to hand `exit` to the app's own
-   handler first, then close the window (PWA.SERVICE.EXIT).
-3. The tray host closes what is left of the app's windows, so a page that does not answer (an app built against an
-   older pwa-kit) is closed too. 1.5 s after the click, then every 2 s (twice at least, up to 4 times while a page's
-   stream is still open), the service sends the host `{"close":{"app":..,"names":[..],"origins":[..]}}` and the host
-   asks each of the app's own top-level Chrome windows to close with UI Automation (`WindowPattern.Close`, the same as
+   app opening again. A page's answer to `exit` is `window.close()`, but **Chrome lets a script close its own window
+   only while the window has a single history entry (an app window as it was launched, before anything moved in it)
+   or when the page opened the window itself**. A window that has moved (`history.pushState`, a navigation: nearly
+   every real session) refuses it, with the console warning "Scripts may close only the windows that were opened by
+   them.", and no in-page way round it works (measured with a real Chrome, 159, on this PC: pwa-kit's
+   `docs/parity/PWA.SERVICE.EXIT-parity.md`, "What Chrome lets the page do (measured)"; an app window opened with
+   `--app` is the same kind of window as an installed app's, which was not tried). So the page's close is a **fast
+   path** for a fresh window (its stream ends with it), and **the host's close, in point 3, is the way**. pwa-kit's
+   `connectService` hands `exit` to the app's own handler first, then closes the window (PWA.SERVICE.EXIT).
+3. The tray host closes what is left of the app's windows: this is the close that works for a window that has moved, and
+   the only one for a page that does not answer (an app built against an older pwa-kit). 1.5 s after the click, then
+   every 2 s (twice at least, up to 4 times while a page's stream is still open), the service sends the host
+   `{"close":{"app":..,"names":[..],"origins":[..]}}` and the host asks each of the app's own top-level Chrome windows
+   to close with UI Automation (`WindowPattern.Close`, the same as
    the window's close button; nothing is killed) and answers `{"closed":"<app>","n":<windows closed>}` (the log
    line "the tray host closed N windows of it"). The host stays Windows' signed PowerShell 5.1 with its fixed script on
    stdin: only installed assemblies, no `Add-Type -TypeDefinition` and no script file. A window is the app's when
@@ -1126,8 +1134,8 @@ this order:
    `Chrome_WidgetWin_1` window, often with the same title) is left running. A tabbed Chrome or Edge window
    (`<title> - Google Chrome`) is never closed, whatever its page. After the last pass,
    a page of the app whose stream is still open logs a warning ("a window of it is still open after Exit; it stays
-   exited"): **a window that refuses to close only warns**, the exit stands. An app whose window title is not its tray
-   name has to report its `title`, or the host finds no window of it to close.
+   exited"): a window that refused both its page's close and the host's **only warns**, the exit stands. An app whose
+   window title is not its tray name has to report its `title`, or the host finds no window of it to close.
 4. The app is back **only when a window of it opens**: its page's event stream connecting (the pin, the Start menu, a
    window of it). Then its icon, its jobs and its services come back
    as at a normal start, with the count and status it last had, and a pass of the host still closing windows stops. A

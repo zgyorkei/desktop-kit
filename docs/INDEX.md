@@ -7,7 +7,7 @@ with the orchestrator, `aao docs find <words>`, then `aao docs get <id>#<section
 
 ## Live documents
 
-- [README.md](../README.md) (23k): The desktop pieces the personal apps share, in one library, so each piece is written and fixed once.
+- [README.md](../README.md) (24k): The desktop pieces the personal apps share, in one library, so each piece is written and fixed once.
   - [Parts](../README.md#parts) 610
   - [The store (`desktop-kit/store`)](../README.md#the-store-desktop-kitstore) 530
   - [The Drive mailbox (`desktop-kit/drive`, `desktop-kit/drive/desktop`)](../README.md#the-drive-mailbox-desktop-kitdrive-desktop-kitdrivedesktop) 730
@@ -20,19 +20,19 @@ with the orchestrator, `aao docs find <words>`, then `aao docs get <id>#<section
   - [Linking it from an app](../README.md#linking-it-from-an-app) 360
   - [Secrets](../README.md#secrets) 40
   - [The standard: the Chrome app matches the desktop app](../README.md#the-standard-the-chrome-app-matches-the-desktop-app) 240
-- [docs/DECISIONS.md](DECISIONS.md) (1.1k): The user's decisions on desktop-kit, each with the user's own words verbatim, the decision in one line, where it applies and its status.
+- [docs/DECISIONS.md](DECISIONS.md) (1.5k): The user's decisions on desktop-kit, each with the user's own words verbatim, the decision in one line, where it applies and its status.
   - [D-DKIT-0001: APPS.CHROME.PLAN: SmakMal, Brick Tracker and BrickBudget as Chrome apps (D-DKIT-0001)](DECISIONS.md#d-dkit-0001-appschromeplan-smakmal-brick-tracker-and-brickbudget-as-chrome-apps-d-dkit-0001) 100
   - [D-DKIT-0002: The standard: the Chrome app matches the desktop app (D-DKIT-0002)](DECISIONS.md#d-dkit-0002-the-standard-the-chrome-app-matches-the-desktop-app-d-dkit-0002) 110
   - [D-DKIT-0003: A new app (`desktop-kit create`) (D-DKIT-0003)](DECISIONS.md#d-dkit-0003-a-new-app-desktop-kit-create-d-dkit-0003) 60
   - [D-DKIT-0004: Decision (Q2, the user: "mini pc and my own pc"): one lease, one machine at a time (D-DKIT-0004)](DECISIONS.md#d-dkit-0004-decision-q2-the-user-mini-pc-and-my-own-pc-one-lease-one-machine-at-a-time-d-dkit-0004) 100
   - [D-DKIT-0005: The sync standard for the desktop apps (D-DKIT-0005)](DECISIONS.md#d-dkit-0005-the-sync-standard-for-the-desktop-apps-d-dkit-0005) 110
-  - [D-DKIT-0006: The tray's Exit truly closes an app (DK.TRAY.EXIT) (D-DKIT-0006)](DECISIONS.md#d-dkit-0006-the-trays-exit-truly-closes-an-app-dktrayexit-d-dkit-0006) 330
+  - [D-DKIT-0006: The tray's Exit truly closes an app (DK.TRAY.EXIT) (D-DKIT-0006)](DECISIONS.md#d-dkit-0006-the-trays-exit-truly-closes-an-app-dktrayexit-d-dkit-0006) 750
   - [Left out](DECISIONS.md#left-out) 40
-- [docs/parity/DK.TRAY.EXIT-parity.md](parity/DK.TRAY.EXIT-parity.md) (2k): Each Chrome app's new tray Exit set against the Exit or Quit of its retired desktop app, with the gaps that stay.
-  - [Brick Tracker (lego-tracker)](parity/DK.TRAY.EXIT-parity.md#brick-tracker-lego-tracker) 450
+- [docs/parity/DK.TRAY.EXIT-parity.md](parity/DK.TRAY.EXIT-parity.md) (2.3k): Each Chrome app's new tray Exit set against the Exit or Quit of its retired desktop app, with the gaps that stay.
+  - [Brick Tracker (lego-tracker)](parity/DK.TRAY.EXIT-parity.md#brick-tracker-lego-tracker) 510
   - [BrickBudget (budget-tracker)](parity/DK.TRAY.EXIT-parity.md#brickbudget-budget-tracker) 380
   - [SmakMål (smakmal)](parity/DK.TRAY.EXIT-parity.md#smakmål-smakmal) 200
-  - [Rawe Ceek (rawe_ceek)](parity/DK.TRAY.EXIT-parity.md#rawe-ceek-rawe_ceek) 40
+  - [Rawe Ceek (rawe_ceek)](parity/DK.TRAY.EXIT-parity.md#rawe-ceek-rawe_ceek) 90
   - [What stays different, as a work item each (queued after DK.TRAY.EXIT)](parity/DK.TRAY.EXIT-parity.md#what-stays-different-as-a-work-item-each-queued-after-dktrayexit) 430
   - [Chrome after the last window](parity/DK.TRAY.EXIT-parity.md#chrome-after-the-last-window) 170
 - [docs/research/APPS.CHROME.md](research/APPS.CHROME.md) (6k): Status:

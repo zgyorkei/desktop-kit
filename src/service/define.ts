@@ -33,8 +33,9 @@ export interface ServiceTray {
   /** Called when the first window of the app opens (true) and when the last one closes (false). */
   onWindow(cb: (open: boolean) => void): void;
   /**
-   * Exit the app on this PC, as the tray menu's Exit does (DK.TRAY.EXIT): every open page of the app is told to close
-   * (the `exit` event, see the README's protocol) and the tray host closes what is left of its windows, its tray icon is
+   * Exit the app on this PC, as the tray menu's Exit does (DK.TRAY.EXIT): every open page of the app is told to exit
+   * (the `exit` event, see the README's protocol; its own `window.close()` is refused by Chrome for a window that has
+   * moved) and the tray host closes what is left of its windows (the way that works), its tray icon is
    * removed, and its timed jobs and services stop (this service included, so code after the call may find its signal
    * aborted), until a window of the app opens again (its pin, the Start menu). Kept across restarts of the service.
    * Does nothing, and logs a warning, for an app none of whose pages has ever opened its event stream (pwa-kit's
