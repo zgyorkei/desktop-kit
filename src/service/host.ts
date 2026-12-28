@@ -29,7 +29,8 @@ import { codeInfo, describeCode, stampKit, stampModule, type CodeInfo, type Code
 // not started in a gap); after a while a waiting update also holds the next jobs, so a service that always has a job
 // running still gets its update. `onRestart` is what starts the successor; a host without it never restarts itself.
 
-export type ServiceState = 'off' | 'waiting' | 'starting' | 'running' | 'stopping' | 'failed';
+/** `exited`: the app of the service has exited from its tray (DK.TRAY.EXIT); the service starts again when a window of the app opens. */
+export type ServiceState = 'off' | 'waiting' | 'exited' | 'starting' | 'running' | 'stopping' | 'failed';
 
 export interface ServiceHostOptions {
   /** The settings folder in the profile (default serviceHome()). */
@@ -273,6 +274,11 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   };
   const tray = new Tray({
     autostart, ...(o.tray || {}), home, log: log.child('tray'),
+    // an app exiting stops its services, a window of it opening starts them again (DK.TRAY.EXIT)
+    onExitChange: (app, exited) => {
+      if (o.tray) o.tray.onExitChange?.(app, exited);
+      if (!stopping) enqueue(reconcile).catch((err) => log.error('could not follow the app exiting or opening', err));
+    },
     // "Restart to update" is offered only by a host that can start its own successor
     ...(o.onRestart ? { restart: () => { requestRestart('tray'); } } : {}),
   });
@@ -484,7 +490,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
         let busy = false;
         if (!leased) {
           const run = async () => {
-            // the tray menu's Pause timed jobs, or the app quit, skips the app's runs until it is unchecked or opened
+            // the tray menu's Pause timed jobs skips the app's runs until it is unchecked (an exited app has no service running)
             if (busy || signal.aborted || tray.held(def.app)) return;
             // a restart for an update is asked, or overdue: the next run is the successor's
             if (!begin()) return;
@@ -555,7 +561,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
           if (busy || signal.aborted) return;
           const last = readMap<string>(dailyFile);
           const day = dueDay(now(), at, last[jobName]);
-          // paused or quit from the tray: the day stays unmarked, so it runs on the first check after it ends
+          // paused from the tray (or the app exiting): the day stays unmarked, so it runs on the first check after it ends
           if (!day || tray.held(def.app)) return;
           // the failures of this day so far (those of an earlier day are of no account); backing off until `retryAt`
           const entry = readMap<DailyFailures>(retryFile)[jobName];
@@ -660,7 +666,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     // its menu entries, status and handlers go with it
     if (slot.def) tray.release(slot.def.app, slot.name);
     setState(slot, next);
-    log.info(`stopped ${slot.name}${next === 'waiting' ? ' (the lease is held elsewhere)' : ''}`);
+    log.info(`stopped ${slot.name}${next === 'waiting' ? ' (the lease is held elsewhere)' : next === 'exited' ? ' (its app exited)' : ''}`);
   };
 
   const reconcile = async () => {
@@ -679,6 +685,14 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       // the switch first: a service that is off is never imported
       if (!isOn(settings, name)) { await stopSlot(slot, 'off'); continue; }
       if (slot.state === 'failed') continue;
+      // DK.TRAY.EXIT: an app that has exited runs no service until a window of it opens; a leased app keeps its lease
+      // (the jobs are held, as with Pause, not handed to another machine)
+      const exitedApp = slot.def?.app ?? settings.services[name]?.app;
+      if (exitedApp !== undefined && tray.exited(exitedApp)) {
+        if ((slot.def?.kind ?? settings.services[name]?.kind) === 'leased') { wanted.add(exitedApp); lease.want(exitedApp); }
+        await stopSlot(slot, 'exited');
+        continue;
+      }
       if (slot.def && slot.module !== settings.services[name]?.module && !inline.has(name)) {
         await stopSlot(slot, 'off');
         slot.def = undefined;

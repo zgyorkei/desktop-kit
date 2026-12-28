@@ -428,7 +428,10 @@ async function trayCommand(home: string, sub: string | undefined, rest: string[]
       for (const app of apps) {
         const a = t.apps[app];
         const c = counts[app];
-        const state = c
+        // an exited app has no icon and no services until a window of it opens (DK.TRAY.EXIT)
+        const state = c?.exited
+          ? 'exited (no icon, no timed jobs, until a window of it opens)'
+          : c
           ? `${trayCount(c)} new, ${c.pending} changes waiting${c.paused ? ', timed jobs paused' : ''}${c.status ? ` ("${c.status}")` : ''}`
           : 'nothing reported yet';
         out(`  ${app.padEnd(18)} ${a.appId}  ${a.name ?? app}  ${state}`);

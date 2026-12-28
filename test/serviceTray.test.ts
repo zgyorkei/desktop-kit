@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  DEFAULT_MENU, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, addOrigin, asciiJson, checkEntries, defineService,
+  CLOSE_PASSES, DEFAULT_MENU, MAX_ORIGINS, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, UPDATE_ID, addOrigin, asciiJson, checkEntries, defineService,
   loadOpenApp, loadSettings, memoryLogger, parseSettings, powershellPath, readTrayState, removeTrayApp, setTrayApp, setTrayOn,
   startServiceHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, updateSettings, type AutostartControl,
   type ServiceContext, type ServiceHost, type ServiceHostOptions, type TrayAppState, type TrayChild, type TrayEntry, type TrayView,
@@ -13,8 +13,8 @@ import { main } from '../src/service/cli.ts';
 
 // CHROME.TRAY: the tray of the local service, the user's pick A (an icon per app, always while the service runs; a
 // left click opens the app, the default menu: Open, quick actions, services' entries, changes waiting, Pause timed
-// jobs, Hide; no Quit unless the app reports its own menu with one, CHROME.LT.TRAY-MENU). The PowerShell host and
-// pwa-kit's openApp are fakes here: no icon is drawn and no browser is started.
+// jobs, Hide, and Exit last on every app's menu, DK.TRAY.EXIT). The PowerShell host and pwa-kit's openApp are fakes
+// here: no icon is drawn, no window is closed and no browser is started.
 
 const APP = 'lego-tracker';
 const APP_ID = 'abcdefghijklmnopabcdefghijklmnop';
@@ -94,9 +94,12 @@ async function startHost(home: string, o: Partial<ServiceHostOptions> = {}) {
   return { host, log };
 }
 
+/** The tray options of a case: the fakes, and short waits before the host closes an exited app's windows (DK.TRAY.EXIT). */
+const trayOptions = (f: ReturnType<typeof fakes>) => ({ spawn: f.spawn, openApp: f.openApp, platform: 'win32' as const, restartDelayMs: 10, closeDelayMs: 30, closeRetryMs: 30 });
+
 async function startTray(home: string, o: Partial<ServiceHostOptions> = {}) {
   const f = fakes();
-  const { host, log } = await startHost(home, { tray: { spawn: f.spawn, openApp: f.openApp, platform: 'win32', restartDelayMs: 10 }, ...o });
+  const { host, log } = await startHost(home, { tray: trayOptions(f), ...o });
   return { host, log, f };
 }
 
@@ -114,7 +117,7 @@ function fakeAutostart(on = false) {
 /** The host's own autostart is the tray's Start with Windows (the service's start at sign-in, shared with ctx.tray.autostart). */
 async function startTrayWith(home: string, autostart: AutostartControl) {
   const f = fakes();
-  const { host, log } = await startHost(home, { autostart, tray: { spawn: f.spawn, openApp: f.openApp, platform: 'win32', restartDelayMs: 10 } });
+  const { host, log } = await startHost(home, { autostart, tray: trayOptions(f) });
   return { host, log, f };
 }
 
@@ -155,7 +158,7 @@ function events(port: number, app = APP, headers: Record<string, string> = { ori
   });
 }
 
-const state = (o: Partial<TrayAppState> = {}): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, quit: false, ...o });
+const state = (o: Partial<TrayAppState> = {}): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, exited: false, ...o });
 
 describe('the tray view', () => {
   it('counts the page\'s own count plus every service\'s share', () => {
@@ -176,15 +179,16 @@ describe('the tray view', () => {
     expect(long.endsWith('...')).toBe(true);
   });
 
-  it('builds the picked menu: Open (bold), the quick actions, changes waiting, Pause timed jobs, Hide, and no Quit', () => {
+  it('builds the picked menu: Open (bold), the quick actions, changes waiting, Pause timed jobs, Hide, a separator and Exit last', () => {
     const menu = trayMenu('BrickBudget', state({ pending: 0, paused: true, actions: [{ id: 'add', title: 'Add a set & price', url: `${VERCEL}/add` }] }));
-    expect(menu.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'action:add', '-', 'pending', 'pause', '-', 'hide']);
+    expect(menu.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'action:add', '-', 'pending', 'pause', '-', 'hide', '-', 'exit']);
     expect(menu[0]).toMatchObject({ text: 'Open BrickBudget', bold: true });
     expect(menu[2].text).toBe('Add a set && price');
     expect(menu.find((i) => i.id === 'pending')).toMatchObject({ text: 'Changes waiting for the desktop: 0', disabled: true });
     expect(menu.find((i) => i.id === 'pause')?.checked).toBe(true);
     expect(menu.find((i) => i.id === 'hide')?.text).toBe('Hide this icon until next close');
-    expect(menu.some((i) => /quit|exit/i.test(i.text ?? ''))).toBe(false);
+    expect(menu.at(-1)).toEqual({ id: 'exit', text: 'Exit' });
+    expect(menu.filter((i) => /quit|exit/i.test(i.text ?? ''))).toHaveLength(1);
     expect(trayMenu('X', state({ pending: 4 })).find((i) => i.id === 'pending')?.disabled).toBe(false);
   });
 
@@ -202,31 +206,35 @@ describe('the tray view', () => {
     expect(trayStatusText('y'.repeat(500))).toHaveLength(STATUS_MAX);
   });
 
-  it('builds an app\'s own menu in its order: Start with Windows and Quit only where it names them', () => {
+  it('builds an app\'s own menu in its order, Start with Windows where it names it, and Exit last whatever it names', () => {
     const actions = [{ id: 'refresh', title: 'Refresh prices now', url: `${VERCEL}/?refresh=prices` }, { id: 'settings', title: 'Settings...', url: `${VERCEL}/?open=storage` }];
+    // its old `quit` token is this Exit, wherever it stood: it is accepted, places nothing, and Exit is last
     const menu = trayMenu('Brick Tracker', state({ actions, menu: ['open', 'action:refresh', 'action:settings', '-', 'autostart', '-', 'quit'] }), {}, true);
-    expect(menu.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', 'action:refresh', 'action:settings', '-', 'autostart', '-', 'quit']);
+    expect(menu.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', 'action:refresh', 'action:settings', '-', 'autostart', '-', 'exit']);
     expect(menu.find((i) => i.id === 'autostart')).toEqual({ id: 'autostart', text: 'Start with Windows', checked: true });
-    expect(menu.find((i) => i.id === 'quit')).toEqual({ id: 'quit', text: 'Quit' });
+    expect(menu.at(-1)).toEqual({ id: 'exit', text: 'Exit' });
     expect(trayMenu('Brick Tracker', state({ menu: ['autostart'] })).find((i) => i.id === 'autostart')?.checked).toBe(false);
-    // separators only between entries; an action it does not have, and an entry named twice, are left out
-    const odd = trayMenu('X', state({ actions, menu: ['-', 'open', '-', '-', 'action:gone', 'actions', 'action:refresh', '-', 'open', 'quit', '-'] }));
-    expect(odd.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'action:refresh', 'action:settings', '-', 'quit']);
-    // no menu of its own: the picked one, as before
-    expect(trayMenu('X', state()).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide']);
+    // separators only between entries; an action it does not have, an entry named twice and the quit and exit tokens are left out
+    const odd = trayMenu('X', state({ actions, menu: ['-', 'open', '-', '-', 'action:gone', 'actions', 'action:refresh', '-', 'open', 'quit', 'exit', '-'] }));
+    expect(odd.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'action:refresh', 'action:settings', '-', 'exit']);
+    // a token in the middle of the menu does not move Exit
+    expect(trayMenu('X', state({ menu: ['open', 'quit', '-', 'pause'] })).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'pause', '-', 'exit']);
+    // no menu of its own: the picked one, as before, with Exit
+    expect(trayMenu('X', state()).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide', '-', 'exit']);
     expect(DEFAULT_MENU).not.toContain('quit');
+    expect(DEFAULT_MENU).not.toContain('exit');
     expect(DEFAULT_MENU).not.toContain('autostart');
   });
 
   it('shows the services\' entries only where an app\'s own menu names `services`', () => {
     const entries = { 'bt-tray': [{ id: 'check', text: 'Check' }] };
     const named = trayMenu('Brick Tracker', state({ menu: ['open', '-', 'services', '-', 'quit'] }), entries);
-    expect(named.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'svc:bt-tray:check', '-', 'quit']);
+    expect(named.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'svc:bt-tray:check', '-', 'exit']);
     // named twice, placed once; a custom menu without it shows none (its README note)
     const twice = trayMenu('Brick Tracker', state({ menu: ['services', 'open', 'services'] }), entries);
-    expect(twice.map((i) => (i.sep ? '-' : i.id))).toEqual(['svc:bt-tray:check', 'open']);
+    expect(twice.map((i) => (i.sep ? '-' : i.id))).toEqual(['svc:bt-tray:check', 'open', '-', 'exit']);
     const none = trayMenu('Brick Tracker', state({ menu: ['open', 'quit'] }), entries);
-    expect(none.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', 'quit']);
+    expect(none.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'exit']);
     expect(DEFAULT_MENU).toContain('services');
   });
 
@@ -242,21 +250,19 @@ describe('the tray view', () => {
     };
     const menu = trayMenu('BrickBudget', state({ actions: [{ id: 'add', title: 'Add', url: `${VERCEL}/add` }] }), entries);
     expect(menu.map((i) => (i.sep ? '-' : i.id))).toEqual([
-      'open', '-', 'action:add', '-', 'svc:a-first:x', 'svc:bt-tray:check', 'svc:bt-tray:auto', '-', 'svc:bt-tray:quit', '-', 'pending', 'pause', '-', 'hide',
+      'open', '-', 'action:add', '-', 'svc:a-first:x', 'svc:bt-tray:check', 'svc:bt-tray:auto', '-', 'svc:bt-tray:quit', '-', 'pending', 'pause', '-', 'hide', '-', 'exit',
     ]);
     expect(menu.find((i) => i.id === 'svc:bt-tray:auto')).toEqual({ id: 'svc:bt-tray:auto', text: 'Check prices automatically', checked: true });
     expect(menu.find((i) => i.id === 'svc:a-first:x')?.checked).toBe(false);
     expect(menu.find((i) => i.id === 'svc:bt-tray:check')).toEqual({ id: 'svc:bt-tray:check', text: 'Check wishlist prices now' });
     expect(menu.find((i) => i.id === 'svc:bt-tray:quit')).toMatchObject({ text: 'Quit && close', disabled: true });
     // no services: the picked menu as it was
-    expect(trayMenu('BrickBudget', state(), {}).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide']);
+    expect(trayMenu('BrickBudget', state(), {}).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide', '-', 'exit']);
   });
 
-  it('hides the services\' entries while the app is quit, and says so in the tooltip', () => {
-    const entries = { 'bt-tray': [{ id: 'check', text: 'Check' }] };
-    const menu = trayMenu('BrickBudget', state({ quit: true }), entries);
-    expect(menu.some((i) => i.id?.startsWith('svc:'))).toBe(false);
-    expect(trayTip('BrickBudget', state({ quit: true }), 'checking wishlist prices')).toBe('BrickBudget: 0 new (none) (quit)');
+  it('puts the update entry above Exit, which stays last', () => {
+    expect(trayMenu('X', state(), {}, false, { state: 'ready' }).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide', '-', UPDATE_ID, '-', 'exit']);
+    expect(trayMenu('X', state({ menu: ['open', 'quit'] }), {}, false, { state: 'waiting' }).map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', UPDATE_ID, '-', 'exit']);
   });
 
   it('appends a service\'s status to the tooltip, still 63 characters at most', () => {
@@ -592,7 +598,7 @@ describe('the tray in the service', () => {
     // an empty status and an empty menu give the app the tray's own again
     await post(host.port, `/tray/${APP}`, JSON.stringify({ status: '', menu: [] }), { origin: VERCEL });
     expect(h.last()?.tip).toBe('Brick Tracker: 0 new (none)');
-    expect(h.last()?.menu.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'action:refresh', 'action:settings', '-', 'pending', 'pause', '-', 'hide']);
+    expect(h.last()?.menu.map((i) => (i.sep ? '-' : i.id))).toEqual(['open', '-', 'action:refresh', 'action:settings', '-', 'pending', 'pause', '-', 'hide', '-', 'exit']);
   });
 
   it('shows and sets the service\'s start at sign-in from Start with Windows, on every icon that has it', async () => {
@@ -629,62 +635,170 @@ describe('the tray in the service', () => {
     expect(a.sets.length).toBe(before);
   });
 
-  it('asks the app\'s windows to close on Quit, then quits it as ServiceTray.quit does: the icon stays with "(quit)", the jobs are held, Open or a window ends it', async () => {
+  // DK.TRAY.EXIT: the user, 2026-12-28: "the chrome apps should have an exit (close) option that truly closes them, not just to the tray"
+  it('exits an app from its Exit entry, on the default menu and on its own: its pages are told to close, the icon is removed, a window opening brings it back', async () => {
     const home = trayHome('Brick Tracker');
-    const { host, f } = await startTrayWith(home, fakeAutostart().auto);
+    const { host, log, f } = await startTrayWith(home, fakeAutostart().auto);
     const h = f.spawned[0];
     h.boot();
+    expect(h.last()?.menu.at(-1)).toEqual({ id: 'exit', text: 'Exit' });
     await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: BRICK_MENU }), { origin: VERCEL });
+    expect(h.last()?.menu.at(-1)).toEqual({ id: 'exit', text: 'Exit' });
+    expect(h.last()?.menu.filter((i) => i.id === 'exit' || i.id === 'quit')).toHaveLength(1);
     const page = await events(host.port);
     await until(() => host.tray.status().apps[APP].open, 'the page to connect');
-    h.say(`{"app":"${APP}","click":"quit"}`);
-    await until(() => page.text().includes('data: {"id":"quit"}'), 'the quit event');
-    expect(page.text()).toContain('event: action');
-    expect(host.tray.status().apps[APP]).toMatchObject({ quit: true, hidden: false });
-    expect(host.tray.quit(APP)).toBe(true);
+    const drawn = h.views().length;
+
+    h.say(`{"app":"${APP}","click":"exit"}`);
+    await until(() => page.text().includes('event: exit'), 'the exit event');
+    // the event's name and payload, and the old action event for a page built before it
+    expect(page.text()).toContain(`event: exit\ndata: {"app":"${APP}"}\n\n`);
+    expect(page.text()).toContain('event: action\ndata: {"id":"quit"}\n\n');
+    // the icon is removed (not kept with "(quit)"), the jobs are held, the state is kept; the page's stream is not ended
+    expect(host.tray.status().apps[APP]).toMatchObject({ exited: true, hidden: false, open: true });
+    expect(host.tray.exited(APP)).toBe(true);
     expect(host.tray.held(APP)).toBe(true);
-    expect(h.last()).toMatchObject({ visible: true, tip: 'Brick Tracker: 0 new (none) (quit)' });
+    expect(host.tray.view(APP)).toBeUndefined();
+    expect(h.messages().filter((m) => m.remove !== undefined)).toEqual([{ remove: APP }]);
+    expect(h.views().length).toBe(drawn);
     expect(f.opened).toEqual([]);
-    expect(readTrayState(home)[APP]).toMatchObject({ quit: true });
-    // the window closes: still quit, the icon still there; Open from the tray ends it
-    page.close();
-    await until(() => !host.tray.status().apps[APP].open, 'the page to go');
-    expect(h.last()?.visible).toBe(true);
-    expect(host.tray.status().apps[APP].quit).toBe(true);
+    expect(readTrayState(home)[APP]).toMatchObject({ exited: true, origins: [VERCEL] });
+    expect(log.lines.some((l) => /lego-tracker: exited by its tray menu/.test(l))).toBe(true);
+
+    // the host closes what is left of the app's windows: at least twice, up to CLOSE_PASSES while a page's stream is open
+    await until(() => h.messages().filter((m) => m.close !== undefined).length === CLOSE_PASSES, 'the host to close the windows');
+    expect(h.messages().find((m) => m.close !== undefined)).toEqual({ close: { app: APP, names: ['Brick Tracker'], origins: [VERCEL] } });
+    await until(() => log.lines.some((l) => /still open after Exit; it stays exited/.test(l)), 'the warning');
+    expect(h.messages().filter((m) => m.close !== undefined)).toHaveLength(CLOSE_PASSES);
+    h.say(`{"closed":"${APP}","n":2}`);
+    await until(() => log.lines.some((l) => /the tray host closed 2 windows of it/.test(l)), 'the host\'s answer in the log');
+    expect(host.tray.exited(APP)).toBe(true);
+
+    // a click that was on its way when the icon went does nothing, not even Open
     h.say(`{"app":"${APP}","click":"open"}`);
-    await until(() => f.opened.length === 1, 'the app to open');
-    expect(host.tray.status().apps[APP].quit).toBe(false);
-    expect(host.tray.held(APP)).toBe(false);
-    expect(h.last()?.tip).toBe('Brick Tracker: 0 new (none)');
-    // quit again, with no window open: a window of the app opening ends it too
-    h.say(`{"app":"${APP}","click":"quit"}`);
-    await until(() => host.tray.status().apps[APP].quit, 'the app to be quit');
+    h.say(`{"app":"${APP}","click":"exit"}`);
+    await wait(40);
+    expect(f.opened).toEqual([]);
+    expect(h.messages().filter((m) => m.remove !== undefined)).toHaveLength(1);
+
+    // a window of the app opening (a new stream) ends the exit: the icon is drawn again as at a normal start
     const again = await events(host.port);
-    await until(() => host.tray.status().apps[APP].open, 'the page to connect again');
-    expect(host.tray.status().apps[APP].quit).toBe(false);
+    await until(() => !host.tray.exited(APP), 'the app to run again');
+    expect(h.views().length).toBe(drawn + 1);
+    expect(h.last()).toMatchObject({ visible: true, tip: 'Brick Tracker: 0 new (none)' });
+    expect(h.last()?.menu.at(-1)).toEqual({ id: 'exit', text: 'Exit' });
+    expect(host.tray.held(APP)).toBe(false);
+    expect(readTrayState(home)[APP].exited).toBe(false);
+    page.close();
     again.close();
-    // an app whose menu has no Quit is not quit by a stray click
-    await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: [] }), { origin: VERCEL });
-    h.say(`{"app":"${APP}","click":"quit"}`);
-    await wait(30);
-    expect(host.tray.status().apps[APP].quit).toBe(false);
   });
 
-  it('puts the services\' entries on an app\'s own menu where it names `services`, none while the app is quit', async () => {
+  it('closes the app\'s windows twice at least and stops there when no page is open, and takes the old `quit` click for Exit on a menu that never had it', async () => {
+    const home = trayHome('Brick Tracker');
+    const { host, log, f } = await startTrayWith(home, fakeAutostart().auto);
+    const h = f.spawned[0];
+    h.boot();
+    h.say(`{"app":"${APP}","click":"quit"}`);
+    await until(() => host.tray.exited(APP), 'the app to exit');
+    await until(() => h.messages().filter((m) => m.close !== undefined).length === 2, 'two passes');
+    await wait(120);
+    expect(h.messages().filter((m) => m.close !== undefined)).toEqual(Array(2).fill({ close: { app: APP, names: ['Brick Tracker'], origins: [] } }));
+    expect(log.lines.some((l) => /still open/.test(l))).toBe(false);
+    // no icon, no balloon, and nothing but a window of the app brings it back: not a report, not a quick action
+    host.tray.notify(APP, 'Prices', 'checked');
+    expect(h.messages().some((m) => m.notify !== undefined)).toBe(false);
+    const sets = h.messages().filter((m) => m.set !== undefined).length;
+    expect((await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 2 }), { origin: VERCEL })).status).toBe(200);
+    await wait(30);
+    expect(host.tray.exited(APP)).toBe(true);
+    expect(h.messages().filter((m) => m.set !== undefined)).toHaveLength(sets);
+    // the count it reported while exited is there when it comes back
+    const page = await events(host.port);
+    await until(() => !host.tray.exited(APP), 'the app to run again');
+    expect(h.last()).toMatchObject({ label: '2', tip: 'Brick Tracker: 2 new' });
+    page.close();
+  });
+
+  it('stops closing windows once a window of the app opens again, and when the tray stops', async () => {
+    const { host, f } = await startTrayWith(trayHome('Brick Tracker'), fakeAutostart().auto);
+    const h = f.spawned[0];
+    h.boot();
+    h.say(`{"app":"${APP}","click":"exit"}`);
+    await until(() => h.messages().filter((m) => m.close !== undefined).length === 1, 'the first pass');
+    const page = await events(host.port);
+    await until(() => !host.tray.exited(APP), 'the app to run again');
+    await wait(120);
+    expect(h.messages().filter((m) => m.close !== undefined)).toHaveLength(1);
+    page.close();
+    h.say(`{"app":"${APP}","click":"exit"}`);
+    await until(() => host.tray.exited(APP), 'the app to exit again');
+    await host.tray.stop();
+    const sent = h.written.length;
+    await wait(120);
+    expect(h.written.length).toBe(sent);
+  });
+
+  it('keeps an app exited across a restart of the service: no icon drawn, `tray status` names it, a window of it opening brings it back', async () => {
+    const home = trayHome('Brick Tracker');
+    setTrayApp(home, 'smakmal', { appId: 'bcdefghijklmnopabcdefghijklmnopa', name: 'SmakMal' });
+    const first = await startTray(home);
+    first.f.spawned[0].boot();
+    first.f.spawned[0].say(`{"app":"${APP}","click":"exit"}`);
+    await until(() => first.host.tray.exited(APP), 'the app to exit');
+    await first.host.stop();
+
+    const lines: string[] = [];
+    expect(await main(['tray', 'status'], { env: { DESKTOP_KIT_SERVICE_HOME: home }, out: (l) => lines.push(l), err: (l) => lines.push(l) })).toBe(0);
+    expect(lines.find((l) => l.includes(APP))).toMatch(/exited \(no icon, no timed jobs, until a window of it opens\)/);
+    expect(lines.find((l) => l.includes('smakmal'))).not.toMatch(/exited/);
+
+    const second = await startTray(home);
+    const h = second.f.spawned[0];
+    h.boot();
+    expect(second.host.tray.exited(APP)).toBe(true);
+    expect(h.views(APP)).toEqual([]);
+    expect(h.views('smakmal')).toHaveLength(1);
+    const page = await events(second.host.port);
+    await until(() => !second.host.tray.exited(APP), 'the app to run again');
+    expect(h.views(APP)).toHaveLength(1);
+    page.close();
+  });
+
+  it('reads a tray.json from before Exit with `quit: true` as an exited app', async () => {
+    const home = trayHome();
+    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { quit: true, origins: [VERCEL, 'not a url', 'ftp://x.test', `${VERCEL}/path`] } } }));
+    expect(readTrayState(home)[APP]).toMatchObject({ exited: true, origins: [VERCEL] });
+    expect(readTrayState(home)[APP]).not.toHaveProperty('quit');
+  });
+
+  it('keeps the page origins it sees (the newest last, 4 at most) so the app\'s windows can be found by them', async () => {
+    const home = trayHome();
+    for (const o of ['https://a.example', 'https://b.example', 'https://c.example', 'https://d.example']) addOrigin(home, o);
+    const { host } = await startTray(home);
+    for (const o of ['https://a.example', 'https://b.example', 'https://c.example', 'https://d.example', VERCEL, 'https://b.example']) {
+      expect((await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 0 }), { origin: o })).status).toBe(200);
+    }
+    expect(readTrayState(home)[APP].origins).toEqual(['https://c.example', 'https://d.example', VERCEL, 'https://b.example']);
+    // a request without an origin (the CLI, a script) adds none
+    await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 1 }));
+    expect(readTrayState(home)[APP].origins).toHaveLength(MAX_ORIGINS);
+  });
+
+  it('puts the services\' entries on an app\'s own menu where it names `services`, and ends it with Exit whatever it names', async () => {
     const home = trayHome('Brick Tracker');
     updateSettings(home, (s) => { s.services['bt-tray'] = { on: true }; });
     const def = defineService({ name: 'bt-tray', app: APP, kind: 'local', start: (c) => { c.tray.setEntries([{ id: 'check', text: 'Check wishlist prices now' }]); } });
     const f = fakes();
-    const { host } = await startHost(home, { definitions: [def], autostart: fakeAutostart().auto, tray: { spawn: f.spawn, openApp: f.openApp, platform: 'win32', restartDelayMs: 10 } });
+    const { host } = await startHost(home, { definitions: [def], autostart: fakeAutostart().auto, tray: trayOptions(f) });
     const h = f.spawned[0];
     h.boot();
     const ids = () => (h.last()?.menu ?? []).map((i) => (i.sep ? '-' : i.id));
     await until(() => ids().includes('svc:bt-tray:check'), 'the service\'s entry');
     await post(host.port, `/tray/${APP}`, JSON.stringify({ menu: ['open', '-', 'services', '-', 'autostart', 'quit'] }), { origin: VERCEL });
-    expect(ids()).toEqual(['open', '-', 'svc:bt-tray:check', '-', 'autostart', 'quit']);
-    h.say(`{"app":"${APP}","click":"quit"}`);
-    await until(() => host.tray.status().apps[APP].quit, 'the app to be quit');
-    expect(ids()).toEqual(['open', '-', 'autostart', 'quit']);
+    expect(ids()).toEqual(['open', '-', 'svc:bt-tray:check', '-', 'autostart', '-', 'exit']);
+    h.say(`{"app":"${APP}","click":"exit"}`);
+    await until(() => host.tray.exited(APP), 'the app to exit');
+    expect(host.tray.view(APP)).toBeUndefined();
   });
 
   it('ends the host and the pages\' streams when the service stops', async () => {

@@ -159,7 +159,7 @@ describe('code stamps', () => {
   });
 });
 
-const state = (o: Partial<TrayAppState> = {}): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, quit: false, ...o });
+const state = (o: Partial<TrayAppState> = {}): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, exited: false, ...o });
 
 describe('the tray with an update waiting', () => {
   it('ends every tooltip with the note, whatever else is cut, and puts "Restart to update" last', () => {
@@ -172,14 +172,17 @@ describe('the tray with an update waiting', () => {
     expect(trayTip('BrickBudget', state({ page: 2 }))).toBe('BrickBudget: 2 new');
 
     const menu = trayMenu('BrickBudget', state(), {}, false, { state: 'ready' });
-    expect(menu.at(-1)).toEqual({ id: UPDATE_ID, text: 'Restart to update', bold: true });
+    // DK.TRAY.EXIT: Exit is the last entry; the update entry is the one above it, after a separator
+    expect(menu.at(-1)).toEqual({ id: 'exit', text: 'Exit' });
     expect(menu.at(-2)).toEqual({ sep: true });
-    // a custom menu gets it last as well, and a menu without an update has none
-    expect(trayMenu('X', state({ menu: ['open', 'quit'] }), {}, false, { state: 'ready' }).at(-1)?.id).toBe(UPDATE_ID);
+    expect(menu.at(-3)).toEqual({ id: UPDATE_ID, text: 'Restart to update', bold: true });
+    expect(menu.at(-4)).toEqual({ sep: true });
+    // a custom menu gets it there as well, and a menu without an update has none
+    expect(trayMenu('X', state({ menu: ['open', 'quit'] }), {}, false, { state: 'ready' }).at(-3)?.id).toBe(UPDATE_ID);
     expect(trayMenu('X', state()).some((i) => i.id === UPDATE_ID)).toBe(false);
     // waiting and restarting show it, but it cannot be clicked
-    expect(trayMenu('X', state(), {}, false, { state: 'waiting' }).at(-1)).toMatchObject({ id: UPDATE_ID, disabled: true });
-    expect(trayMenu('X', state(), {}, false, { state: 'restarting' }).at(-1)).toMatchObject({ id: UPDATE_ID, disabled: true });
+    expect(trayMenu('X', state(), {}, false, { state: 'waiting' }).at(-3)).toMatchObject({ id: UPDATE_ID, disabled: true });
+    expect(trayMenu('X', state(), {}, false, { state: 'restarting' }).at(-3)).toMatchObject({ id: UPDATE_ID, disabled: true });
   });
 });
 

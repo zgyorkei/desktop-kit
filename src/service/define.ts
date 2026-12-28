@@ -33,9 +33,13 @@ export interface ServiceTray {
   /** Called when the first window of the app opens (true) and when the last one closes (false). */
   onWindow(cb: (open: boolean) => void): void;
   /**
-   * Quit the app's part of the service on this PC: its timed jobs are held (paused is a separate check box), its service
-   * entries hide and the tooltip says so, until the tray's Open, or a window of the app opening, ends it. Kept across restarts.
+   * Exit the app on this PC, as the tray menu's Exit does (DK.TRAY.EXIT): every open page of the app is told to close
+   * (the `exit` event, see the README's protocol) and the tray host closes what is left of its windows, its tray icon is
+   * removed, and its timed jobs and services stop (this service included, so code after the call may find its signal
+   * aborted), until a window of the app opens again (its pin, the Start menu). Kept across restarts of the service.
    */
+  exit(): void;
+  /** The same as exit(): the name this method had when it only held the app's jobs and kept its icon. */
   quit(): void;
   /** Start at sign-in (the service's Startup shortcut); set throws where the host has no autostart. */
   autostart: AutostartControl;
@@ -62,7 +66,7 @@ export interface ServiceContext {
   appDataDir: string;
   /** The host's own address (http://127.0.0.1:<port>), for a service that calls another service's routes. */
   hostUrl: string;
-  /** The app's tray menu, its notifications, its window and quit (see ServiceTray). */
+  /** The app's tray menu, its notifications, its window and exit (see ServiceTray). */
   tray: ServiceTray;
   /**
    * Runs `job` every `ms` (at least a second), never two at once, until the service stops. For a leased service `ms` is
