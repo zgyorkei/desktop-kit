@@ -14,20 +14,29 @@ import type { TrayApp, TraySetting } from './profile';
 // the tray setting names, its count as a red number (1 to 99, then 99+), a left click opens the installed app through
 // pwa-kit's openApp (--app-id, which focuses the window when it is open), and a right-click menu: Open, the page's quick
 // actions, the app's services' own entries (CHROME.BT.TRAY-MENU: ServiceTray), the changes waiting for the desktop, Pause
-// timed jobs, Hide this icon until next close; no Quit of its own (a service may add one that calls ServiceTray.quit).
+// timed jobs, Hide this icon until next close, and Exit.
 //
 // CHROME.LT.TRAY-MENU: an app may report its own tooltip line (`status`, in place of "N new") and its own menu (`menu`,
-// the entries above in its order, plus Start with Windows, the service's start at sign-in shared by every app, and
-// Quit, which asks the app's windows to close and then quits the app like ServiceTray.quit does: its timed jobs are
-// held, the icon stays with "(quit)" in the tooltip, until the tray's Open or a window of the app ends it). An app that
-// reports neither keeps the menu and tooltip above.
+// the entries above in its order, plus Start with Windows, the service's start at sign-in shared by every app). An app
+// that reports neither keeps the menu and tooltip above.
+//
+// DK.TRAY.EXIT: every app's menu ends with a separator and Exit (the default menu and an app's own, whatever it names;
+// its old `quit` token is accepted and is this Exit, wherever it stands). Exit really closes the app: every open page
+// gets an `exit` event (and, for a page built before it, the old `action` event with the id `quit`) and closes its
+// window; the tray host then closes what is left of the app's windows through UI Automation (WindowPattern.Close on the
+// app's own top-level Chrome windows, found by the page's origin or the app's name), so a page that does not answer is
+// closed too. The app's icon is removed, not kept; its timed jobs and services stop (the host's reconcile does not start
+// them) until the app opens again: a page's event stream connecting (the pin, the Start menu, a window of it) brings
+// the icon, the jobs and the services back as at a normal start. The state is kept in tray.json, so a restart of the
+// service keeps the app exited. The service and the tray host run on when no app has an icon left.
 //
 // The icons are drawn by Windows' own signed PowerShell 5.1 (System32), hidden, with a fixed script fed on its stdin
-// (-Command -): no script file, no -EncodedCommand, no compiled code (Add-Type loads only the installed Windows Forms
-// and Drawing assemblies), the way SKB draws its tray on this machine. After the script, Node and the host speak JSON
-// lines: Node sends `set` (one app's icon, tooltip, label and menu), `notify` (a balloon from an app's icon), `remove` and
-// `exit`; the host sends `ready`, `up`,
-// `click` (an app and a menu id; a left click is `open`), `readded` (Explorer started again) and `error`. The host ends
+// (-Command -): no script file, no -EncodedCommand, no compiled code (Add-Type loads only the installed Windows Forms,
+// Drawing and UI Automation assemblies), the way SKB draws its tray on this machine. After the script, Node and the
+// host speak JSON lines: Node sends `set` (one app's icon, tooltip, label and menu), `notify` (a balloon from an app's
+// icon), `close` (an app's windows to close), `remove` and `exit`; the host sends `ready`, `up`,
+// `click` (an app and a menu id; a left click is `open`), `closed` (an app and how many windows it closed),
+// `readded` (Explorer started again) and `error`. The host ends
 // when its stdin closes or the service's process is gone; a host that ends on its own is started again (3 times, the
 // count reset after 10 minutes up).
 
@@ -46,11 +55,21 @@ export const STATUS_MAX = 120;
 export const MENU_MAX = 16;
 /**
  * An entry of an app's own menu: '-' is a separator, `actions` all its quick actions, `action:<id>` one of them,
- * `services` the entries its services set (ServiceTray.setEntries), `autostart` Start with Windows, `quit` Quit.
+ * `services` the entries its services set (ServiceTray.setEntries), `autostart` Start with Windows. `quit` and `exit` are
+ * accepted and name no place: Exit is on every menu, last (DK.TRAY.EXIT).
  */
-export const MENU_TOKEN = /^(?:open|actions|services|pending|pause|autostart|hide|quit|-|action:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})$/;
-/** The menu of an app that names none. */
+export const MENU_TOKEN = /^(?:open|actions|services|pending|pause|autostart|hide|quit|exit|-|action:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})$/;
+/** The menu of an app that names none (Exit is added last to this and to every app's own menu). */
 export const DEFAULT_MENU: readonly string[] = ['open', '-', 'actions', '-', 'services', '-', 'pending', 'pause', '-', 'hide'];
+/** The menu entry that exits the app (a stale click id `quit` is the same). */
+export const EXIT_ID = 'exit';
+/** Open pages are asked to close; what is left of the app's windows is closed by the host this long after (and again, see CLOSE_PASSES). */
+export const CLOSE_DELAY_MS = 1500;
+export const CLOSE_RETRY_MS = 2000;
+/** At least two passes of the host's window close (Chrome shows a window's page to UI Automation only after the first query), up to this many while a page stream is still open. */
+export const CLOSE_PASSES = 4;
+/** The page origins the tray remembers per app (the windows are found by them). */
+export const MAX_ORIGINS = 4;
 
 /** A quick action a page offers on its tray menu: opened in the app at `url` (the page's own origin). */
 export interface TrayAction { id: string; title: string; url: string }
@@ -66,12 +85,17 @@ export interface TrayAppState {
   actions: TrayAction[];
   /** The app's timed jobs are paused (the menu's check box). */
   paused: boolean;
-  /** The app is quit on this PC (ServiceTray.quit): its timed jobs are held until the tray's Open or a window of the app ends it. */
-  quit: boolean;
+  /**
+   * The app has exited on this PC (the tray's Exit, ServiceTray.exit; DK.TRAY.EXIT): no icon, its timed jobs and services
+   * stopped, until a window of the app opens (its page's stream connects). tray.json before DK.TRAY.EXIT held `quit` for it.
+   */
+  exited: boolean;
   /** The app's own tooltip line (CHROME.LT.TRAY-MENU), in place of "N new". */
   status?: string;
   /** The app's own menu (MENU_TOKEN entries); none: DEFAULT_MENU. */
   menu?: string[];
+  /** The origins the app's pages were seen at (their requests' Origin), the newest last: its windows are found by them. */
+  origins?: string[];
 }
 
 export interface TrayMenuItem { id?: string; text?: string; bold?: boolean; disabled?: boolean; checked?: boolean; sep?: boolean }
@@ -90,7 +114,7 @@ export interface TrayView {
   menu: TrayMenuItem[];
 }
 
-export const emptyTrayState = (): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, quit: false });
+export const emptyTrayState = (): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, exited: false });
 
 const whole = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
 
@@ -105,9 +129,9 @@ const cut = (text: string, max: number): string => (text.length <= max ? text : 
 export const trayStatusText = (text: string): string => text.replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, STATUS_MAX);
 
 /**
- * "BrickBudget: 3 new, 2 changes waiting (timed jobs paused) - checking wishlist prices", "SmakMal: 0 new (none)",
- * "BrickBudget: 0 new (none) (quit)", or with the app's own status line (CHROME.LT.TRAY-MENU) "Brick Tracker: 57 sets in
- * Firebase, prices 1 Dec, 04:02"; 63 characters at most. `status` is a service's short state (ServiceTray.setStatus).
+ * "BrickBudget: 3 new, 2 changes waiting (timed jobs paused) - checking wishlist prices", "SmakMal: 0 new (none)", or with
+ * the app's own status line (CHROME.LT.TRAY-MENU) "Brick Tracker: 57 sets in Firebase, prices 1 Dec, 04:02"; 63 characters
+ * at most. `status` is a service's short state (ServiceTray.setStatus). An exited app has no icon, so no tooltip.
  */
 export function trayTip(name: string, s: TrayAppState, status?: string, update?: TrayUpdate): string {
   const n = trayCount(s);
@@ -116,7 +140,7 @@ export function trayTip(name: string, s: TrayAppState, status?: string, update?:
   // the update note is the one thing the tooltip never cuts: the rest gives way to it
   const note = update ? updateTip(update) : '';
   return cut(
-    `${name}: ${line}${pending ? `, ${pending} changes waiting` : ''}${s.paused ? ' (timed jobs paused)' : ''}${s.quit ? ' (quit)' : ''}${status && !s.quit ? ` - ${status}` : ''}`,
+    `${name}: ${line}${pending ? `, ${pending} changes waiting` : ''}${s.paused ? ' (timed jobs paused)' : ''}${status ? ` - ${status}` : ''}`,
     TIP_MAX - note.length,
   ) + note;
 }
