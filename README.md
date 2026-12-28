@@ -1136,6 +1136,22 @@ this order:
    a page of the app whose stream is still open logs a warning ("a window of it is still open after Exit; it stays
    exited"): a window that refused both its page's close and the host's **only warns**, the exit stands. An app whose
    window title is not its tray name has to report its `title`, or the host finds no window of it to close.
+
+   **A page that is saving first (DK.TRAY.EXIT.BT-SHEET-ON-EXIT).** The 1.5 s is for a page that has nothing to finish.
+   A page that must finish something before its window goes (BrickBudget's last copy to its Google Sheet; the desktop
+   app held its close for that, 15 s at most) says so in the event's answer: a report that is only the note
+   `POST /tray/<app>` `{"exiting": true}`, and `{"exiting": false}` when it is done (pwa-kit's `connectService` does
+   both for an `onExit` that returns a promise, and closes the window after the second). While a page is saving the
+   service **sends the host no close**: the pass that was due waits, and goes ahead 0.5 s after the page says it is done
+   (so the page's own close gets the moment first), or **15 s after the click** whatever the page says (a warning in the
+   log: "its page was still saving 15 s after Exit; its windows are closed anyway"), or when the app's last page stream
+   ends (the window went). The later passes follow as before. A page that sends no note keeps the timing above, and a
+   note is heard only while the app has exited (one before the Exit click, or after the app came back, holds nothing).
+   The note is not state: it is not kept in `tray.json`, changes nothing on the icon, and a body that carries only
+   `exiting` is answered `{"ok":true}` and read no further. `exiting` must be `true` or `false` (a 400 otherwise). The
+   report carries no page id, so one page's "done" ends the wait for all of the app's pages: an app with two windows
+   open and one flushing should flush from one page only. The waits are the tray options `exitWaitMs` (15000) and
+   `exitDoneMs` (500), for a test.
 4. The app is back **only when a window of it opens**: its page's event stream connecting (the pin, the Start menu, a
    window of it). Then its icon, its jobs and its services come back
    as at a normal start, with the count and status it last had, and a pass of the host still closing windows stops. A

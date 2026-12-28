@@ -769,6 +769,116 @@ describe('the tray in the service', () => {
     expect(h.written.length).toBe(sent);
   });
 
+  // DK.TRAY.EXIT.BT-SHEET-ON-EXIT: BrickBudget's Electron app held its close for a copy to the Google Sheet (15 s at most); the Chrome
+  // app's page does the same on the Exit event and says so in its report (`exiting`), so the host does not close its window under the copy
+  describe('a page that is saving before its window closes (DK.TRAY.EXIT.BT-SHEET-ON-EXIT)', () => {
+    const closes = (h: FakeHost) => h.messages().filter((m) => m.close !== undefined).length;
+    /** The tray with short waits: the first pass 120 ms after the click (the page's note is in long before), the longest wait 400 ms, the first pass 25 ms after the page is done. */
+    async function startHolding(home: string, exitWaitMs = 400) {
+      const f = fakes();
+      const { host, log } = await startHost(home, { autostart: fakeAutostart().auto, tray: { ...trayOptions(f), closeDelayMs: 120, exitWaitMs, exitDoneMs: 25 } });
+      const h = f.spawned[0];
+      h.boot();
+      return { host, log, f, h };
+    }
+    const note = (port: number, exiting: unknown) => post(port, `/tray/${APP}`, JSON.stringify({ exiting }), { origin: VERCEL });
+
+    it('holds the first close pass while the page says it is saving, and follows shortly after the page says it is done', async () => {
+      const home = trayHome('Brick Tracker');
+      const { host, log, h } = await startHolding(home);
+      const page = await events(host.port);
+      await until(() => host.tray.status().apps[APP].open, 'the page to connect');
+      h.say(`{"app":"${APP}","click":"exit"}`);
+      await until(() => page.text().includes('event: exit'), 'the exit event');
+      expect(await note(host.port, true)).toEqual({ status: 200, json: { ok: true } });
+      // well past the 30 ms the passes would have been: nothing was closed under the page's save
+      await wait(150);
+      expect(closes(h)).toBe(0);
+      expect(host.tray.exited(APP)).toBe(true);
+      expect(log.lines.some((l) => /lego-tracker: its page is saving before its window closes/.test(l))).toBe(true);
+      const t = Date.now();
+      expect(await note(host.port, false)).toEqual({ status: 200, json: { ok: true } });
+      await until(() => closes(h) >= 1, 'the first pass after the page was done');
+      expect(Date.now() - t).toBeLessThan(300); // exitDoneMs (25 ms) after the note, not the longest wait
+      expect(log.lines.some((l) => /its page is done saving/.test(l))).toBe(true);
+      // the passes go on as they always did (a page's stream is open)
+      await until(() => closes(h) === CLOSE_PASSES, 'the rest of the passes');
+      page.close();
+    });
+
+    it('closes anyway when the page is still saving after exitWaitMs (the 15 s ceiling), and warns', async () => {
+      const { host, log, h } = await startHolding(trayHome('Brick Tracker'), 250);
+      const page = await events(host.port);
+      await until(() => host.tray.status().apps[APP].open, 'the page to connect');
+      const t = Date.now();
+      h.say(`{"app":"${APP}","click":"exit"}`);
+      await until(() => host.tray.exited(APP), 'the app to exit');
+      await note(host.port, true);
+      await wait(150);
+      expect(closes(h)).toBe(0);
+      await until(() => closes(h) >= 1, 'the first pass at the ceiling');
+      const waited = Date.now() - t;
+      expect(waited).toBeGreaterThanOrEqual(230);
+      expect(waited).toBeLessThan(600);
+      expect(log.lines.some((l) => /lego-tracker: its page was still saving 250 ms after Exit; its windows are closed anyway/.test(l))).toBe(true);
+      page.close();
+    });
+
+    it('closes the window when the page\'s stream ends while it was saving (the window went by itself)', async () => {
+      const { host, h } = await startHolding(trayHome('Brick Tracker'));
+      const page = await events(host.port);
+      await until(() => host.tray.status().apps[APP].open, 'the page to connect');
+      h.say(`{"app":"${APP}","click":"exit"}`);
+      await until(() => page.text().includes('event: exit'), 'the exit event');
+      await note(host.port, true);
+      await wait(100);
+      expect(closes(h)).toBe(0);
+      page.close();
+      await until(() => closes(h) >= 1, 'the pass once the page is gone');
+    });
+
+    it('keeps the timing of a page that sends no note, and hears no note while the app has not exited', async () => {
+      const { host, h } = await startHolding(trayHome('Brick Tracker'));
+      // a note before any Exit is taken and forgotten: it holds nothing later
+      const views = h.views().length;
+      expect(await note(host.port, true)).toEqual({ status: 200, json: { ok: true } });
+      // the note alone keeps and draws nothing (it is no count, status or menu)
+      expect(h.views().length).toBe(views);
+      const t = Date.now();
+      h.say(`{"app":"${APP}","click":"exit"}`);
+      await until(() => host.tray.exited(APP), 'the app to exit');
+      await until(() => closes(h) >= 1, 'the first pass at the usual time');
+      expect(Date.now() - t).toBeLessThan(300);
+    });
+
+    it('refuses an `exiting` that is not true or false, and a note that comes with other fields is still a report', async () => {
+      const { host, h } = await startHolding(trayHome('Brick Tracker'));
+      expect((await note(host.port, 'yes')).status).toBe(400);
+      expect((await note(host.port, 1)).status).toBe(400);
+      const r = await post(host.port, `/tray/${APP}`, JSON.stringify({ count: 3, exiting: false }), { origin: VERCEL });
+      expect(r).toEqual({ status: 200, json: { ok: true } });
+      expect(host.tray.status().apps[APP].count).toBe(3);
+      expect(h.last()).toMatchObject({ label: '3' });
+    });
+
+    it('a wait ends with the exit: the app coming back, or a second Exit, is not held by the first one\'s note', async () => {
+      const { host, h } = await startHolding(trayHome('Brick Tracker'));
+      const first = await events(host.port);
+      await until(() => host.tray.status().apps[APP].open, 'the page to connect');
+      h.say(`{"app":"${APP}","click":"exit"}`);
+      await until(() => first.text().includes('event: exit'), 'the exit event');
+      await note(host.port, true);
+      // a window opening ends the exit, and with it the page's note
+      const second = await events(host.port);
+      await until(() => !host.tray.exited(APP), 'the app to run again');
+      h.say(`{"app":"${APP}","click":"exit"}`);
+      await until(() => host.tray.exited(APP), 'the app to exit again');
+      await until(() => closes(h) >= 1, 'the first pass, not held by the earlier note');
+      first.close();
+      second.close();
+    });
+  });
+
   it('keeps an app exited across a restart of the service: no icon drawn, `tray status` names it, a window of it opening brings it back', async () => {
     const home = trayHome('Brick Tracker');
     setTrayApp(home, 'smakmal', { appId: 'bcdefghijklmnopabcdefghijklmnopa', name: 'SmakMal' });

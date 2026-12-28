@@ -52,7 +52,7 @@ to the tray. Quit blocks the close, sends `app:run-exit-tasks`, the page runs an
 | --- | --- | --- |
 | Quit entry in the tray | Quit BrickBudget | Exit (the default menu's, last); the app's own menu entries stay above it |
 | Window X | hides to the tray | closes the window; the icon stays |
-| Exit sync to the Google Sheet before closing | yes, with an overlay, up to 15 s | **not on Exit.** The Chrome app copies to the sheet 5 s after each saved change (`src/web/sheetCopy.ts`, `SHEET_COPY_DELAY_MS`), and what a closed window did not copy is copied the next time the app opens. A change made less than 5 s before Exit, or while a copy is retrying (60 s), waits for the next open. **Gap 1** |
+| Exit sync to the Google Sheet before closing | yes, with an overlay, up to 15 s | **yes, closed (DK.TRAY.EXIT.BT-SHEET-ON-EXIT).** On the tray's Exit the page runs its sheet copy at once (`flush` on the sheet copier, wired to pwa-kit's `onExit`), with the same overlay ("Syncing to Google Sheets…") and a 15 s ceiling. The page tells the service it is saving (`exiting: true`), and the host's close pass waits for it (15 s after the click at most), so the window is not closed under the copy. Still true: a copy that fails (no sign-in, no network) is not retried on Exit; it waits for the next open, as before. Before this item the copy ran 5 s after each saved change and the rest at the next open (`SHEET_COPY_DELAY_MS`), so a change younger than 5 s, or a copy that was retrying (60 s), was left. **Gap 1, closed** |
 | Check prices now, check automatically | tray entries | the app's own tray entries (the page reports its menu); the jobs stop on Exit |
 | Notifications | test notification entry | the page's own settings; not part of Exit |
 | Window closed by Exit | yes | yes (window title "BrickBudget - LEGO Financial Tracker", matched on the part before " - " against the tray's name "BrickBudget") |
@@ -77,11 +77,14 @@ offered to an app whose page has never linked (DK.TRAY.EXIT.UNLINKED), so its me
 
 ## What stays different, as a work item each (queued after DK.TRAY.EXIT)
 
-1. **DK.TRAY.EXIT.BT-SHEET-ON-EXIT: BrickBudget copies to the sheet before it closes.** The page needs a pre-exit hook
-   (pwa-kit's `exit` handler, PWA.SERVICE.EXIT, comes first) that runs the sheet copier at once. Exit has to wait for
-   it: the service's host close pass must not start before the page's answer (an "exiting" note from the page, then a
-   15 s ceiling as the desktop app had), or the host closes the window under the copy. Today the host's first pass is
-   1.5 s after the click.
+1. **DK.TRAY.EXIT.BT-SHEET-ON-EXIT: BrickBudget copies to the sheet before it closes. Done.** pwa-kit 0.9.0's
+   `connectService` has `onExit` (a promise holds the window, 15 s at most, and the page tells the service
+   `exiting: true`, then `exiting: false`); BrickBudget's page runs its sheet copier's `flush()` there, behind the same
+   overlay; and the service's host close pass waits for the page's note (README "Exit (DK.TRAY.EXIT)", "A page that is
+   saving first"), 15 s after the click at most. What was run: the service's side (`test/serviceTray.test.ts`, a fake
+   tray host and a real HTTP route), the link's side (pwa-kit `test/service.test.ts`), and the copier and the page's
+   wiring (budget-tracker `test/sheetCopy.test.ts`, `test/trayService.test.ts`). Not run: the real tray menu clicked
+   with a real sheet, and an installed app (Chrome's Install).
 2. **DK.TRAY.EXIT.TITLE: report the window title.** An app whose page title differs from its tray name is found by
    the host only if its page reports `title`. pwa-kit 0.6.0's `connectService` sends only `count`, `pending`,
    `actions`. `connectService` should send `document.title` (and again when it changes). All four apps match today by
