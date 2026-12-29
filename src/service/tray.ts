@@ -266,7 +266,7 @@ export const trayName = (app: string, conf: TrayApp): string => conf.name?.trim(
  * A name as a person writes it, to compare names: accents dropped, lower case, letters and digits only ("Brick Tracker",
  * "brick-tracker" and "bricktracker" are one word; "SmakMål" is "smakmal").
  */
-export const appWord = (text: string): string => text.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+export const appWord = (text: string): string => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
 export function trayView(
   app: string, conf: TrayApp, s: TrayAppState, hidden: boolean, entries: Record<string, readonly TrayEntry[]> = {}, status?: string,

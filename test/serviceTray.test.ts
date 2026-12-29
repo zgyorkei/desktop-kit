@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  CLOSE_PASSES, DEFAULT_MENU, MAX_ORIGINS, MAX_TITLES, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, UPDATE_ID, WINDOW_TITLE_MAX, addOrigin, asciiJson, checkEntries, defineService,
+  CLOSE_PASSES, DEFAULT_MENU, EXIT_WAIT_ID, MAX_ORIGINS, MAX_TITLES, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, UPDATE_ID, WINDOW_TITLE_MAX, addOrigin, appWord, asciiJson, checkEntries, defineService,
+  exitEntry, exitWaitEntry,
   loadOpenApp, loadSettings, memoryLogger, parseSettings, powershellPath, readTrayState, removeTrayApp, setTrayApp, setTrayOn,
   startServiceHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView, updateSettings, type AutostartControl,
   type ServiceContext, type ServiceHost, type ServiceHostOptions, type TrayAppState, type TrayChild, type TrayEntry, type TrayView,
@@ -1331,16 +1332,19 @@ describe('Exit only for an app whose page has linked (DK.TRAY.EXIT.UNLINKED)', (
     return main(args, { env: { DESKTOP_KIT_SERVICE_HOME: home }, out: (l) => lines.push(l), err: (l) => lines.push(l) }).then((code) => ({ code, lines }));
   };
 
-  it('leaves Exit off the menu of an app whose page has never linked, with no stray separator, on every kind of menu', () => {
+  it('leaves Exit off the menu of an app whose page has never linked, a greyed note in its place (DK.TRAY.EXIT.GONE), with no stray separator, on every kind of menu', () => {
     const unlinked = state({ linked: false });
-    expect(ids(trayView(APP, { appId: APP_ID }, unlinked, false))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide']);
+    expect(ids(trayView(APP, { appId: APP_ID }, unlinked, false))).toEqual(['open', '-', 'pending', 'pause', '-', 'hide', '-', EXIT_WAIT_ID]);
     expect(trayMenu('X', state({ linked: undefined })).some((i) => i.id === 'exit')).toBe(false);
-    expect(trayMenu('X', unlinked).at(-1)).toEqual({ id: 'hide', text: 'Hide this icon until next close', });
+    // the note is greyed (a click does nothing), says what brings Exit, and is never the Exit entry
+    expect(trayMenu('X', unlinked).at(-1)).toEqual({ id: 'exit-wait', text: 'Exit (open its window once first)', disabled: true });
+    expect(EXIT_WAIT_ID).not.toBe(exitEntry().id);
+    expect(trayMenu('X', state({ linked: undefined })).at(-1)).toEqual(exitWaitEntry());
     // an app's own menu, its old quit token, and one that names nothing else
-    expect(ids({ menu: trayMenu('X', state({ linked: false, menu: ['open', '-', 'autostart', 'quit'] }), {}, false) } as TrayView)).toEqual(['open', '-', 'autostart']);
-    expect(ids({ menu: trayMenu('X', state({ linked: false, menu: ['quit'] })) } as TrayView)).toEqual([]);
-    // an update note stays the last entry, with nothing after it
-    expect(ids({ menu: trayMenu('X', state({ linked: false }), {}, false, { state: 'ready' }) } as TrayView)).toEqual(['open', '-', 'pending', 'pause', '-', 'hide', '-', UPDATE_ID]);
+    expect(ids({ menu: trayMenu('X', state({ linked: false, menu: ['open', '-', 'autostart', 'quit'] }), {}, false) } as TrayView)).toEqual(['open', '-', 'autostart', '-', EXIT_WAIT_ID]);
+    expect(ids({ menu: trayMenu('X', state({ linked: false, menu: ['quit'] })) } as TrayView)).toEqual([EXIT_WAIT_ID]);
+    // an update note stays above the Exit note, which is last
+    expect(ids({ menu: trayMenu('X', state({ linked: false }), {}, false, { state: 'ready' }) } as TrayView)).toEqual(['open', '-', 'pending', 'pause', '-', 'hide', '-', UPDATE_ID, '-', EXIT_WAIT_ID]);
     // once linked it is as it was: a separator and Exit, last
     expect(ids({ menu: trayMenu('X', state({ linked: true })) } as TrayView)).toEqual(['open', '-', 'pending', 'pause', '-', 'hide', '-', 'exit']);
   });
@@ -1541,6 +1545,105 @@ describe('Exit only for an app whose page has linked (DK.TRAY.EXIT.UNLINKED)', (
     await until(() => !host.tray.exited(APP), 'the app to run again');
     page.close();
     again.close();
+  });
+});
+
+// DK.TRAY.EXIT.GONE: the user, 2026-12-29: "the exit button from the chrome apps has vanished, it was there yesterday". Brick Tracker's
+// deployed page opens /tray/bricktracker/events, the tray's key for it is `lego-tracker` (name "Brick Tracker"): its page had never
+// linked, so DK.TRAY.EXIT.UNLINKED took its Exit away. A page may name its app by the key or by the app's tray name.
+describe('a page names its app by the tray name (DK.TRAY.EXIT.GONE)', () => {
+  const ids = (v: TrayView | undefined): (string | undefined)[] => (v?.menu ?? []).map((i) => (i.sep ? '-' : i.id));
+  const NAMED = /lego-tracker: a page names it "bricktracker" \(the tray's key for it is "lego-tracker"\)/;
+
+  it('compares names as a person writes them: case, spaces, dashes and accents do not count', () => {
+    expect(appWord('Brick Tracker')).toBe('bricktracker');
+    expect(appWord('brick-tracker')).toBe('bricktracker');
+    expect(appWord('BrickTracker')).toBe('bricktracker');
+    expect(appWord('SmakMål')).toBe('smakmal');
+    expect(appWord('Rawe  Ceek!')).toBe('raweceek');
+    expect(appWord('---')).toBe('');
+  });
+
+  it('links an app whose page says `bricktracker`: its stream and report are the app\'s, Exit appears, the name is logged once', async () => {
+    const home = trayHome('Brick Tracker', false);
+    const { host, log, f } = await startTray(home);
+    const h = f.spawned[0];
+    h.boot();
+    expect(ids(h.last()).at(-1)).toBe('exit-wait');
+    // a report under the page's name counts for the app and records the page's origin
+    const r = await post(host.port, '/tray/bricktracker', JSON.stringify({ count: 3 }), { origin: VERCEL });
+    expect(r.status).toBe(200);
+    await until(() => h.last()?.label === '3', 'the count on the icon');
+    expect(host.tray.status().apps[APP]).toMatchObject({ count: 3, linked: false });
+    // its stream is the app's: the link is made, Exit takes the note's place, tray.json holds it under the key
+    const page = await events(host.port, 'bricktracker');
+    expect(page.status).toBe(200);
+    await until(() => ids(h.last()).includes('exit'), 'Exit on the menu');
+    expect(ids(h.last())).not.toContain('exit-wait');
+    expect(ids(h.last()).at(-1)).toBe('exit');
+    expect(host.tray.status().apps[APP]).toMatchObject({ linked: true, open: true });
+    expect(Object.keys(host.tray.status().apps)).toEqual([APP]);
+    expect(readTrayState(home)[APP]).toMatchObject({ linked: true, origins: [VERCEL] });
+    expect(Object.keys(readTrayState(home))).toEqual([APP]);
+    // the quick-action events of the app reach this page, and Exit tells it to close
+    h.say(JSON.stringify({ app: APP, click: 'exit' }));
+    await until(() => page.text().includes('event: exit'), 'the exit event');
+    expect(page.text()).toContain(`event: exit\ndata: {"app":"${APP}"}\n\n`);
+    await until(() => host.tray.exited(APP), 'the app to exit');
+    // a window opening under that name brings it back
+    const again = await events(host.port, 'bricktracker');
+    await until(() => !host.tray.exited(APP), 'the app to run again');
+    page.close();
+    again.close();
+    // said once for the name, however many pages use it, and it points at the key
+    expect(log.lines.filter((l) => NAMED.test(l))).toHaveLength(1);
+    expect(log.lines.filter((l) => /for the first time/.test(l))).toHaveLength(1);
+  });
+
+  it('answers the app\'s own key as before, says nothing about it, and prefers the key to a name that fits another app', async () => {
+    const home = trayHome('Brick Tracker', false);
+    // `bricktracker` is a key of its own here, so a page naming it is that app and never `lego-tracker` named "Brick Tracker"
+    setTrayApp(home, 'bricktracker', { appId: 'bcdefghijklmnopabcdefghijklmnopa', name: 'Other Bricks' });
+    const { host, log } = await startTray(home);
+    expect(host.tray.resolve(APP)).toBe(APP);
+    expect(host.tray.resolve('bricktracker')).toBe('bricktracker');
+    const page = await events(host.port, 'bricktracker');
+    expect(page.status).toBe(200);
+    await until(() => host.tray.status().apps.bricktracker.linked === true, 'the page to link its own app');
+    expect(host.tray.status().apps[APP]).toMatchObject({ linked: false, open: false });
+    page.close();
+    const own = await events(host.port, APP);
+    await until(() => host.tray.status().apps[APP].linked === true, 'the app to link');
+    own.close();
+    expect(log.lines.some((l) => /a page names it/.test(l))).toBe(false);
+  });
+
+  it('answers 404 for a name that fits two apps or none, and never makes a link or a state entry for it', async () => {
+    const home = trayHome('Brick Tracker', false);
+    setTrayApp(home, 'brick-two', { appId: 'bcdefghijklmnopabcdefghijklmnopa', name: 'Brick  Tracker' });
+    const { host, log } = await startTray(home);
+    // two apps are "Brick Tracker": the page cannot say which
+    expect(host.tray.resolve('bricktracker')).toBeUndefined();
+    expect((await post(host.port, '/tray/bricktracker', '{"count":1}', { origin: VERCEL })).status).toBe(404);
+    expect((await events(host.port, 'bricktracker')).status).toBe(404);
+    // a name that is no app's, a word of nothing, and a name that is not a route name
+    for (const name of ['other-app', 'brick', '---', 'brick.tracker']) {
+      expect(host.tray.resolve(name)).toBeUndefined();
+      expect((await post(host.port, `/tray/${name}`, '{"count":1}', { origin: VERCEL })).status).toBe(404);
+      expect((await events(host.port, name)).status).toBe(404);
+    }
+    expect(Object.values(host.tray.status().apps).map((a) => a.linked)).toEqual([false, false]);
+    expect(readTrayState(home)[APP]?.linked).toBeUndefined();
+    expect(log.lines.some((l) => /a page names it/.test(l))).toBe(false);
+  });
+
+  it('answers 404 for every name while the tray is off', async () => {
+    const home = trayHome('Brick Tracker', false);
+    setTrayOn(home, false);
+    const { host } = await startTray(home);
+    expect(host.tray.resolve(APP)).toBeUndefined();
+    expect(host.tray.resolve('bricktracker')).toBeUndefined();
+    expect((await events(host.port, 'bricktracker')).status).toBe(404);
   });
 });
 

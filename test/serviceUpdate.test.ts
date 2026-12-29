@@ -183,12 +183,15 @@ describe('the tray with an update waiting', () => {
     // waiting and restarting show it, but it cannot be clicked
     expect(trayMenu('X', state({ linked: true }), {}, false, { state: 'waiting' }).at(-3)).toMatchObject({ id: UPDATE_ID, disabled: true });
     expect(trayMenu('X', state({ linked: true }), {}, false, { state: 'restarting' }).at(-3)).toMatchObject({ id: UPDATE_ID, disabled: true });
-    // DK.TRAY.EXIT.UNLINKED: an app whose page never linked has no Exit, so the update entry is last
+    // DK.TRAY.EXIT.UNLINKED: an app whose page never linked has no Exit; DK.TRAY.EXIT.GONE: a greyed note stands in its place,
+    // so the update entry is the one above it, after a separator
     const bare = trayMenu('BrickBudget', state(), {}, false, { state: 'ready' });
     expect(bare.some((i) => i.id === 'exit')).toBe(false);
-    expect(bare.at(-1)).toEqual({ id: UPDATE_ID, text: 'Restart to update', bold: true });
+    expect(bare.at(-1)).toMatchObject({ id: 'exit-wait', disabled: true });
     expect(bare.at(-2)).toEqual({ sep: true });
-    expect(trayMenu('X', state(), {}, false, { state: 'waiting' }).at(-1)).toMatchObject({ id: UPDATE_ID, disabled: true });
+    expect(bare.at(-3)).toEqual({ id: UPDATE_ID, text: 'Restart to update', bold: true });
+    expect(bare.at(-4)).toEqual({ sep: true });
+    expect(trayMenu('X', state(), {}, false, { state: 'waiting' }).at(-3)).toMatchObject({ id: UPDATE_ID, disabled: true });
   });
 });
 
@@ -531,16 +534,17 @@ describe('the tray', () => {
     app.host.checkUpdate();
     let view = app.host.tray.view('brickbudget');
     expect(view?.tip.endsWith(' - update ready')).toBe(true);
-    // this app's page has never opened its stream, so its menu has no Exit (DK.TRAY.EXIT.UNLINKED) and the entry is last;
-    // with Exit it sits one entry and a separator above it (the pure menu spec above)
+    // this app's page has never opened its stream, so its menu has no Exit (DK.TRAY.EXIT.UNLINKED) but a greyed note
+    // (DK.TRAY.EXIT.GONE), and the entry is the one above it; with Exit the same place (the pure menu spec above)
     expect(view?.menu.some((i) => i.id === 'exit')).toBe(false);
-    expect(view?.menu.at(-1)).toEqual({ id: UPDATE_ID, text: 'Restart to update', bold: true });
+    expect(view?.menu.at(-1)).toMatchObject({ id: 'exit-wait', disabled: true });
+    expect(view?.menu.at(-3)).toEqual({ id: UPDATE_ID, text: 'Restart to update', bold: true });
 
     // a job runs: the click asks for the restart and the entry says it waits
     await app.host.tray.click('brickbudget', UPDATE_ID);
     view = app.host.tray.view('brickbudget');
     expect(view?.tip.endsWith(' - update waits for jobs')).toBe(true);
-    expect(view?.menu.at(-1)).toMatchObject({ id: UPDATE_ID, disabled: true });
+    expect(view?.menu.at(-3)).toMatchObject({ id: UPDATE_ID, disabled: true });
     expect(app.restarts()).toBe(0);
     g.open();
     await until(() => app.restarts() === 1, 'the restart');

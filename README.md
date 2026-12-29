@@ -1050,7 +1050,8 @@ pwa-kit's folder (`none` clears it). The setting, in `settings.json`:
 ```
 
 The page's side is `connectService` from `pwa-kit/service` (pwa-kit 0.6.0). It uses two routes, both under the
-origin list, and both 404 for an app the tray does not name:
+origin list, and both 404 for an app the tray does not name (`<app>` is the tray's key, or the one app's tray name written
+as a word, DK.TRAY.EXIT.GONE below):
 
 - `GET /tray/<app>/events`: an event stream the page holds open while its window is (a `: ping` comment every 25 s;
   a quick action comes down it as `event: action` with `data: {"id":"...","url":"..."}`);
@@ -1085,7 +1086,9 @@ pwa-kit 0.6.0's `connectService` sends only `count`, `pending` and `actions`, so
 
 The user, 2026-12-28: "the chrome apps should have an exit (close) option that truly closes them, not just to the
 tray". The menu of every app whose page has linked (below), the default one and an app's own whatever it names, ends
-with a separator and **Exit** (an update's "Restart to update" sits above them). An app's old `quit` token is this Exit,
+with a separator and **Exit** (an update's "Restart to update" sits above them); before the link a greyed "Exit (open
+its window once first)" stands there, so the missing entry is explained (DK.TRAY.EXIT.GONE, below). An app's old `quit`
+token is this Exit,
 so an app that reports it needs no change, and so is `ctx.tray.quit()` (now also `ctx.tray.exit()`). Exit does this, in
 this order:
 
@@ -1177,11 +1180,12 @@ jobs and services off, and its window opening would do nothing. (Rawe Ceek was, 
 - an app is **linked** once a page of it has opened `GET /tray/<app>/events` at least once. The first time, the tray keeps
   `linked: true` for the app in `tray.json` (never cleared; a report with `POST /tray/<app>`, which a page without a
   stream may send, does not link it) and logs "a page of it opened its event stream for the first time";
-- **Exit is offered only to a linked app**: its menu has no separator and no Exit entry before that (the entry appears at
-  once when the page first connects), a stale click on `exit` or `quit` does nothing, and `ctx.tray.exit()` and
-  `ctx.tray.quit()` do nothing; each logs `not exited (...): no page of it has ever opened its event stream`. An app
-  that never links has no Exit at all, and so cannot be stranded. `tray status` shows `(no Exit until a page of it opens
-  its stream)` for it;
+- **Exit is offered only to a linked app**: its menu has no Exit entry before that, only the greyed note "Exit (open its
+  window once first)" (id `exit-wait`, after a separator; DK.TRAY.EXIT.GONE), which a click does nothing on; the Exit
+  entry takes its place at once when the page first connects. A stale click on `exit` or `quit` does nothing, and
+  `ctx.tray.exit()` and `ctx.tray.quit()` do nothing; each logs `not exited (...): no page of it has ever opened its
+  event stream`. An app that never links has no Exit at all, and so cannot be stranded. `tray status` shows `(no Exit
+  until a page of it opens its stream)` for it;
 - an app that is **exited and never linked** (a `tray.json` written before this rule, or before the link was kept) is
   **returned when the service starts**: the icon, timed jobs and services come back, and the log says why. A linked app
   stays exited across a restart, as before;
@@ -1195,6 +1199,29 @@ node bin/desktop-kit-service.mjs tray unexit rawe-ceek
 
 An app that linked once and later ships a page without the stream is not caught by this: it can be exited, and
 `tray unexit` (or opening a window of a page that connects) is the way back.
+
+##### A page may name its app by the tray's key or its tray name (DK.TRAY.EXIT.GONE)
+
+The user, 2026-12-29: "the exit button from the chrome apps has vanished, it was there yesterday". Exit had gone from
+two of the four apps because they had never linked (DK.TRAY.EXIT.UNLINKED, above, took their Exit away on 2026-12-28):
+
+- **Brick Tracker**'s deployed page opens `GET /tray/bricktracker/events`, while the tray's key for it is `lego-tracker`
+  (its `name` is "Brick Tracker"): the route answered 404 `No tray for this app` and the page had never linked. The tray
+  now takes the name a page uses for an app (`/tray/<name>` and `/tray/<name>/events`) as **the key, or else the one app
+  whose key or `name` is the same word** (case, spaces, dashes and accents do not count: "Brick Tracker",
+  `brick-tracker` and `bricktracker` are one word). The key always wins; a name that fits two apps, or none, is still
+  404. The first page to use a name that is not the key is told in the log (`lego-tracker: a page names it
+  "bricktracker" (the tray's key for it is "lego-tracker"); taken as the same app, but the page should use the key`),
+  once per name until the service restarts, and the link, the report and the origin are kept under the key. Brick
+  Tracker's page links the next time a window of it opens, with no new deploy of the page; its own fix is to say
+  `lego-tracker` (a follow-up item for that repository).
+- **Rawe Ceek**'s page is right (it says `rawe-ceek`) but no window of it has opened since it got `connectService`, so it
+  has not linked yet: one window opened once links it.
+- **BrickBudget** and **SmakMal** had linked, so their menus have Exit.
+
+Until an app links, its menu ends with the greyed note "Exit (open its window once first)" instead of nothing, so the
+missing Exit is not a mystery. Exit stays off an unlinked app (it would not come back by a window opening, see above);
+the note is no entry the host acts on (`disabled`), never `exit`.
 
 Whether Chrome itself ends with the last app window: measured on this PC on 2026-12-28 with a throwaway Chrome profile
 and one app window of a local page, it had 10 to 14 chrome.exe processes with the window open and none within 9 seconds of the host closing that window (the

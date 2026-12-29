@@ -30,7 +30,7 @@ for a running refresh. One instance.
 
 | Feature | Desktop app | Chrome app with Exit |
 | --- | --- | --- |
-| Quit entry in the tray | Quit | Exit, last, after a separator (the app's own `quit` token is this Exit, no change in the app); offered once a page of the app has opened its event stream (DK.TRAY.EXIT.UNLINKED), since a window opening is its way back |
+| Quit entry in the tray | Quit | Exit, last, after a separator (the app's own `quit` token is this Exit, no change in the app); offered once a page of the app has opened its event stream (DK.TRAY.EXIT.UNLINKED), since a window opening is its way back; its deployed page names the app `bricktracker`, which the tray now takes for `lego-tracker` (DK.TRAY.EXIT.GONE), so it links when its window next opens |
 | Window X | hides to the tray | closes the window; the icon stays (a normal Chrome window close) |
 | No confirmation | yes | yes |
 | Window closed by Exit | yes | yes: the host's close pass (UI Automation) closes it, after the `exit` event gave the page a moment to close its own, which Chrome allows only for a window that has not moved |
@@ -74,6 +74,9 @@ and stops the 15 minute reminder timer.
 No desktop app ever existed. Its Chrome app gets the same default menu; nothing to compare. Window title
 "Rawe Ceek" is the tray's name. Its page had no event stream, so Exit would have stranded it (no way back): Exit is not
 offered to an app whose page has never linked (DK.TRAY.EXIT.UNLINKED), so its menu has none until the page connects.
+Its page connects now (pwa-kit's `connectService`, app `rawe-ceek`), but no window of it had opened since that deploy
+(checked 2026-12-29), so it still had no Exit: one window opened links it. Until then its menu ends with a greyed
+"Exit (open its window once first)" (DK.TRAY.EXIT.GONE).
 
 ## What stays different, as a work item each (queued after DK.TRAY.EXIT)
 
@@ -93,13 +96,26 @@ offered to an app whose page has never linked (DK.TRAY.EXIT.UNLINKED), so its me
 3. **DK.TRAY.EXIT.LT-CHECK: Brick Tracker's exit is checked end to end.** Run Exit while the prices refresh and the
    daily backup run, then open the app again: the refresh's "stopped" run is recorded as stopped (not as an error
    that alerts), the backup leaves no half-written file, and the Drive sync in the page resumes. The desktop app
-   stopped the Drive worker and flushed its store on quit; the Chrome app's counterparts were read, not run.
+   stopped the Drive worker and flushed its store on quit; the Chrome app's counterparts were read, not run. That
+   check did not look at the page's link to the tray: it missed that Brick Tracker's page opens `/tray/bricktracker`,
+   not `/tray/lego-tracker` (see 5).
 4. **DK.TRAY.EXIT.SM-CHECK: SmakMål's reminder stops on Exit. Done.** `test/serviceExitJobs.test.ts` (and three specs in
    smakmal's `test/smakmalReminders.test.ts`) show that `sm-reminders` sends nothing after Exit, that a call in flight
    is aborted, and that it sends again on the next tick after the app opens. Not done: the real tray menu was not
    clicked and the live route was not called (the cron secret is not used). One thing stays as it is: a run cut off by
    Exit whose job swallows the abort and returns is finished as done in the lease; Exit keeps the lease and the next
    tick is at most 15 minutes away, so it has no effect.
+5. **DK.TRAY.EXIT.GONE: Exit vanished from Brick Tracker and Rawe Ceek. Done in desktop-kit.** The user, 2026-12-29:
+   "the exit button from the chrome apps has vanished, it was there yesterday". The cause is DK.TRAY.EXIT.UNLINKED
+   (2026-12-28 17:37) taking Exit from an app whose page has never linked; two apps had not. Brick Tracker's deployed
+   page opens `/tray/bricktracker/events` (lego-tracker `src/lib/trayService.ts`, `TRAY_APP_NAME = 'bricktracker'`)
+   while the tray's key is `lego-tracker`, so the route answered 404 and the page never linked; Rawe Ceek's page is right
+   but no window of it had opened since it got `connectService`. BrickBudget and SmakMal had linked and kept Exit. The
+   fix in desktop-kit: a page may name its app by the key or by the one app's tray name (README, "A page may name its
+   app by the tray's key or its tray name"), so Brick Tracker links without a new deploy of its page, and an unlinked
+   app's menu shows a greyed "Exit (open its window once first)". Not done, on purpose: offering Exit by a window found
+   by its title before the page links. An exited app comes back only by its stream, so that would strand a page that
+   cannot link. Left to a follow-up for the lego-tracker repository: its page should name `lego-tracker`.
 
 ## Chrome after the last window
 

@@ -51,6 +51,7 @@ __export(service_exports, {
   DEFAULT_MENU: () => DEFAULT_MENU,
   DEFAULT_PORT: () => DEFAULT_PORT,
   EXIT_ID: () => EXIT_ID,
+  EXIT_WAIT_ID: () => EXIT_WAIT_ID,
   FIRESTORE_URL: () => FIRESTORE_URL,
   HAND_BACK_TIMEOUT_MS: () => HAND_BACK_TIMEOUT_MS,
   LEASE_MARGIN_MS: () => LEASE_MARGIN_MS,
@@ -77,6 +78,7 @@ __export(service_exports, {
   UPDATE_ID: () => UPDATE_ID,
   WINDOW_TITLE_MAX: () => WINDOW_TITLE_MAX,
   addOrigin: () => addOrigin,
+  appWord: () => appWord,
   asciiJson: () => asciiJson,
   assertBackupRoot: () => assertBackupRoot,
   assertDefinition: () => assertDefinition,
@@ -104,6 +106,7 @@ __export(service_exports, {
   encodeValue: () => encodeValue,
   endOfDay: () => endOfDay,
   exitEntry: () => exitEntry,
+  exitWaitEntry: () => exitWaitEntry,
   failClosed: () => failClosed,
   fieldsToPlain: () => fieldsToPlain,
   fileLogger: () => fileLogger,
@@ -1673,6 +1676,8 @@ var UPDATE_ID = "update";
 var updateEntry = (u) => u.state === "ready" ? { id: UPDATE_ID, text: "Restart to update", bold: true } : { id: UPDATE_ID, text: u.state === "waiting" ? "Restarting when the running jobs finish..." : "Restarting...", disabled: true };
 var updateTip = (u) => u.state === "ready" ? " - update ready" : u.state === "waiting" ? " - update waits for jobs" : " - restarting";
 var exitEntry = () => ({ id: EXIT_ID, text: "Exit" });
+var EXIT_WAIT_ID = "exit-wait";
+var exitWaitEntry = () => ({ id: EXIT_WAIT_ID, text: "Exit (open its window once first)", disabled: true });
 function trayMenu(name, s, entries = {}, autostart = false, update) {
   const pending = whole(s.pending);
   const items = [];
@@ -1713,13 +1718,12 @@ function trayMenu(name, s, entries = {}, autostart = false, update) {
     items.push({ sep: true });
     items.push(updateEntry(update));
   }
-  if (s.linked) {
-    items.push({ sep: true });
-    items.push(exitEntry());
-  }
+  items.push({ sep: true });
+  items.push(s.linked ? exitEntry() : exitWaitEntry());
   return items.filter((item, i) => !item.sep || i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep));
 }
 var trayName = (app, conf) => conf.name?.trim() || app;
+var appWord = (text2) => text2.normalize("NFKD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase().replace(/[^a-z0-9]/g, "");
 function trayView(app, conf, s, hidden, entries = {}, status, autostart = false, update) {
   const name = trayName(app, conf);
   return {
@@ -1997,6 +2001,8 @@ var Tray = class {
   update;
   /** Clicks on a service's entry that have not finished: work the host lets end before it restarts. */
   clicking = 0;
+  /** The names a page used for an app that are not the tray's key for it (said once each in the log; DK.TRAY.EXIT.GONE). */
+  aliased = /* @__PURE__ */ new Set();
   /** app -> the timer of the host's next close pass of its windows (after an Exit) */
   closing = /* @__PURE__ */ new Map();
   /** app -> when its Exit was clicked (ms): kept while the app has exited, to count the longest wait for a page that is saving */
@@ -2049,6 +2055,26 @@ var Tray = class {
   /** Whether the tray has an icon for this app (the switch on, the app named in the setting). */
   enabled(app) {
     return this.setting.on && Object.prototype.hasOwnProperty.call(this.setting.apps, app);
+  }
+  /**
+   * DK.TRAY.EXIT.GONE: the tray's key for the app a page names in its routes (`/tray/<name>`, `/tray/<name>/events`). The
+   * key itself, or else the one app whose key or tray name (`name` in the setting) is the same word as the page's name
+   * (appWord): Brick Tracker's page says `bricktracker`, the tray's key for it is `lego-tracker` and its name "Brick
+   * Tracker", and a page built so has linked (and so offers Exit) without being built again. A name that fits two apps, or
+   * none, is no app (undefined). The first page to use a name that is not the key is told in the log.
+   */
+  resolve(name) {
+    if (!this.setting.on) return void 0;
+    if (this.enabled(name)) return name;
+    const word = appWord(name);
+    if (!word) return void 0;
+    const hits = Object.entries(this.setting.apps).filter(([key, conf]) => appWord(key) === word || appWord(trayName(key, conf)) === word).map(([key]) => key);
+    if (hits.length !== 1) return void 0;
+    if (!this.aliased.has(name)) {
+      this.aliased.add(name);
+      this.o.log.info(`${hits[0]}: a page names it "${name}" (the tray's key for it is "${hits[0]}"); taken as the same app, but the page should use the key`);
+    }
+    return hits[0];
   }
   /** The menu's Pause timed jobs: the host skips the app's every() and daily() runs while it is checked. */
   paused(app) {
@@ -3617,7 +3643,8 @@ async function startServiceHost(o = {}) {
     }
   };
   const trayRoute = async (req, res, app, events, origin, cors) => {
-    if (!NAME.test(app) || !tray.enabled(app)) {
+    const key = NAME.test(app) ? tray.resolve(app) : void 0;
+    if (key === void 0) {
       sendJson(res, 404, { error: "No tray for this app" }, cors);
       return;
     }
@@ -3626,7 +3653,7 @@ async function startServiceHost(o = {}) {
         sendJson(res, 405, { error: "Method not allowed" }, { ...cors, Allow: "GET" });
         return;
       }
-      tray.connect(app, req, res, cors);
+      tray.connect(key, req, res, cors);
       return;
     }
     if (req.method !== "POST") {
@@ -3640,7 +3667,7 @@ async function startServiceHost(o = {}) {
       sendJson(res, err.status ?? 400, { error: err.message }, cors);
       return;
     }
-    const r = tray.report(app, body, origin);
+    const r = tray.report(key, body, origin);
     if ("error" in r) {
       sendJson(res, 400, r, cors);
       return;
@@ -4582,6 +4609,7 @@ function startServiceBackup(ctx, o) {
   DEFAULT_MENU,
   DEFAULT_PORT,
   EXIT_ID,
+  EXIT_WAIT_ID,
   FIRESTORE_URL,
   HAND_BACK_TIMEOUT_MS,
   LEASE_MARGIN_MS,
@@ -4608,6 +4636,7 @@ function startServiceBackup(ctx, o) {
   UPDATE_ID,
   WINDOW_TITLE_MAX,
   addOrigin,
+  appWord,
   asciiJson,
   assertBackupRoot,
   assertDefinition,
@@ -4635,6 +4664,7 @@ function startServiceBackup(ctx, o) {
   encodeValue,
   endOfDay,
   exitEntry,
+  exitWaitEntry,
   failClosed,
   fieldsToPlain,
   fileLogger,
