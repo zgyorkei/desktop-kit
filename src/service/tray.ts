@@ -202,13 +202,23 @@ export const updateTip = (u: TrayUpdate): string => (u.state === 'ready' ? ' - u
 /** The menu entry Exit: the last entry of the menu of every app whose page has linked (DK.TRAY.EXIT, DK.TRAY.EXIT.UNLINKED). */
 export const exitEntry = (): TrayMenuItem => ({ id: EXIT_ID, text: 'Exit' });
 
+/** The id of the greyed note that stands where Exit will be for an app whose page has not linked yet (DK.TRAY.EXIT.GONE). */
+export const EXIT_WAIT_ID = 'exit-wait';
+
+/**
+ * DK.TRAY.EXIT.GONE: what an app without Exit shows in its place, so the missing entry is not a mystery. It is greyed (a
+ * click does nothing) and says what brings Exit: a window of the app opening once, with a page that connects.
+ */
+export const exitWaitEntry = (): TrayMenuItem => ({ id: EXIT_WAIT_ID, text: 'Exit (open its window once first)', disabled: true });
+
 /**
  * The app's menu, in its own order (`s.menu`) or DEFAULT_MENU's; each entry once, a separator only between two entries.
  * Open, the page's quick actions, the services' entries (`services`: ids svc:<service>:<id>, by service name), Changes
  * waiting, Pause timed jobs, Start with Windows, Hide. `entries` are the services' own, by service name; a custom menu
  * without `services` shows none. While an update waits, "Restart to update" comes after them, and Exit is the last entry
- * whatever the menu is, once a page of the app has linked (`s.linked`; none before: an app that cannot come back from
- * Exit is not offered it). The tokens `quit` and `exit` in an app's menu place nothing.
+ * whatever the menu is, once a page of the app has linked (`s.linked`; before it a greyed "Exit (open its window once
+ * first)" stands there: an app that cannot come back from Exit is not offered it). The tokens `quit` and `exit` in an
+ * app's menu place nothing.
  */
 export function trayMenu(
   name: string, s: TrayAppState, entries: Record<string, readonly TrayEntry[]> = {}, autostart = false, update?: TrayUpdate,
@@ -243,12 +253,20 @@ export function trayMenu(
     else if (entry === 'hide') add({ id: 'hide', text: 'Hide this icon until next close' });
   }
   if (update) { items.push({ sep: true }); items.push(updateEntry(update)); }
-  // DK.TRAY.EXIT.UNLINKED: no Exit for an app whose page has never opened its stream (nothing could bring it back)
-  if (s.linked) { items.push({ sep: true }); items.push(exitEntry()); }
+  // DK.TRAY.EXIT.UNLINKED: no Exit for an app whose page has never opened its stream (nothing could bring it back); a
+  // greyed note stands in its place (DK.TRAY.EXIT.GONE), after a separator like Exit itself
+  items.push({ sep: true });
+  items.push(s.linked ? exitEntry() : exitWaitEntry());
   return items.filter((item, i) => !item.sep || (i > 0 && !items[i - 1].sep && items.slice(i + 1).some((x) => !x.sep)));
 }
 
 export const trayName = (app: string, conf: TrayApp): string => conf.name?.trim() || app;
+
+/**
+ * A name as a person writes it, to compare names: accents dropped, lower case, letters and digits only ("Brick Tracker",
+ * "brick-tracker" and "bricktracker" are one word; "SmakMål" is "smakmal").
+ */
+export const appWord = (text: string): string => text.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
 export function trayView(
   app: string, conf: TrayApp, s: TrayAppState, hidden: boolean, entries: Record<string, readonly TrayEntry[]> = {}, status?: string,
@@ -589,6 +607,8 @@ export class Tray {
   private update?: TrayUpdate;
   /** Clicks on a service's entry that have not finished: work the host lets end before it restarts. */
   private clicking = 0;
+  /** The names a page used for an app that are not the tray's key for it (said once each in the log; DK.TRAY.EXIT.GONE). */
+  private readonly aliased = new Set<string>();
   /** app -> the timer of the host's next close pass of its windows (after an Exit) */
   private readonly closing = new Map<string, NodeJS.Timeout>();
   /** app -> when its Exit was clicked (ms): kept while the app has exited, to count the longest wait for a page that is saving */
@@ -648,6 +668,27 @@ export class Tray {
   /** Whether the tray has an icon for this app (the switch on, the app named in the setting). */
   enabled(app: string): boolean {
     return this.setting.on && Object.prototype.hasOwnProperty.call(this.setting.apps, app);
+  }
+
+  /**
+   * DK.TRAY.EXIT.GONE: the tray's key for the app a page names in its routes (`/tray/<name>`, `/tray/<name>/events`). The
+   * key itself, or else the one app whose key or tray name (`name` in the setting) is the same word as the page's name
+   * (appWord): Brick Tracker's page says `bricktracker`, the tray's key for it is `lego-tracker` and its name "Brick
+   * Tracker", and a page built so has linked (and so offers Exit) without being built again. A name that fits two apps, or
+   * none, is no app (undefined). The first page to use a name that is not the key is told in the log.
+   */
+  resolve(name: string): string | undefined {
+    if (!this.setting.on) return undefined;
+    if (this.enabled(name)) return name;
+    const word = appWord(name);
+    if (!word) return undefined;
+    const hits = Object.entries(this.setting.apps).filter(([key, conf]) => appWord(key) === word || appWord(trayName(key, conf)) === word).map(([key]) => key);
+    if (hits.length !== 1) return undefined;
+    if (!this.aliased.has(name)) {
+      this.aliased.add(name);
+      this.o.log.info(`${hits[0]}: a page names it "${name}" (the tray's key for it is "${hits[0]}"); taken as the same app, but the page should use the key`);
+    }
+    return hits[0];
   }
 
   /** The menu's Pause timed jobs: the host skips the app's every() and daily() runs while it is checked. */

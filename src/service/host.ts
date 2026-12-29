@@ -908,10 +908,12 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   // CHROME.TRAY: a page of an app the tray shows keeps GET /tray/<app>/events open while its window is (a quick action
   // picked from the menu comes down it) and reports its count with POST /tray/<app> (pwa-kit/service's connectService)
   const trayRoute = async (req: http.IncomingMessage, res: http.ServerResponse, app: string, events: boolean, origin: string | undefined, cors: Record<string, string>) => {
-    if (!NAME.test(app) || !tray.enabled(app)) { sendJson(res, 404, { error: 'No tray for this app' }, cors); return; }
+    // DK.TRAY.EXIT.GONE: a page may name its app by the tray's key or by the app's tray name (Brick Tracker's page says `bricktracker`, its key is `lego-tracker`)
+    const key = NAME.test(app) ? tray.resolve(app) : undefined;
+    if (key === undefined) { sendJson(res, 404, { error: 'No tray for this app' }, cors); return; }
     if (events) {
       if (req.method !== 'GET') { sendJson(res, 405, { error: 'Method not allowed' }, { ...cors, Allow: 'GET' }); return; }
-      tray.connect(app, req, res, cors);
+      tray.connect(key, req, res, cors);
       return;
     }
     if (req.method !== 'POST') { sendJson(res, 405, { error: 'Method not allowed' }, { ...cors, Allow: 'POST' }); return; }
@@ -922,7 +924,7 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
       sendJson(res, (err as { status?: number }).status ?? 400, { error: (err as Error).message }, cors);
       return;
     }
-    const r = tray.report(app, body, origin);
+    const r = tray.report(key, body, origin);
     if ('error' in r) { sendJson(res, 400, r, cors); return; }
     sendJson(res, 200, r, cors);
   };
