@@ -7,7 +7,7 @@ with the orchestrator, `aao docs find <words>`, then `aao docs get <id>#<section
 
 ## Live documents
 
-- [README.md](../README.md) (25k): The desktop pieces the personal apps share, in one library, so each piece is written and fixed once.
+- [README.md](../README.md) (26k): The desktop pieces the personal apps share, in one library, so each piece is written and fixed once.
   - [Parts](../README.md#parts) 610
   - [The store (`desktop-kit/store`)](../README.md#the-store-desktop-kitstore) 530
   - [The Drive mailbox (`desktop-kit/drive`, `desktop-kit/drive/desktop`)](../README.md#the-drive-mailbox-desktop-kitdrive-desktop-kitdrivedesktop) 730
