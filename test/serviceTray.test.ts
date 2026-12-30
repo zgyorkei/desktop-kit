@@ -7,7 +7,7 @@ import {
   CLOSE_PASSES, DEFAULT_MENU, EXIT_WAIT_ID, MAX_ORIGINS, MAX_TITLES, SERVICE_ENTRY_MAX, STATUS_MAX, TRAY_SCRIPT, TRAY_STATE_FILE, UPDATE_ID, WINDOW_TITLE_MAX, addOrigin, appWord, asciiJson, checkEntries, defineService,
   exitEntry, exitWaitEntry,
   loadOpenApp, loadSettings, memoryLogger, parseSettings, powershellPath, readTrayState, removeTrayApp, setTrayApp, setTrayOn,
-  startServiceHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView, updateSettings, type AutostartControl,
+  iconStamp, startServiceHost, trayArgs, trayCount, trayEnv, trayLabel, trayMenu, trayStatusText, trayTip, trayView, updateSettings, type AutostartControl,
   type ServiceContext, type ServiceHost, type ServiceHostOptions, type TrayAppState, type TrayChild, type TrayEntry, type TrayView,
 } from '../src/service/index.ts';
 import { main } from '../src/service/cli.ts';
@@ -1644,6 +1644,118 @@ describe('a page names its app by the tray name (DK.TRAY.EXIT.GONE)', () => {
     expect(host.tray.resolve(APP)).toBeUndefined();
     expect(host.tray.resolve('bricktracker')).toBeUndefined();
     expect((await events(host.port, 'bricktracker')).status).toBe(404);
+  });
+});
+
+// DK.TRAY.ICON-FOLLOWS: the host draws a face once per key and keeps it, so an icon file that Chrome wrote again under the
+// same path (an app installed again) stayed the old picture on the tray until the service restarted. The view now carries the
+// file's stamp (modified time and size), the host's face key has it, and the running tray looks at the file now and then.
+describe('the tray follows an icon file that is written again', () => {
+  /** An icon file in a folder of its own; `write` makes it newer (mtime pushed on, as a rewrite a moment later would be). */
+  function iconFile(name = 'App.ico') {
+    const file = path.join(tempDir(), name);
+    let n = 0;
+    const write = (body: string): void => {
+      writeFileSync(file, body);
+      n += 5;
+      const t = new Date(Date.now() + n * 1000);
+      fs.utimesSync(file, t, t);
+    };
+    write('one');
+    return { file, write };
+  }
+
+  function iconHome(file: string): string {
+    const home = tempDir();
+    setTrayApp(home, APP, { appId: APP_ID, name: 'BrickBudget', icon: file });
+    addOrigin(home, VERCEL);
+    writeFileSync(path.join(home, TRAY_STATE_FILE), JSON.stringify({ apps: { [APP]: { linked: true } } }));
+    return home;
+  }
+
+  it('stamps a file by its modified time and size; none for a file that is not there or not a file', () => {
+    const { file, write } = iconFile();
+    const a = iconStamp(file);
+    expect(a).toMatch(/^\d+-3$/);
+    expect(iconStamp(file)).toBe(a);
+    write('one!');
+    expect(iconStamp(file)).not.toBe(a);
+    expect(iconStamp(path.join(path.dirname(file), 'nope.ico'))).toBeUndefined();
+    expect(iconStamp(path.dirname(file))).toBeUndefined();
+    expect(iconStamp(undefined)).toBeUndefined();
+    expect(iconStamp('')).toBeUndefined();
+  });
+
+  it('has the stamp in the view (not in the pure trayView), and none for an app without an icon file', async () => {
+    const { file } = iconFile();
+    const { host, f } = await startTray(iconHome(file));
+    f.spawned[0].boot();
+    expect(f.spawned[0].last()?.icon).toBe(file);
+    expect(f.spawned[0].last()?.stamp).toBe(iconStamp(file));
+    expect(trayView(APP, { appId: APP_ID, icon: file }, { page: 0, services: {}, pending: 0, actions: [], paused: false, exited: false }, false).stamp).toBeUndefined();
+    host.tray.configure({ on: true, apps: { [APP]: { appId: APP_ID, name: 'BrickBudget' } } });
+    expect(f.spawned[0].last()?.stamp).toBeUndefined();
+  });
+
+  it('sends the icon again when the file is written again, and sends nothing while it is the same', async () => {
+    const { file, write } = iconFile();
+    const f = fakes();
+    await startHost(iconHome(file), { tray: { ...trayOptions(f), iconCheckMs: 20 } });
+    const h = f.spawned[0];
+    h.boot();
+    expect(h.views()).toHaveLength(1);
+    const first = h.last()!.stamp;
+    expect(first).toBeDefined();
+    await wait(120);
+    expect(h.views()).toHaveLength(1);
+    write('a new picture, longer');
+    await until(() => h.views().length === 2, 'the icon to be sent again');
+    expect(h.last()?.stamp).toBe(iconStamp(file));
+    expect(h.last()?.stamp).not.toBe(first);
+    await wait(120);
+    expect(h.views()).toHaveLength(2);
+  });
+
+  it('draws a file that was not there at first once it is, and the tile again when it goes', async () => {
+    const dir = tempDir();
+    const file = path.join(dir, 'Later.ico');
+    const f = fakes();
+    await startHost(iconHome(file), { tray: { ...trayOptions(f), iconCheckMs: 20 } });
+    const h = f.spawned[0];
+    h.boot();
+    expect(h.last()?.stamp).toBeUndefined();
+    writeFileSync(file, 'ico');
+    await until(() => h.last()?.stamp !== undefined, 'the file to be seen');
+    expect(h.last()?.stamp).toBe(iconStamp(file));
+    rmSync(file);
+    await until(() => h.last()?.stamp === undefined, 'the file to be missed');
+    expect(h.last()?.icon).toBe(file);
+  });
+
+  it('looks at the files only while the host is up, and again after a restarted host', async () => {
+    const { file, write } = iconFile();
+    const f = fakes();
+    await startHost(iconHome(file), { tray: { ...trayOptions(f), iconCheckMs: 20 } });
+    const first = f.spawned[0];
+    first.boot();
+    first.exit(1, 'gone');
+    await until(() => f.spawned.length === 2, 'the host to start again');
+    const second = f.spawned[1];
+    write('written while the host was down');
+    await wait(100);
+    expect(second.views()).toHaveLength(0);
+    second.boot();
+    expect(second.views()).toHaveLength(1);
+    expect(second.last()?.stamp).toBe(iconStamp(file));
+    write('written again');
+    await until(() => second.views().length === 2, 'the new file to be drawn');
+    expect(first.views()).toHaveLength(1);
+  });
+
+  it('has the stamp in the host\'s face key, so a face is made again for a new one', () => {
+    expect(TRAY_SCRIPT).toContain("[string]$j.icon + '|' + [string]$j.stamp + '|'");
+    // a picture that is not 32 px is scaled with the smooth mode, and the mode is taken off before the number is drawn
+    expect(TRAY_SCRIPT).toMatch(/\$img\.Width -ne 32.*HighQualityBicubic.*DrawImage\(\$img, 0, 0, 32, 32\); \$g\.InterpolationMode = \[System\.Drawing\.Drawing2D\.InterpolationMode\]::Default/);
   });
 });
 

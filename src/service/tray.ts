@@ -62,6 +62,8 @@ export const PING_MS = 25_000;
 export const TRAY_RESTARTS = 3;
 export const TRAY_STABLE_MS = 10 * 60_000;
 export const TRAY_RESTART_DELAY_MS = 2000;
+/** How often the running tray looks at each icon file again (a stat), to draw one that was rewritten under the same path (DK.TRAY.ICON-FOLLOWS). */
+export const ICON_CHECK_MS = 30_000;
 export const ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
 const TITLE_MAX = 60;
 /** The longest status an app may report (the tooltip shows what fits in TIP_MAX). */
@@ -141,10 +143,27 @@ export interface TrayView {
   label: string;
   visible: boolean;
   icon?: string;
+  /**
+   * The icon file's modified time and size (iconStamp), when the file is there. The host draws a face once per key and keeps
+   * it, so a file rewritten under the same path (Chrome writes its app's .ico again when the app is installed again) is
+   * drawn again only because this changed (DK.TRAY.ICON-FOLLOWS).
+   */
+  stamp?: string;
   color?: string;
   /** The letter on the tile drawn when there is no icon file. */
   letter: string;
   menu: TrayMenuItem[];
+}
+
+/** The file's modified time (ms) and size as one word, to tell a file that was written again; undefined when it is not there. */
+export function iconStamp(file: string | undefined): string | undefined {
+  if (!file) return undefined;
+  try {
+    const st = fs.statSync(file);
+    return st.isFile() ? `${Math.floor(st.mtimeMs)}-${st.size}` : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export const emptyTrayState = (): TrayAppState => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, exited: false });
@@ -376,8 +395,9 @@ export function clearExitedInFile(home: string, app: string): boolean {
  * The host's fixed script, one line (stdin's -Command - runs it as it reads it), single quotes only. It answers `ready`
  * once its own reader holds stdin, so the next line (the start: the service's pid) is not taken as a command; a Forms
  * timer polls the next line, so the message loop never blocks. The face (the app's icon or a letter tile, with the red
- * number) is a 32 px bitmap made into an icon by GetHicon, kept per app and label (a few at most), so no handle is made
- * twice. A taskbar window that changes (Explorer started again) has every shown icon added again.
+ * number) is a 32 px bitmap made into an icon by GetHicon, kept per app, label and icon file stamp (a few at most), so no
+ * handle is made twice; an icon file written again has a new stamp, so it is drawn again (DK.TRAY.ICON-FOLLOWS; a picture
+ * of another size than 32 px is scaled down with bicubic smoothing). A taskbar window that changes (Explorer started again) has every shown icon added again.
  */
 export const TRAY_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
@@ -390,7 +410,7 @@ export const TRAY_SCRIPT = [
   'function Hex($v, $d) { if (-not $v) { return $d }; try { return [System.Drawing.ColorTranslator]::FromHtml([string]$v) } catch { return $d } }',
   'function Pill($g, $b, $x, $y, $w, $h) { $g.FillEllipse($b, [float]$x, [float]$y, [float]$h, [float]$h); $g.FillEllipse($b, [float]($x + $w - $h), [float]$y, [float]$h, [float]$h); if ($w -gt $h) { $g.FillRectangle($b, [float]($x + $h / 2), [float]$y, [float]($w - $h), [float]$h) } }',
   'function Center($g, $t, $f, $b, $x, $y, $w, $h) { $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = [System.Drawing.StringAlignment]::Center; $sf.LineAlignment = [System.Drawing.StringAlignment]::Center; $g.DrawString([string]$t, $f, $b, (New-Object System.Drawing.RectangleF([float]$x, [float]$y, [float]$w, [float]$h)), $sf); $sf.Dispose() }',
-  "function Face($j) { $k = [string]$j.app + '|' + [string]$j.label + '|' + [string]$j.icon + '|' + [string]$j.color + '|' + [string]$j.letter; if ($s.faces.ContainsKey($k)) { return $s.faces[$k] }; $b = New-Object System.Drawing.Bitmap(32, 32); $g = [System.Drawing.Graphics]::FromImage($b); $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias; $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias; $done = $false; if ($j.icon) { try { $p = [string]$j.icon; if ($p.ToLower().EndsWith('.ico')) { $ico = New-Object System.Drawing.Icon($p, 32, 32); $img = $ico.ToBitmap(); $ico.Dispose() } else { $img = [System.Drawing.Image]::FromFile($p) }; $g.DrawImage($img, 0, 0, 32, 32); $img.Dispose(); $done = $true } catch { } }; if (-not $done) { $tb = New-Object System.Drawing.SolidBrush((Hex $j.color ([System.Drawing.Color]::FromArgb(58, 90, 64)))); Pill $g $tb 1 1 30 30; $tb.Dispose(); $f = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); Center $g $j.letter $f ([System.Drawing.Brushes]::White) 0 1 32 32; $f.Dispose() }; if ($j.label) { $f = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); $tw = [int][Math]::Ceiling($g.MeasureString([string]$j.label, $f, 64, [System.Drawing.StringFormat]::GenericTypographic).Width); $w = [Math]::Min(32, [Math]::Max(19, $tw + 8)); $x = 32 - $w; Pill $g ([System.Drawing.Brushes]::White) $x 0 $w 19; $red = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(232, 17, 35)); Pill $g $red ($x + 1) 1 ($w - 2) 17; $red.Dispose(); Center $g $j.label $f ([System.Drawing.Brushes]::White) $x 0 $w 19; $f.Dispose() }; $g.Dispose(); $ic = [System.Drawing.Icon]::FromHandle($b.GetHicon()); $b.Dispose(); $s.faces[$k] = $ic; return $ic }",
+  "function Face($j) { $k = [string]$j.app + '|' + [string]$j.label + '|' + [string]$j.icon + '|' + [string]$j.stamp + '|' + [string]$j.color + '|' + [string]$j.letter; if ($s.faces.ContainsKey($k)) { return $s.faces[$k] }; $b = New-Object System.Drawing.Bitmap(32, 32); $g = [System.Drawing.Graphics]::FromImage($b); $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias; $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias; $done = $false; if ($j.icon) { try { $p = [string]$j.icon; if ($p.ToLower().EndsWith('.ico')) { $ico = New-Object System.Drawing.Icon($p, 32, 32); $img = $ico.ToBitmap(); $ico.Dispose() } else { $img = [System.Drawing.Image]::FromFile($p) }; if ($img.Width -ne 32 -or $img.Height -ne 32) { $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality }; $g.DrawImage($img, 0, 0, 32, 32); $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Default; $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Default; $img.Dispose(); $done = $true } catch { } }; if (-not $done) { $tb = New-Object System.Drawing.SolidBrush((Hex $j.color ([System.Drawing.Color]::FromArgb(58, 90, 64)))); Pill $g $tb 1 1 30 30; $tb.Dispose(); $f = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); Center $g $j.letter $f ([System.Drawing.Brushes]::White) 0 1 32 32; $f.Dispose() }; if ($j.label) { $f = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); $tw = [int][Math]::Ceiling($g.MeasureString([string]$j.label, $f, 64, [System.Drawing.StringFormat]::GenericTypographic).Width); $w = [Math]::Min(32, [Math]::Max(19, $tw + 8)); $x = 32 - $w; Pill $g ([System.Drawing.Brushes]::White) $x 0 $w 19; $red = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(232, 17, 35)); Pill $g $red ($x + 1) 1 ($w - 2) 17; $red.Dispose(); Center $g $j.label $f ([System.Drawing.Brushes]::White) $x 0 $w 19; $f.Dispose() }; $g.Dispose(); $ic = [System.Drawing.Icon]::FromHandle($b.GetHicon()); $b.Dispose(); $s.faces[$k] = $ic; return $ic }",
   "function SetMenu($e, $a, $items) { $old = $e.ni.ContextMenuStrip; $m = New-Object System.Windows.Forms.ContextMenuStrip; foreach ($it in @($items)) { if ($it.sep) { [void]$m.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); continue }; $i = New-Object System.Windows.Forms.ToolStripMenuItem([string]$it.text); $i.Tag = $a + '|' + [string]$it.id; if ($it.bold) { $i.Font = New-Object System.Drawing.Font($i.Font, [System.Drawing.FontStyle]::Bold) }; if ($it.disabled) { $i.Enabled = $false }; if ($it.checked) { $i.Checked = $true }; $i.Add_Click({ param($o, $ev) $t = [string]$o.Tag; $n = $t.IndexOf('|'); Send @{ app = $t.Substring(0, $n); click = $t.Substring($n + 1) } }); [void]$m.Items.Add($i) }; $e.ni.ContextMenuStrip = $m; if ($old) { $old.Dispose() } }",
   "function SetIcon($j) { $a = [string]$j.app; $e = $s.icons[$a]; if (-not $e) { $ni = New-Object System.Windows.Forms.NotifyIcon; $ni.Tag = $a; $ni.Add_MouseClick({ param($o, $ev) if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Send @{ app = [string]$o.Tag; click = 'open' } } }); $e = @{ ni = $ni; menu = '' }; $s.icons[$a] = $e }; $e.ni.Icon = (Face $j); $e.ni.Text = [string]$j.tip; $mk = ConvertTo-Json -InputObject @($j.menu) -Compress -Depth 4; if ($mk -ne $e.menu) { SetMenu $e $a $j.menu; $e.menu = $mk }; $e.ni.Visible = [bool]$j.visible }",
   'function DropIcon($a) { $e = $s.icons[$a]; if ($e) { $e.ni.Visible = $false; $e.ni.Dispose(); $s.icons.Remove($a) } }',
@@ -523,6 +543,8 @@ export interface TrayOptions {
   /** The process the host watches (it ends when that one is gone); default process.pid. */
   pid?: number;
   restartDelayMs?: number;
+  /** How often the tray looks at each icon file for a change (default ICON_CHECK_MS). */
+  iconCheckMs?: number;
   /**
    * The menu's Start with Windows: the service's start at sign-in (the host's own, `ServiceContext.tray.autostart`); the
    * host passes it. Default (a Tray built alone): the service's Startup shortcut, read only for a menu that has the entry.
@@ -598,6 +620,8 @@ export class Tray {
   private restarts = 0;
   private startedAt = 0;
   private restartTimer?: NodeJS.Timeout;
+  /** While the host is up: the look at each icon file again (a rewritten file is drawn again; DK.TRAY.ICON-FOLLOWS). */
+  private iconTimer?: NodeJS.Timeout;
   private gaveUp = false;
   private stopped = false;
   private warnedPlatform = false;
@@ -924,7 +948,9 @@ export class Tray {
       if (b.entries.length) entries[service] = b.entries;
       if (b.status) statuses.push(b.status);
     }
-    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join('; ') || undefined, s.menu?.includes('autostart') ? this.autostartIsOn() : false, this.update);
+    const v = trayView(app, conf, s, this.hidden.has(app), entries, statuses.join('; ') || undefined, s.menu?.includes('autostart') ? this.autostartIsOn() : false, this.update);
+    const stamp = iconStamp(conf.icon);
+    return stamp ? { ...v, stamp } : v;
   }
 
   async stop(): Promise<void> {
@@ -1204,7 +1230,7 @@ export class Tray {
     let m: Record<string, unknown>;
     try { m = JSON.parse(l) as Record<string, unknown>; } catch { return; }
     if (typeof m !== 'object' || m === null) return;
-    if (m.up === true) { this.up = true; this.o.log.info('the tray is up'); this.renderAll(); return; }
+    if (m.up === true) { this.up = true; this.o.log.info('the tray is up'); this.renderAll(); this.watchIcons(); return; }
     if (typeof m.click === 'string' && typeof m.app === 'string') {
       this.click(m.app, m.click).catch((err) => { this.o.log.error('a tray click failed', err); });
       return;
@@ -1221,6 +1247,7 @@ export class Tray {
     if (child !== this.child) return;
     this.child = undefined;
     this.up = false;
+    this.unwatchIcons();
     this.sent.clear();
     if (!this.shouldRun()) return;
     if (Date.now() - this.startedAt > TRAY_STABLE_MS) this.restarts = 0;
@@ -1239,9 +1266,25 @@ export class Tray {
     const child = this.child;
     this.child = undefined;
     this.up = false;
+    this.unwatchIcons();
     this.sent.clear();
     if (!child) return;
     try { child.write(asciiJson({ exit: true })); child.end(); } catch { /* already gone */ }
+  }
+
+  /**
+   * DK.TRAY.ICON-FOLLOWS: while the host is up, each icon file is looked at again every ICON_CHECK_MS. A change (the stamp in
+   * the view) sends the app's icon again, and the host draws it afresh; nothing is sent while nothing changed (render's line
+   * is the same). The timer never keeps the service's process alive.
+   */
+  private watchIcons(): void {
+    this.unwatchIcons();
+    this.iconTimer = setInterval(() => { if (this.up) this.renderAll(); }, this.o.iconCheckMs ?? ICON_CHECK_MS);
+    this.iconTimer.unref();
+  }
+
+  private unwatchIcons(): void {
+    if (this.iconTimer) { clearInterval(this.iconTimer); this.iconTimer = undefined; }
   }
 
   private async launch(app: string, conf: TrayApp, extraArgs?: string[]): Promise<void> {

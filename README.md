@@ -1040,7 +1040,23 @@ node bin/desktop-kit-service.mjs tray app brickbudget <chrome app id> --name Bri
 `--icon` takes an `.ico` or `.png` file for the icon (without one, a tile with the name's first letter) and `--color`
 the tile's colour (`#rrggbb`). `tray status` shows the switch, the apps and their counts; `tray app-remove <app>`
 takes an app off; `tray unexit <app>` brings an exited app back (Exit, below). When desktop-kit cannot import `pwa-kit/browser` itself, `tray pwa-kit <folder>` names a built
-pwa-kit's folder (`none` clears it). The setting, in `settings.json`:
+pwa-kit's folder (`none` clears it).
+
+The tray should show the picture of the Chrome app on the PC, so name the `.ico` Chrome wrote for the app when it was
+installed (`%LOCALAPPDATA%\Google\Chrome\User Data\Default\Web Applications\_crx_<chrome app id>\<name>.ico`, 8 to 256
+px, so the 32 px face is not scaled down from a big picture), not a copy of the app's PNG:
+
+```powershell
+node bin/desktop-kit-service.mjs tray app smakmal <chrome app id> --name SmakMål --icon "<that .ico>"
+```
+
+The running service takes the change at once (no restart). It also follows the file (DK.TRAY.ICON-FOLLOWS): the host
+draws a face once and keeps it, so each view carries the icon file's modified time and size (`stamp`), part of the host's
+face key, and the service looks at each file every 30 s while the host is up. Chrome writes the `.ico` again when the app
+is installed again (a new icon, or "uninstall and install"), and the next look sends the icon again and the host draws
+it afresh; before this the old face stayed on the tray until the service restarted. A file that was not there at first is
+drawn once it is, and the letter tile comes back if it goes. A picture of another size than 32 px is scaled down with
+bicubic smoothing. The setting, in `settings.json`:
 
 ```json
 "tray": {
