@@ -406,6 +406,8 @@ declare function localDay(at: Date): string;
 declare function dueDay(now: Date, at: string, lastDay: string | undefined): string | null;
 
 declare const TRAY_STATE_FILE = "tray.json";
+/** How often the running tray looks at each icon file again (a stat), to draw one that was rewritten under the same path (DK.TRAY.ICON-FOLLOWS). */
+declare const ICON_CHECK_MS = 30000;
 /** The longest status an app may report (the tooltip shows what fits in TIP_MAX). */
 declare const STATUS_MAX = 120;
 declare const MENU_MAX = 16;
@@ -482,11 +484,19 @@ interface TrayView {
     label: string;
     visible: boolean;
     icon?: string;
+    /**
+     * The icon file's modified time and size (iconStamp), when the file is there. The host draws a face once per key and keeps
+     * it, so a file rewritten under the same path (Chrome writes its app's .ico again when the app is installed again) is
+     * drawn again only because this changed (DK.TRAY.ICON-FOLLOWS).
+     */
+    stamp?: string;
     color?: string;
     /** The letter on the tile drawn when there is no icon file. */
     letter: string;
     menu: TrayMenuItem[];
 }
+/** The file's modified time (ms) and size as one word, to tell a file that was written again; undefined when it is not there. */
+declare function iconStamp(file: string | undefined): string | undefined;
 /** The app's count: the page's own plus every service's share. */
 declare const trayCount: (s: TrayAppState) => number;
 declare const trayLabel: (count: number) => string;
@@ -552,8 +562,9 @@ declare function clearExitedInFile(home: string, app: string): boolean;
  * The host's fixed script, one line (stdin's -Command - runs it as it reads it), single quotes only. It answers `ready`
  * once its own reader holds stdin, so the next line (the start: the service's pid) is not taken as a command; a Forms
  * timer polls the next line, so the message loop never blocks. The face (the app's icon or a letter tile, with the red
- * number) is a 32 px bitmap made into an icon by GetHicon, kept per app and label (a few at most), so no handle is made
- * twice. A taskbar window that changes (Explorer started again) has every shown icon added again.
+ * number) is a 32 px bitmap made into an icon by GetHicon, kept per app, label and icon file stamp (a few at most), so no
+ * handle is made twice; an icon file written again has a new stamp, so it is drawn again (DK.TRAY.ICON-FOLLOWS; a picture
+ * of another size than 32 px is scaled down with bicubic smoothing). A taskbar window that changes (Explorer started again) has every shown icon added again.
  */
 declare const TRAY_SCRIPT: string;
 /** Windows' own signed PowerShell 5.1, never one found on the PATH. */
@@ -599,6 +610,8 @@ interface TrayOptions {
     /** The process the host watches (it ends when that one is gone); default process.pid. */
     pid?: number;
     restartDelayMs?: number;
+    /** How often the tray looks at each icon file for a change (default ICON_CHECK_MS). */
+    iconCheckMs?: number;
     /**
      * The menu's Start with Windows: the service's start at sign-in (the host's own, `ServiceContext.tray.autostart`); the
      * host passes it. Default (a Tray built alone): the service's Startup shortcut, read only for a menu that has the entry.
@@ -661,6 +674,8 @@ declare class Tray {
     private restarts;
     private startedAt;
     private restartTimer?;
+    /** While the host is up: the look at each icon file again (a rewritten file is drawn again; DK.TRAY.ICON-FOLLOWS). */
+    private iconTimer?;
     private gaveUp;
     private stopped;
     private warnedPlatform;
@@ -799,6 +814,13 @@ declare class Tray {
     private line;
     private hostEnded;
     private endHost;
+    /**
+     * DK.TRAY.ICON-FOLLOWS: while the host is up, each icon file is looked at again every ICON_CHECK_MS. A change (the stamp in
+     * the view) sends the app's icon again, and the host draws it afresh; nothing is sent while nothing changed (render's line
+     * is the same). The timer never keeps the service's process alive.
+     */
+    private watchIcons;
+    private unwatchIcons;
     private launch;
 }
 
@@ -998,5 +1020,5 @@ declare function startServiceHost(o?: ServiceHostOptions): Promise<ServiceHost>;
 /** The control file a running host wrote (for the CLI), or null. */
 declare function readControl(home: string): ControlInfo | null;
 
-export { CLOSE_DELAY_MS as C, DAILY_MAX_ATTEMPTS as D, EXIT_ID as E, MAX_TITLES as G, MENU_MAX as I, MENU_TOKEN as J, MIN_RETRY_MS as K, MAX_ORIGINS as M, PROJECT_ID as P, SERVICE_ENTRY_MAX as Q, SETTINGS_FILE as T, STATUS_MAX as U, setLeaseApp as a$, TRAY_SCRIPT as a1, TRAY_STATE_FILE as a2, Tray as a3, exitWaitEntry as aA, failClosed as aB, fileLogger as aC, gitRootOf as aD, isFirestoreLease as aE, isOn as aF, leaseFromSetting as aG, loadOpenApp as aH, loadSettings as aI, localDay as aJ, memoryLogger as aK, noLease as aL, parseSettings as aM, powershellPath as aN, publicMessage as aO, readControl as aP, readTrayState as aQ, redact as aR, registerService as aS, removeLeaseApp as aT, removeOrigin as aU, removeTrayApp as aV, retryAtOf as aW, retryDelayMs as aX, saveSettings as aY, serviceHome as aZ, setFirestoreLease as a_, UPDATE_ID as ai, WINDOW_TITLE_MAX as aj, addOrigin as ak, appWord as al, asciiJson as am, assertDefinition as an, assertOutsideRepository as ao, checkEntries as ap, clearExitedInFile as aq, codeInfo as ar, commitOf as as, defaultSettings as at, defineService as au, definitionOf as av, describeCode as aw, dueDay as ax, endOfDay as ay, exitEntry as az, setLeasePreferred as b0, setServiceOn as b1, setTrayApp as b2, setTrayOn as b3, setTrayPwaKit as b4, settingsFile as b5, soloLease as b6, spawnTrayHost as b7, stampKit as b8, stampModule as b9, startServiceHost as ba, trayAppProblem as bb, trayArgs as bc, trayCount as bd, trayEnv as be, trayLabel as bf, trayMenu as bg, trayStatusText as bh, trayTip as bi, trayView as bj, unregisterService as bk, updateEntry as bl, updateSettings as bm, updateTip as bn, APP_ID as f, CLOSE_PASSES as g, CLOSE_RETRY_MS as h, CONTROL_HEADER as i, DAILY_RETRY_BACKOFF_MS as o, DATABASE_ID as p, DEFAULT_MENU as q, DEFAULT_PORT as r, EXIT_WAIT_ID as s };
-export type { ServiceState as $, ApiHandler as A, LeaseState as B, FirestoreLeaseSetting as F, Health as H, Lease as L, RetryAt as N, RunningService as O, RestartState as R, ServiceHostOptions as S, ServiceDefinition as V, ServiceEntry as W, ServiceHost as X, ServiceHttpHandler as Y, ServiceKind as Z, ServiceSettings as _, LeaseContext as a, ServiceTray as a0, TrayAction as a4, TrayApp as a5, TrayAppState as a6, TrayAppStatus as a7, TrayChild as a8, TrayEntry as a9, TrayLauncher as aa, TrayMenuItem as ab, TrayOptions as ac, TrayReport as ad, TraySetting as ae, TraySpawn as af, TrayUpdate as ag, TrayView as ah, LeaseHolder as b, Logger as c, ServiceContext as d, AutostartControl as e, ClaimOptions as j, CodeInfo as k, CodeStamp as l, ControlInfo as m, CreateLease as n, FileLoggerOptions as t, FirestoreLeaseApp as u, HealthCode as v, HealthLease as w, HealthService as x, LeaseRole as y, LeaseSetting as z };
+export { CLOSE_DELAY_MS as C, DAILY_MAX_ATTEMPTS as D, EXIT_ID as E, MAX_TITLES as G, ICON_CHECK_MS as I, MENU_MAX as J, MENU_TOKEN as K, MAX_ORIGINS as M, MIN_RETRY_MS as N, PROJECT_ID as P, SERVICE_ENTRY_MAX as T, SETTINGS_FILE as U, STATUS_MAX as V, serviceHome as a$, TRAY_SCRIPT as a2, TRAY_STATE_FILE as a3, Tray as a4, exitEntry as aA, exitWaitEntry as aB, failClosed as aC, fileLogger as aD, gitRootOf as aE, iconStamp as aF, isFirestoreLease as aG, isOn as aH, leaseFromSetting as aI, loadOpenApp as aJ, loadSettings as aK, localDay as aL, memoryLogger as aM, noLease as aN, parseSettings as aO, powershellPath as aP, publicMessage as aQ, readControl as aR, readTrayState as aS, redact as aT, registerService as aU, removeLeaseApp as aV, removeOrigin as aW, removeTrayApp as aX, retryAtOf as aY, retryDelayMs as aZ, saveSettings as a_, UPDATE_ID as aj, WINDOW_TITLE_MAX as ak, addOrigin as al, appWord as am, asciiJson as an, assertDefinition as ao, assertOutsideRepository as ap, checkEntries as aq, clearExitedInFile as ar, codeInfo as as, commitOf as at, defaultSettings as au, defineService as av, definitionOf as aw, describeCode as ax, dueDay as ay, endOfDay as az, setFirestoreLease as b0, setLeaseApp as b1, setLeasePreferred as b2, setServiceOn as b3, setTrayApp as b4, setTrayOn as b5, setTrayPwaKit as b6, settingsFile as b7, soloLease as b8, spawnTrayHost as b9, stampKit as ba, stampModule as bb, startServiceHost as bc, trayAppProblem as bd, trayArgs as be, trayCount as bf, trayEnv as bg, trayLabel as bh, trayMenu as bi, trayStatusText as bj, trayTip as bk, trayView as bl, unregisterService as bm, updateEntry as bn, updateSettings as bo, updateTip as bp, APP_ID as f, CLOSE_PASSES as g, CLOSE_RETRY_MS as h, CONTROL_HEADER as i, DAILY_RETRY_BACKOFF_MS as o, DATABASE_ID as p, DEFAULT_MENU as q, DEFAULT_PORT as r, EXIT_WAIT_ID as s };
+export type { ServiceSettings as $, ApiHandler as A, LeaseState as B, FirestoreLeaseSetting as F, Health as H, Lease as L, RetryAt as O, RunningService as Q, RestartState as R, ServiceHostOptions as S, ServiceDefinition as W, ServiceEntry as X, ServiceHost as Y, ServiceHttpHandler as Z, ServiceKind as _, LeaseContext as a, ServiceState as a0, ServiceTray as a1, TrayAction as a5, TrayApp as a6, TrayAppState as a7, TrayAppStatus as a8, TrayChild as a9, TrayEntry as aa, TrayLauncher as ab, TrayMenuItem as ac, TrayOptions as ad, TrayReport as ae, TraySetting as af, TraySpawn as ag, TrayUpdate as ah, TrayView as ai, LeaseHolder as b, Logger as c, ServiceContext as d, AutostartControl as e, ClaimOptions as j, CodeInfo as k, CodeStamp as l, ControlInfo as m, CreateLease as n, FileLoggerOptions as t, FirestoreLeaseApp as u, HealthCode as v, HealthLease as w, HealthService as x, LeaseRole as y, LeaseSetting as z };

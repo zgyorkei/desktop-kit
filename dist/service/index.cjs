@@ -54,6 +54,7 @@ __export(service_exports, {
   EXIT_WAIT_ID: () => EXIT_WAIT_ID,
   FIRESTORE_URL: () => FIRESTORE_URL,
   HAND_BACK_TIMEOUT_MS: () => HAND_BACK_TIMEOUT_MS,
+  ICON_CHECK_MS: () => ICON_CHECK_MS,
   LEASE_MARGIN_MS: () => LEASE_MARGIN_MS,
   LEASE_RENEW_MS: () => LEASE_RENEW_MS,
   LEASE_RETRY_MS: () => LEASE_RETRY_MS,
@@ -116,6 +117,7 @@ __export(service_exports, {
   gitRootOf: () => gitRootOf,
   hostAllowed: () => hostAllowed,
   hostAutostart: () => hostAutostart,
+  iconStamp: () => iconStamp,
   isFirestoreLease: () => isFirestoreLease,
   isLoopbackOrigin: () => isLoopbackOrigin,
   isOn: () => isOn,
@@ -1639,6 +1641,7 @@ var PING_MS = 25e3;
 var TRAY_RESTARTS = 3;
 var TRAY_STABLE_MS = 10 * 6e4;
 var TRAY_RESTART_DELAY_MS = 2e3;
+var ICON_CHECK_MS = 3e4;
 var ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
 var TITLE_MAX = 60;
 var STATUS_MAX = 120;
@@ -1654,6 +1657,15 @@ var EXIT_DONE_DELAY_MS = 500;
 var MAX_ORIGINS = 4;
 var MAX_TITLES = 4;
 var WINDOW_TITLE_MAX = 80;
+function iconStamp(file) {
+  if (!file) return void 0;
+  try {
+    const st = import_node_fs6.default.statSync(file);
+    return st.isFile() ? `${Math.floor(st.mtimeMs)}-${st.size}` : void 0;
+  } catch {
+    return void 0;
+  }
+}
 var emptyTrayState = () => ({ page: 0, services: {}, pending: 0, actions: [], paused: false, exited: false });
 var whole = (n) => typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 var trayCount = (s) => whole(s.page) + Object.values(s.services).reduce((a, n) => a + whole(n), 0);
@@ -1821,7 +1833,7 @@ var TRAY_SCRIPT = [
   "function Hex($v, $d) { if (-not $v) { return $d }; try { return [System.Drawing.ColorTranslator]::FromHtml([string]$v) } catch { return $d } }",
   "function Pill($g, $b, $x, $y, $w, $h) { $g.FillEllipse($b, [float]$x, [float]$y, [float]$h, [float]$h); $g.FillEllipse($b, [float]($x + $w - $h), [float]$y, [float]$h, [float]$h); if ($w -gt $h) { $g.FillRectangle($b, [float]($x + $h / 2), [float]$y, [float]($w - $h), [float]$h) } }",
   "function Center($g, $t, $f, $b, $x, $y, $w, $h) { $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = [System.Drawing.StringAlignment]::Center; $sf.LineAlignment = [System.Drawing.StringAlignment]::Center; $g.DrawString([string]$t, $f, $b, (New-Object System.Drawing.RectangleF([float]$x, [float]$y, [float]$w, [float]$h)), $sf); $sf.Dispose() }",
-  "function Face($j) { $k = [string]$j.app + '|' + [string]$j.label + '|' + [string]$j.icon + '|' + [string]$j.color + '|' + [string]$j.letter; if ($s.faces.ContainsKey($k)) { return $s.faces[$k] }; $b = New-Object System.Drawing.Bitmap(32, 32); $g = [System.Drawing.Graphics]::FromImage($b); $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias; $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias; $done = $false; if ($j.icon) { try { $p = [string]$j.icon; if ($p.ToLower().EndsWith('.ico')) { $ico = New-Object System.Drawing.Icon($p, 32, 32); $img = $ico.ToBitmap(); $ico.Dispose() } else { $img = [System.Drawing.Image]::FromFile($p) }; $g.DrawImage($img, 0, 0, 32, 32); $img.Dispose(); $done = $true } catch { } }; if (-not $done) { $tb = New-Object System.Drawing.SolidBrush((Hex $j.color ([System.Drawing.Color]::FromArgb(58, 90, 64)))); Pill $g $tb 1 1 30 30; $tb.Dispose(); $f = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); Center $g $j.letter $f ([System.Drawing.Brushes]::White) 0 1 32 32; $f.Dispose() }; if ($j.label) { $f = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); $tw = [int][Math]::Ceiling($g.MeasureString([string]$j.label, $f, 64, [System.Drawing.StringFormat]::GenericTypographic).Width); $w = [Math]::Min(32, [Math]::Max(19, $tw + 8)); $x = 32 - $w; Pill $g ([System.Drawing.Brushes]::White) $x 0 $w 19; $red = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(232, 17, 35)); Pill $g $red ($x + 1) 1 ($w - 2) 17; $red.Dispose(); Center $g $j.label $f ([System.Drawing.Brushes]::White) $x 0 $w 19; $f.Dispose() }; $g.Dispose(); $ic = [System.Drawing.Icon]::FromHandle($b.GetHicon()); $b.Dispose(); $s.faces[$k] = $ic; return $ic }",
+  "function Face($j) { $k = [string]$j.app + '|' + [string]$j.label + '|' + [string]$j.icon + '|' + [string]$j.stamp + '|' + [string]$j.color + '|' + [string]$j.letter; if ($s.faces.ContainsKey($k)) { return $s.faces[$k] }; $b = New-Object System.Drawing.Bitmap(32, 32); $g = [System.Drawing.Graphics]::FromImage($b); $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias; $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias; $done = $false; if ($j.icon) { try { $p = [string]$j.icon; if ($p.ToLower().EndsWith('.ico')) { $ico = New-Object System.Drawing.Icon($p, 32, 32); $img = $ico.ToBitmap(); $ico.Dispose() } else { $img = [System.Drawing.Image]::FromFile($p) }; if ($img.Width -ne 32 -or $img.Height -ne 32) { $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality }; $g.DrawImage($img, 0, 0, 32, 32); $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Default; $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Default; $img.Dispose(); $done = $true } catch { } }; if (-not $done) { $tb = New-Object System.Drawing.SolidBrush((Hex $j.color ([System.Drawing.Color]::FromArgb(58, 90, 64)))); Pill $g $tb 1 1 30 30; $tb.Dispose(); $f = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); Center $g $j.letter $f ([System.Drawing.Brushes]::White) 0 1 32 32; $f.Dispose() }; if ($j.label) { $f = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel); $tw = [int][Math]::Ceiling($g.MeasureString([string]$j.label, $f, 64, [System.Drawing.StringFormat]::GenericTypographic).Width); $w = [Math]::Min(32, [Math]::Max(19, $tw + 8)); $x = 32 - $w; Pill $g ([System.Drawing.Brushes]::White) $x 0 $w 19; $red = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(232, 17, 35)); Pill $g $red ($x + 1) 1 ($w - 2) 17; $red.Dispose(); Center $g $j.label $f ([System.Drawing.Brushes]::White) $x 0 $w 19; $f.Dispose() }; $g.Dispose(); $ic = [System.Drawing.Icon]::FromHandle($b.GetHicon()); $b.Dispose(); $s.faces[$k] = $ic; return $ic }",
   "function SetMenu($e, $a, $items) { $old = $e.ni.ContextMenuStrip; $m = New-Object System.Windows.Forms.ContextMenuStrip; foreach ($it in @($items)) { if ($it.sep) { [void]$m.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); continue }; $i = New-Object System.Windows.Forms.ToolStripMenuItem([string]$it.text); $i.Tag = $a + '|' + [string]$it.id; if ($it.bold) { $i.Font = New-Object System.Drawing.Font($i.Font, [System.Drawing.FontStyle]::Bold) }; if ($it.disabled) { $i.Enabled = $false }; if ($it.checked) { $i.Checked = $true }; $i.Add_Click({ param($o, $ev) $t = [string]$o.Tag; $n = $t.IndexOf('|'); Send @{ app = $t.Substring(0, $n); click = $t.Substring($n + 1) } }); [void]$m.Items.Add($i) }; $e.ni.ContextMenuStrip = $m; if ($old) { $old.Dispose() } }",
   "function SetIcon($j) { $a = [string]$j.app; $e = $s.icons[$a]; if (-not $e) { $ni = New-Object System.Windows.Forms.NotifyIcon; $ni.Tag = $a; $ni.Add_MouseClick({ param($o, $ev) if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Send @{ app = [string]$o.Tag; click = 'open' } } }); $e = @{ ni = $ni; menu = '' }; $s.icons[$a] = $e }; $e.ni.Icon = (Face $j); $e.ni.Text = [string]$j.tip; $mk = ConvertTo-Json -InputObject @($j.menu) -Compress -Depth 4; if ($mk -ne $e.menu) { SetMenu $e $a $j.menu; $e.menu = $mk }; $e.ni.Visible = [bool]$j.visible }",
   "function DropIcon($a) { $e = $s.icons[$a]; if ($e) { $e.ni.Visible = $false; $e.ni.Dispose(); $s.icons.Remove($a) } }",
@@ -1992,6 +2004,8 @@ var Tray = class {
   restarts = 0;
   startedAt = 0;
   restartTimer;
+  /** While the host is up: the look at each icon file again (a rewritten file is drawn again; DK.TRAY.ICON-FOLLOWS). */
+  iconTimer;
   gaveUp = false;
   stopped = false;
   warnedPlatform = false;
@@ -2328,7 +2342,9 @@ var Tray = class {
       if (b.entries.length) entries[service] = b.entries;
       if (b.status) statuses.push(b.status);
     }
-    return trayView(app, conf, s, this.hidden.has(app), entries, statuses.join("; ") || void 0, s.menu?.includes("autostart") ? this.autostartIsOn() : false, this.update);
+    const v = trayView(app, conf, s, this.hidden.has(app), entries, statuses.join("; ") || void 0, s.menu?.includes("autostart") ? this.autostartIsOn() : false, this.update);
+    const stamp2 = iconStamp(conf.icon);
+    return stamp2 ? { ...v, stamp: stamp2 } : v;
   }
   async stop() {
     this.stopped = true;
@@ -2622,6 +2638,7 @@ data: ${JSON.stringify(data)}
       this.up = true;
       this.o.log.info("the tray is up");
       this.renderAll();
+      this.watchIcons();
       return;
     }
     if (typeof m.click === "string" && typeof m.app === "string") {
@@ -2644,6 +2661,7 @@ data: ${JSON.stringify(data)}
     if (child !== this.child) return;
     this.child = void 0;
     this.up = false;
+    this.unwatchIcons();
     this.sent.clear();
     if (!this.shouldRun()) return;
     if (Date.now() - this.startedAt > TRAY_STABLE_MS) this.restarts = 0;
@@ -2666,12 +2684,31 @@ data: ${JSON.stringify(data)}
     const child = this.child;
     this.child = void 0;
     this.up = false;
+    this.unwatchIcons();
     this.sent.clear();
     if (!child) return;
     try {
       child.write(asciiJson({ exit: true }));
       child.end();
     } catch {
+    }
+  }
+  /**
+   * DK.TRAY.ICON-FOLLOWS: while the host is up, each icon file is looked at again every ICON_CHECK_MS. A change (the stamp in
+   * the view) sends the app's icon again, and the host draws it afresh; nothing is sent while nothing changed (render's line
+   * is the same). The timer never keeps the service's process alive.
+   */
+  watchIcons() {
+    this.unwatchIcons();
+    this.iconTimer = setInterval(() => {
+      if (this.up) this.renderAll();
+    }, this.o.iconCheckMs ?? ICON_CHECK_MS);
+    this.iconTimer.unref();
+  }
+  unwatchIcons() {
+    if (this.iconTimer) {
+      clearInterval(this.iconTimer);
+      this.iconTimer = void 0;
     }
   }
   async launch(app, conf, extraArgs) {
@@ -4612,6 +4649,7 @@ function startServiceBackup(ctx, o) {
   EXIT_WAIT_ID,
   FIRESTORE_URL,
   HAND_BACK_TIMEOUT_MS,
+  ICON_CHECK_MS,
   LEASE_MARGIN_MS,
   LEASE_RENEW_MS,
   LEASE_RETRY_MS,
@@ -4674,6 +4712,7 @@ function startServiceBackup(ctx, o) {
   gitRootOf,
   hostAllowed,
   hostAutostart,
+  iconStamp,
   isFirestoreLease,
   isLoopbackOrigin,
   isOn,
