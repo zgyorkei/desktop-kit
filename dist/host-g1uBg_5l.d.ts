@@ -37,6 +37,28 @@ interface ServiceEntry {
     kind?: ServiceKind;
     /** The per-machine switch. Missing or anything but true: off. */
     on: boolean;
+    /**
+     * DK.SERVICE.MANIFEST-SYNC: the app whose desktop-kit.app.json lists this module (a sync registered it, or took over
+     * what was registered by hand). Absent: registered by hand and listed in no manifest.
+     */
+    manifest?: string;
+    /** Switched off by hand (`services off`, or found off when the sync took it over): a sync never switches it on. */
+    offByHand?: boolean;
+    /** The module is no longer listed in its manifest: the sync switched it off, and `services list` shows it as gone. */
+    gone?: boolean;
+}
+/** A module a manifest lists that this machine could not register yet: its file is not built, or it did not load. */
+interface PendingModule {
+    /** The app's id in its manifest, and the app's folder. */
+    app: string;
+    folder: string;
+    /** The module as the manifest names it (a path inside the app, with /). */
+    module: string;
+    why: 'missing' | 'error';
+    /** Why it did not load (redacted, one line); only for `error`. */
+    error?: string;
+    /** The manifest's build steps for it, when it names some (each one a program and its arguments). */
+    build?: string[][];
 }
 /** An app's Firebase project, where the shared lease keeps the app's lease document and its job runs. */
 interface FirestoreLeaseApp {
@@ -93,7 +115,13 @@ interface ServiceSettings {
     port: number;
     /** The web apps' own origins that may call the service (https, e.g. https://lego-tracker.vercel.app). */
     origins: string[];
+    /** Where an origin came from: origin -> the app whose manifest listed it. An origin not named here was added by hand. */
+    originsFrom?: Record<string, string>;
+    /** Origins removed by hand (`origins remove`): a manifest sync never adds them again. */
+    originsOff?: string[];
     services: Record<string, ServiceEntry>;
+    /** Modules a manifest lists that could not be registered yet (not built, or not loading); `services list` shows them. */
+    pending?: PendingModule[];
     lease: LeaseSetting;
     /** The tray (read settings always have it; a file without it reads as on with no app, so no tray). */
     tray?: TraySetting;
@@ -136,8 +164,12 @@ declare function registerService(home: string, name: string, entry: Omit<Service
     on?: boolean;
 }): ServiceSettings;
 declare function unregisterService(home: string, name: string): boolean;
-/** Turns a registered service on or off on this machine. */
+/**
+ * Turns a registered service on or off on this machine. The switch is the user's: one switched off is recorded as off by
+ * hand, and a manifest sync keeps it off (DK.SERVICE.MANIFEST-SYNC); switched on again, the record goes.
+ */
 declare function setServiceOn(home: string, name: string, on: boolean): ServiceSettings;
+/** Allows an origin by hand (the same checks a manifest's origins pass). It is then the user's: a manifest dropping it later does not remove it. */
 declare function addOrigin(home: string, origin: string): string;
 /** Makes the lease the shared one (keeping its apps and the preferred flag when it already is). */
 declare function setFirestoreLease(home: string): ServiceSettings;
@@ -404,6 +436,39 @@ declare function endOfDay(at: Date): number;
 declare function localDay(at: Date): string;
 /** The day whose run of a daily job at `at` is due at `now`, or null (before the time, or the day's run done). */
 declare function dueDay(now: Date, at: string, lastDay: string | undefined): string | null;
+
+type Role = 'mini' | 'pc' | 'solo';
+
+type SyncRole = Role;
+interface ManifestSyncOptions {
+    /** The settings folder (service.json, and setup.json beside it). */
+    home: string;
+    /** The kit's folder, for the catalog (default: setup.json's kit folder). */
+    kitFolder?: string;
+    /** How a module is loaded to read its definition (the host's own loader). */
+    importModule: (file: string) => Promise<unknown>;
+    log: Logger;
+    /** This machine's role, when it is not in setup.json (default: setup.json's, else told by the lease setting). */
+    role?: SyncRole;
+}
+interface ManifestSyncResult {
+    /** The settings file was written. */
+    changed: boolean;
+    /** The ids of the apps whose manifests were read. */
+    apps: string[];
+    /** The folders holding a manifest (a file watch looks at each of them). */
+    watch: string[];
+}
+interface ManifestSync {
+    /** One sync: reads the manifests, changes service.json when they say so, logs one line per change. Never throws for a manifest. */
+    run(): Promise<ManifestSyncResult>;
+}
+/**
+ * The role when setup.json names none: the lease setting is what the setup program sets for each role (solo: "lease
+ * solo"; the mini PC: the shared lease with this machine preferred; the own PC: the shared lease).
+ */
+declare function roleOfLease(lease: LeaseSetting): SyncRole;
+declare function createManifestSync(o: ManifestSyncOptions): ManifestSync;
 
 declare const TRAY_STATE_FILE = "tray.json";
 /** How often the running tray looks at each icon file again (a stat), to draw one that was rewritten under the same path (DK.TRAY.ICON-FOLLOWS). */
@@ -927,6 +992,23 @@ interface ServiceHostOptions {
     onRestart?: () => void;
     /** How an app module's code is stamped (tests; default stampModule). */
     stampModule?: (file: string) => CodeStamp;
+    /**
+     * DK.SERVICE.MANIFEST-SYNC: the host registers the modules of every installed app from its desktop-kit.app.json, at
+     * start, on a reload and when a manifest changes. false: no sync (the modules registered by hand are all there is).
+     */
+    manifestSync?: false | ManifestSyncHostOptions;
+}
+interface ManifestSyncHostOptions {
+    /** The kit's folder, for the catalog (default: the `kitRoot` option, else setup.json's kit folder). */
+    kitFolder?: string;
+    /** Watch each installed app's folder for a change of its manifest (default true). */
+    watch?: boolean;
+    /** A change must be quiet this long before the manifests are read again (default 500 ms). */
+    debounceMs?: number;
+    /** The slow look at every manifest, in case a watch misses a change, and for a module built since (default 1 minute; 0: never). */
+    pollMs?: number;
+    /** This machine's role, when neither setup.json nor the lease setting tells it. */
+    role?: SyncRole;
 }
 /** Where a restart for an update stands: `manual`: it is not offered (the host has no onRestart). */
 type RestartState = 'ready' | 'waiting' | 'restarting' | 'manual';
@@ -1020,5 +1102,5 @@ declare function startServiceHost(o?: ServiceHostOptions): Promise<ServiceHost>;
 /** The control file a running host wrote (for the CLI), or null. */
 declare function readControl(home: string): ControlInfo | null;
 
-export { CLOSE_DELAY_MS as C, DAILY_MAX_ATTEMPTS as D, EXIT_ID as E, MAX_TITLES as G, ICON_CHECK_MS as I, MENU_MAX as J, MENU_TOKEN as K, MAX_ORIGINS as M, MIN_RETRY_MS as N, PROJECT_ID as P, SERVICE_ENTRY_MAX as T, SETTINGS_FILE as U, STATUS_MAX as V, serviceHome as a$, TRAY_SCRIPT as a2, TRAY_STATE_FILE as a3, Tray as a4, exitEntry as aA, exitWaitEntry as aB, failClosed as aC, fileLogger as aD, gitRootOf as aE, iconStamp as aF, isFirestoreLease as aG, isOn as aH, leaseFromSetting as aI, loadOpenApp as aJ, loadSettings as aK, localDay as aL, memoryLogger as aM, noLease as aN, parseSettings as aO, powershellPath as aP, publicMessage as aQ, readControl as aR, readTrayState as aS, redact as aT, registerService as aU, removeLeaseApp as aV, removeOrigin as aW, removeTrayApp as aX, retryAtOf as aY, retryDelayMs as aZ, saveSettings as a_, UPDATE_ID as aj, WINDOW_TITLE_MAX as ak, addOrigin as al, appWord as am, asciiJson as an, assertDefinition as ao, assertOutsideRepository as ap, checkEntries as aq, clearExitedInFile as ar, codeInfo as as, commitOf as at, defaultSettings as au, defineService as av, definitionOf as aw, describeCode as ax, dueDay as ay, endOfDay as az, setFirestoreLease as b0, setLeaseApp as b1, setLeasePreferred as b2, setServiceOn as b3, setTrayApp as b4, setTrayOn as b5, setTrayPwaKit as b6, settingsFile as b7, soloLease as b8, spawnTrayHost as b9, stampKit as ba, stampModule as bb, startServiceHost as bc, trayAppProblem as bd, trayArgs as be, trayCount as bf, trayEnv as bg, trayLabel as bh, trayMenu as bi, trayStatusText as bj, trayTip as bk, trayView as bl, unregisterService as bm, updateEntry as bn, updateSettings as bo, updateTip as bp, APP_ID as f, CLOSE_PASSES as g, CLOSE_RETRY_MS as h, CONTROL_HEADER as i, DAILY_RETRY_BACKOFF_MS as o, DATABASE_ID as p, DEFAULT_MENU as q, DEFAULT_PORT as r, EXIT_WAIT_ID as s };
-export type { ServiceSettings as $, ApiHandler as A, LeaseState as B, FirestoreLeaseSetting as F, Health as H, Lease as L, RetryAt as O, RunningService as Q, RestartState as R, ServiceHostOptions as S, ServiceDefinition as W, ServiceEntry as X, ServiceHost as Y, ServiceHttpHandler as Z, ServiceKind as _, LeaseContext as a, ServiceState as a0, ServiceTray as a1, TrayAction as a5, TrayApp as a6, TrayAppState as a7, TrayAppStatus as a8, TrayChild as a9, TrayEntry as aa, TrayLauncher as ab, TrayMenuItem as ac, TrayOptions as ad, TrayReport as ae, TraySetting as af, TraySpawn as ag, TrayUpdate as ah, TrayView as ai, LeaseHolder as b, Logger as c, ServiceContext as d, AutostartControl as e, ClaimOptions as j, CodeInfo as k, CodeStamp as l, ControlInfo as m, CreateLease as n, FileLoggerOptions as t, FirestoreLeaseApp as u, HealthCode as v, HealthLease as w, HealthService as x, LeaseRole as y, LeaseSetting as z };
+export { CLOSE_DELAY_MS as C, DAILY_MAX_ATTEMPTS as D, EXIT_ID as E, MAX_TITLES as G, ICON_CHECK_MS as I, MENU_MAX as J, MENU_TOKEN as K, MAX_ORIGINS as M, MIN_RETRY_MS as N, PROJECT_ID as T, SERVICE_ENTRY_MAX as Y, SETTINGS_FILE as Z, STATUS_MAX as _, registerService as a$, TRAY_SCRIPT as a8, TRAY_STATE_FILE as a9, createManifestSync as aA, defaultSettings as aB, defineService as aC, definitionOf as aD, describeCode as aE, dueDay as aF, endOfDay as aG, exitEntry as aH, exitWaitEntry as aI, failClosed as aJ, fileLogger as aK, gitRootOf as aL, iconStamp as aM, isFirestoreLease as aN, isOn as aO, leaseFromSetting as aP, loadOpenApp as aQ, loadSettings as aR, localDay as aS, memoryLogger as aT, noLease as aU, parseSettings as aV, powershellPath as aW, publicMessage as aX, readControl as aY, readTrayState as aZ, redact as a_, Tray as aa, UPDATE_ID as ap, WINDOW_TITLE_MAX as aq, addOrigin as ar, appWord as as, asciiJson as at, assertDefinition as au, assertOutsideRepository as av, checkEntries as aw, clearExitedInFile as ax, codeInfo as ay, commitOf as az, removeLeaseApp as b0, removeOrigin as b1, removeTrayApp as b2, retryAtOf as b3, retryDelayMs as b4, roleOfLease as b5, saveSettings as b6, serviceHome as b7, setFirestoreLease as b8, setLeaseApp as b9, setLeasePreferred as ba, setServiceOn as bb, setTrayApp as bc, setTrayOn as bd, setTrayPwaKit as be, settingsFile as bf, soloLease as bg, spawnTrayHost as bh, stampKit as bi, stampModule as bj, startServiceHost as bk, trayAppProblem as bl, trayArgs as bm, trayCount as bn, trayEnv as bo, trayLabel as bp, trayMenu as bq, trayStatusText as br, trayTip as bs, trayView as bt, unregisterService as bu, updateEntry as bv, updateSettings as bw, updateTip as bx, APP_ID as f, CLOSE_PASSES as g, CLOSE_RETRY_MS as h, CONTROL_HEADER as i, DAILY_RETRY_BACKOFF_MS as o, DATABASE_ID as p, DEFAULT_MENU as q, DEFAULT_PORT as r, EXIT_WAIT_ID as s };
+export type { ServiceDefinition as $, ApiHandler as A, LeaseState as B, FirestoreLeaseSetting as F, Health as H, Lease as L, ManifestSync as O, ManifestSyncHostOptions as P, ManifestSyncOptions as Q, ManifestSyncResult as R, ServiceHostOptions as S, PendingModule as U, RestartState as V, RetryAt as W, RunningService as X, LeaseContext as a, ServiceEntry as a0, ServiceHost as a1, ServiceHttpHandler as a2, ServiceKind as a3, ServiceSettings as a4, ServiceState as a5, ServiceTray as a6, SyncRole as a7, TrayAction as ab, TrayApp as ac, TrayAppState as ad, TrayAppStatus as ae, TrayChild as af, TrayEntry as ag, TrayLauncher as ah, TrayMenuItem as ai, TrayOptions as aj, TrayReport as ak, TraySetting as al, TraySpawn as am, TrayUpdate as an, TrayView as ao, LeaseHolder as b, Logger as c, ServiceContext as d, AutostartControl as e, ClaimOptions as j, CodeInfo as k, CodeStamp as l, ControlInfo as m, CreateLease as n, FileLoggerOptions as t, FirestoreLeaseApp as u, HealthCode as v, HealthLease as w, HealthService as x, LeaseRole as y, LeaseSetting as z };

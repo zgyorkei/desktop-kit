@@ -346,9 +346,44 @@ function parseSettings(raw, warn = () => {
     }
     if (typeof e.app === "string" && NAME.test(e.app)) entry.app = e.app;
     if (e.kind === "leased" || e.kind === "local") entry.kind = e.kind;
+    if (typeof e.manifest === "string" && NAME.test(e.manifest)) entry.manifest = e.manifest;
+    if (e.offByHand === true) entry.offByHand = true;
+    if (e.gone === true) entry.gone = true;
     services[name] = entry;
   }
-  return { machine: { id: m.id, name: m.name }, port, origins, services, lease: readLease(raw.lease, warn), tray: readTray(raw.tray, warn) };
+  const settings = { machine: { id: m.id, name: m.name }, port, origins, services, lease: readLease(raw.lease, warn), tray: readTray(raw.tray, warn) };
+  const originsFrom = {};
+  for (const [o, app] of Object.entries(isObject(raw.originsFrom) ? raw.originsFrom : {})) {
+    if (origins.includes(o) && typeof app === "string" && NAME.test(app)) originsFrom[o] = app;
+  }
+  if (Object.keys(originsFrom).length) settings.originsFrom = originsFrom;
+  const originsOff = [];
+  for (const o of Array.isArray(raw.originsOff) ? raw.originsOff : []) {
+    try {
+      const n = normalizeOrigin(String(o));
+      if (!originsOff.includes(n)) originsOff.push(n);
+    } catch {
+    }
+  }
+  if (originsOff.length) settings.originsOff = originsOff;
+  const pending = readPending(raw.pending);
+  if (pending.length) settings.pending = pending;
+  return settings;
+}
+function readPending(v) {
+  const out = [];
+  for (const p of Array.isArray(v) ? v : []) {
+    if (!isObject(p) || typeof p.app !== "string" || !NAME.test(p.app) || typeof p.folder !== "string" || !path2.isAbsolute(p.folder)) continue;
+    if (typeof p.module !== "string" || !p.module || p.why !== "missing" && p.why !== "error") continue;
+    const entry = { app: p.app, folder: p.folder, module: p.module, why: p.why };
+    if (typeof p.error === "string") entry.error = p.error;
+    if (Array.isArray(p.build)) {
+      const build = p.build.filter((s) => Array.isArray(s) && s.length > 0 && s.every((a) => typeof a === "string"));
+      if (build.length) entry.build = build;
+    }
+    out.push(entry);
+  }
+  return out;
 }
 var defaultSettings = () => ({
   machine: { id: randomUUID(), name: os.hostname() },
@@ -396,7 +431,9 @@ function registerService(home, name, entry) {
   if (entry.module !== void 0 && !path2.isAbsolute(entry.module)) throw new Error("desktop-kit/service: a service module is given by its absolute path");
   return updateSettings(home, (s) => {
     const was = s.services[name];
-    s.services[name] = { ...was, ...entry, on: entry.on ?? was?.on ?? false };
+    const next = { ...was, ...entry, on: entry.on ?? was?.on ?? false };
+    if (entry.on === true) delete next.offByHand;
+    s.services[name] = next;
   });
 }
 function unregisterService(home, name) {
@@ -412,12 +449,22 @@ function setServiceOn(home, name, on) {
     const e = s.services[name];
     if (!e) throw new Error(`desktop-kit/service: no service ${name} is registered on this machine`);
     e.on = on;
+    if (on) delete e.offByHand;
+    else e.offByHand = true;
   });
 }
 function addOrigin(home, origin) {
   const n = normalizeOrigin(origin);
   updateSettings(home, (s) => {
     if (!s.origins.includes(n)) s.origins.push(n);
+    if (s.originsFrom) {
+      delete s.originsFrom[n];
+      if (!Object.keys(s.originsFrom).length) delete s.originsFrom;
+    }
+    if (s.originsOff) {
+      s.originsOff = s.originsOff.filter((o) => o !== n);
+      if (!s.originsOff.length) delete s.originsOff;
+    }
   });
   return n;
 }
@@ -466,6 +513,11 @@ function removeOrigin(home, origin) {
   updateSettings(home, (s) => {
     had = s.origins.includes(n);
     s.origins = s.origins.filter((o) => o !== n);
+    if (s.originsFrom) {
+      delete s.originsFrom[n];
+      if (!Object.keys(s.originsFrom).length) delete s.originsFrom;
+    }
+    if (had && !(s.originsOff ?? []).includes(n)) s.originsOff = [...s.originsOff ?? [], n];
   });
   return had;
 }
@@ -561,9 +613,9 @@ function dueDay(now, at, lastDay) {
 
 // src/service/host.ts
 import { randomBytes as randomBytes2, timingSafeEqual } from "crypto";
-import fs8 from "fs";
+import fs11 from "fs";
 import http from "http";
-import path8 from "path";
+import path11 from "path";
 import { pathToFileURL as pathToFileURL3 } from "url";
 
 // src/service/lease.ts
@@ -1372,28 +1424,511 @@ async function leaseFromSetting(setting, context) {
   }
 }
 
-// src/service/tray.ts
+// src/service/manifestSync.ts
+import fs7 from "fs";
+import path7 from "path";
+
+// bin/setup/core.mjs
 import { spawn } from "child_process";
+import fs5 from "fs";
+import os2 from "os";
+import path5 from "path";
+var SETUP_FILE = "setup.json";
+var NAME2 = /^[a-z0-9][a-z0-9-]{0,47}$/;
+var VARIABLE = /^[A-Z][A-Z0-9_]*$/;
+var ROLES = ["mini", "pc", "solo"];
+function loadState(home) {
+  try {
+    const s = JSON.parse(fs5.readFileSync(path5.join(home, SETUP_FILE), "utf8"));
+    return s && typeof s === "object" && s.schema === 1 ? s : null;
+  } catch {
+    return null;
+  }
+}
+var KEY_MARKS = [
+  new RegExp("-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+  new RegExp('"private_key(_id)?"\\s*:'),
+  new RegExp('"type"\\s*:\\s*"service_account"'),
+  new RegExp("AIza[0-9A-Za-z_-]{35}")
+];
+function looksLikeKeyMaterial(text2) {
+  return KEY_MARKS.some((r) => r.test(text2));
+}
+
+// bin/setup/manifest.mjs
 import fs6 from "fs";
 import path6 from "path";
+var MANIFEST_FILE = "desktop-kit.app.json";
+var ASK_ID = /^[a-z][a-zA-Z0-9]*$/;
+var PROJECT_ID2 = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+var DATABASE_ID2 = /^(\(default\)|[a-z][a-z0-9-]{2,61}[a-z0-9])$/;
+var KINDS = ["plain", "keyfile", "secret"];
+var ASK_KINDS = ["text", "https", "database", "path"];
+var STEP_PROGRAMS = ["npm"];
+var isObject2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var nonEmpty = (v) => typeof v === "string" && v.trim() !== "";
+var sameRepo = (a, b) => {
+  const n = (s) => String(s).trim().toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
+  return n(a) === n(b);
+};
+function validateCatalog(raw) {
+  const problems = [];
+  if (!isObject2(raw) || raw.schema !== 1) throw new Error("the catalog is not schema 1");
+  if (!Array.isArray(raw.apps) || raw.apps.length === 0) throw new Error("the catalog lists no apps");
+  if (looksLikeKeyMaterial(JSON.stringify(raw))) throw new Error("the catalog holds something that looks like a key");
+  const seen = /* @__PURE__ */ new Set();
+  const apps = raw.apps.map((a, i) => {
+    const where = `catalog app ${i + 1}`;
+    if (!isObject2(a)) {
+      problems.push(`${where} is not an object`);
+      return null;
+    }
+    if (!nonEmpty(a.id) || !NAME2.test(a.id)) problems.push(`${where}: id ${JSON.stringify(a.id)} is not an app name`);
+    else if (seen.has(a.id)) problems.push(`${where}: id ${a.id} is listed twice`);
+    seen.add(a.id);
+    if (!nonEmpty(a.name)) problems.push(`${where}: no name`);
+    if (!nonEmpty(a.repo) || !a.repo.startsWith("https://")) problems.push(`${where}: repo must be an https address`);
+    if (!nonEmpty(a.folder) || /[\\/:*?"<>|]/.test(a.folder) || a.folder === "." || a.folder === "..") problems.push(`${where}: folder must be a plain folder name`);
+    return { id: a.id, name: a.name, repo: a.repo, folder: a.folder, ...nonEmpty(a.summary) ? { summary: a.summary } : {} };
+  });
+  if (problems.length) throw new Error(problems.join("\n"));
+  return { schema: 1, apps };
+}
+function loadCatalog(kitDir) {
+  const file = path6.join(kitDir, "catalog", "apps.json");
+  let raw;
+  try {
+    raw = JSON.parse(fs6.readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new Error(`${file} could not be read (${e instanceof Error ? e.message : String(e)})`, { cause: e });
+  }
+  return validateCatalog(raw);
+}
+var placeholders = (text2) => [...String(text2).matchAll(/\{([a-zA-Z0-9]+)\}/g)].map((m) => m[1]);
+function checkSteps(steps, where, problems) {
+  if (steps === void 0) return [];
+  if (!Array.isArray(steps)) {
+    problems.push(`${where} must be a list of commands`);
+    return [];
+  }
+  return steps.map((s, i) => {
+    if (!Array.isArray(s) || s.length < 2 || !s.every(nonEmpty)) {
+      problems.push(`${where} ${i + 1} must be a command and its arguments, like ["npm", "ci"]`);
+      return [];
+    }
+    if (!STEP_PROGRAMS.includes(s[0])) problems.push(`${where} ${i + 1}: only ${STEP_PROGRAMS.join(", ")} may run, not ${JSON.stringify(s[0])}`);
+    if (s.some((a) => /[&|<>^%\r\n]/.test(a))) problems.push(`${where} ${i + 1}: an argument holds a shell character`);
+    return [...s];
+  });
+}
+function validateManifest(raw, entry) {
+  const problems = [];
+  if (!isObject2(raw)) throw new Error("the manifest is not a JSON object");
+  if (looksLikeKeyMaterial(JSON.stringify(raw))) throw new Error("the manifest holds something that looks like a key: a manifest carries names only");
+  if (raw.schema !== 1) problems.push(`schema must be 1, not ${JSON.stringify(raw.schema)}`);
+  if (!nonEmpty(raw.app) || !NAME2.test(raw.app)) problems.push(`app ${JSON.stringify(raw.app)} is not an app name`);
+  if (!nonEmpty(raw.name)) problems.push("no name");
+  if (!nonEmpty(raw.repo) || !raw.repo.startsWith("https://")) problems.push("repo must be an https address");
+  if (entry) {
+    if (raw.app !== entry.id) problems.push(`app is ${JSON.stringify(raw.app)}, the catalog calls it ${entry.id}`);
+    if (nonEmpty(raw.repo) && !sameRepo(raw.repo, entry.repo)) problems.push(`repo ${raw.repo} is not the catalog's ${entry.repo}`);
+  }
+  const asks = [];
+  if (raw.ask !== void 0 && !Array.isArray(raw.ask)) problems.push("ask must be a list");
+  for (const [i, a] of (Array.isArray(raw.ask) ? raw.ask : []).entries()) {
+    if (!isObject2(a) || !nonEmpty(a.id) || !ASK_ID.test(a.id)) {
+      problems.push(`ask ${i + 1} needs an id like "site"`);
+      continue;
+    }
+    if (asks.some((x) => x.id === a.id)) problems.push(`ask ${a.id} is there twice`);
+    if (!nonEmpty(a.label)) problems.push(`ask ${a.id} needs a label`);
+    if (a.from !== void 0 && !(nonEmpty(a.from) && VARIABLE.test(a.from))) problems.push(`ask ${a.id}: from must be a variable name`);
+    if (a.kind !== void 0 && !ASK_KINDS.includes(a.kind)) problems.push(`ask ${a.id}: kind must be one of ${ASK_KINDS.join(", ")}`);
+    if (a.default !== void 0 && typeof a.default !== "string") problems.push(`ask ${a.id}: default must be text`);
+    asks.push({ id: a.id, label: a.label, kind: a.kind ?? "text", ...a.from ? { from: a.from } : {}, ...a.default !== void 0 ? { default: a.default } : {}, optional: a.optional === true });
+  }
+  const askIds = new Set(asks.map((a) => a.id));
+  const checkPlaceholders = (text2, where) => {
+    for (const id of placeholders(text2)) if (!askIds.has(id)) problems.push(`${where} uses {${id}}, which no ask gives`);
+  };
+  const install = checkSteps(raw.install, "install step", problems);
+  const services = [];
+  if (!Array.isArray(raw.services)) problems.push("services must be a list");
+  for (const [i, s] of (Array.isArray(raw.services) ? raw.services : []).entries()) {
+    if (!isObject2(s) || !nonEmpty(s.module)) {
+      problems.push(`service ${i + 1} needs a module`);
+      continue;
+    }
+    const m = s.module.replace(/\\/g, "/");
+    if (m.startsWith("/") || /^[a-zA-Z]:/.test(m) || m.split("/").includes("..") || !/\.(mjs|js)$/.test(m)) problems.push(`service ${s.module}: the module must be a .mjs or .js path inside the app`);
+    let roles;
+    if (s.roles !== void 0) {
+      if (!Array.isArray(s.roles) || s.roles.length === 0 || !s.roles.every((r) => ROLES.includes(r))) problems.push(`service ${s.module}: roles must be some of ${ROLES.join(", ")}`);
+      else roles = [...s.roles];
+    }
+    const build = checkSteps(s.build, `service ${s.module} build step`, problems);
+    services.push({ module: m, ...roles ? { roles } : {}, ...build.length ? { build } : {}, ...s.leased === true ? { leased: true } : {} });
+  }
+  const origins = [];
+  if (raw.origins !== void 0 && !Array.isArray(raw.origins)) problems.push("origins must be a list");
+  for (const o of Array.isArray(raw.origins) ? raw.origins : []) {
+    if (!nonEmpty(o)) {
+      problems.push("an origin is empty");
+      continue;
+    }
+    checkPlaceholders(o, `origin ${o}`);
+    if (!placeholders(o).length && !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(o)) problems.push(`origin ${o} must be https://host`);
+    origins.push(o);
+  }
+  const variables = [];
+  if (raw.variables !== void 0 && !Array.isArray(raw.variables)) problems.push("variables must be a list");
+  for (const [i, v] of (Array.isArray(raw.variables) ? raw.variables : []).entries()) {
+    if (!isObject2(v) || !nonEmpty(v.name) || !VARIABLE.test(v.name)) {
+      problems.push(`variable ${i + 1} needs a NAME_LIKE_THIS`);
+      continue;
+    }
+    if (!KINDS.includes(v.kind)) problems.push(`variable ${v.name}: kind must be plain, keyfile or secret`);
+    if (v.value !== void 0) {
+      if (v.kind !== "plain") problems.push(`variable ${v.name}: a ${v.kind} variable never has a value in the manifest`);
+      else if (typeof v.value !== "string") problems.push(`variable ${v.name}: value must be text`);
+      else checkPlaceholders(v.value, `variable ${v.name}`);
+    }
+    if (variables.some((x) => x.name === v.name)) problems.push(`variable ${v.name} is there twice`);
+    variables.push({ name: v.name, kind: v.kind, ...v.kind === "plain" && typeof v.value === "string" ? { value: v.value } : {}, optional: v.optional === true, ...nonEmpty(v.note) ? { note: v.note } : {} });
+  }
+  let lease;
+  if (raw.lease !== void 0) {
+    if (!isObject2(raw.lease) || !nonEmpty(raw.lease.app) || !NAME2.test(raw.lease.app)) problems.push("lease needs an app name");
+    else {
+      lease = { app: raw.lease.app };
+      for (const [k, rule] of [["project", PROJECT_ID2], ["database", DATABASE_ID2]]) {
+        const v = raw.lease[k];
+        if (v === void 0) continue;
+        if (!nonEmpty(v)) {
+          problems.push(`lease ${k} must be text`);
+          continue;
+        }
+        if (placeholders(v).length) checkPlaceholders(v, `lease ${k}`);
+        else if (!rule.test(v)) problems.push(`lease ${k} ${JSON.stringify(v)} is not a valid id`);
+        lease[k] = v;
+      }
+    }
+  }
+  if (variables.some((v) => v.kind === "keyfile") && !lease) problems.push("a keyfile variable needs a lease (its key is the lease key kept in the profile)");
+  if (problems.length) throw new Error(problems.join("\n"));
+  return { schema: 1, app: raw.app, name: raw.name, repo: raw.repo, ask: asks, install, services, origins, variables, ...lease ? { lease } : {} };
+}
+var servicesFor = (manifest, role) => manifest.services.filter((s) => !s.roles || s.roles.includes(role));
+
+// src/service/manifestSync.ts
+var isObject3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var keyOf = (p) => {
+  const r = path7.resolve(p);
+  return process.platform === "win32" ? r.toLowerCase() : r;
+};
+var ROOT_SEARCH_LEVELS = 6;
+function roleOfLease(lease) {
+  if (lease === "solo") return "solo";
+  if (isFirestoreLease(lease) && lease.firestore.preferred) return "mini";
+  return "pc";
+}
+function readAppManifest(folder, entry) {
+  let text2;
+  try {
+    text2 = fs7.readFileSync(path7.join(folder, MANIFEST_FILE), "utf8");
+  } catch (err) {
+    const code = err.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    return { ok: false, error: `could not be read (${code ?? "error"})` };
+  }
+  if (looksLikeKeyMaterial(text2)) return { ok: false, error: "holds something that looks like a key: a manifest carries names only" };
+  let raw;
+  try {
+    raw = JSON.parse(text2.replace(/^﻿/, ""));
+  } catch {
+    return { ok: false, error: "is not valid JSON" };
+  }
+  if (!isObject3(raw)) return { ok: false, error: "is not a JSON object" };
+  const origins = Array.isArray(raw.origins) ? raw.origins : [];
+  try {
+    return { ok: true, manifest: validateManifest({ ...raw, origins: [] }, entry), origins };
+  } catch (err) {
+    const first = (err instanceof Error ? err.message : String(err)).split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 3).join("; ");
+    return { ok: false, error: `is not a valid manifest: ${first}` };
+  }
+}
+function appRootOf(moduleFile) {
+  let d = path7.dirname(path7.resolve(moduleFile));
+  for (let i = 0; i < ROOT_SEARCH_LEVELS; i++) {
+    if (fs7.existsSync(path7.join(d, MANIFEST_FILE))) return d;
+    if (fs7.existsSync(path7.join(d, ".git"))) return void 0;
+    const up = path7.dirname(d);
+    if (up === d) return void 0;
+    d = up;
+  }
+  return void 0;
+}
+function createManifestSync(o) {
+  const { home, log, importModule } = o;
+  const failedImports = /* @__PURE__ */ new Map();
+  let complaints = /* @__PURE__ */ new Set();
+  let lastApps;
+  const run = async () => {
+    const now = /* @__PURE__ */ new Set();
+    const complain = (message) => {
+      now.add(message);
+      if (!complaints.has(message)) log.warn(message);
+    };
+    try {
+      return await runOnce(complain);
+    } finally {
+      complaints = now;
+    }
+  };
+  const findApps = (complain, snapshot) => {
+    const apps = [];
+    const watch = [];
+    const seen = /* @__PURE__ */ new Set();
+    const byId = /* @__PURE__ */ new Map();
+    const consider = (folder, expect = {}, missingIsNews = false) => {
+      if (typeof folder !== "string" || !path7.isAbsolute(folder)) return;
+      const k = keyOf(folder);
+      if (seen.has(k)) return;
+      seen.add(k);
+      const r = readAppManifest(folder, expect.entry);
+      if (r === null) {
+        if (missingIsNews) complain(`${folder} is listed by the setup but holds no ${MANIFEST_FILE}: nothing to register from it`);
+        return;
+      }
+      watch.push(folder);
+      if (!r.ok) {
+        complain(`the manifest in ${folder} ${r.error}; what it lists stays as it is`);
+        return;
+      }
+      if (expect.id !== void 0 && r.manifest.app !== expect.id) {
+        complain(`the manifest in ${folder} is of the app ${r.manifest.app}, the setup calls that folder ${expect.id}: it is ignored`);
+        return;
+      }
+      const dup = byId.get(r.manifest.app);
+      if (dup) {
+        complain(`${folder} holds the manifest of ${r.manifest.app}, which ${dup.folder} holds too: the first one is used`);
+        return;
+      }
+      const root = { id: r.manifest.app, folder, manifest: r.manifest, origins: r.origins };
+      byId.set(root.id, root);
+      apps.push(root);
+    };
+    const state = loadState(home);
+    for (const [id, a] of Object.entries(state?.apps ?? {})) consider(a?.folder, { id }, true);
+    const kitFolder = o.kitFolder ?? state?.kit?.folder;
+    if (typeof state?.appsFolder === "string" && path7.isAbsolute(state.appsFolder) && kitFolder) {
+      let catalog;
+      try {
+        catalog = loadCatalog(kitFolder);
+      } catch (err) {
+        if (fs7.existsSync(path7.join(kitFolder, "catalog", "apps.json"))) complain(`the catalog could not be read (${publicMessage(err)}): the apps in the apps folder are not looked for`);
+      }
+      for (const entry of catalog?.apps ?? []) consider(path7.join(state.appsFolder, entry.folder), { id: entry.id, entry });
+    }
+    for (const e of Object.values(snapshot.services)) {
+      if (!e.module || !path7.isAbsolute(e.module)) continue;
+      const root = appRootOf(e.module);
+      if (root) consider(root);
+    }
+    return { apps, watch };
+  };
+  const runOnce = async (complain) => {
+    const snapshot = loadSettings(home);
+    const state = loadState(home);
+    const role = o.role ?? (state && ROLES.includes(state.role) ? state.role : roleOfLease(snapshot.lease));
+    const { apps, watch } = findApps(complain, snapshot);
+    const ids = apps.map((a) => a.id).sort().join(", ");
+    if (ids !== lastApps) {
+      log.info(ids ? `installed apps with a manifest: ${ids} (this machine is ${role})` : "no installed app with a manifest found");
+      lastApps = ids;
+    }
+    const listed = /* @__PURE__ */ new Map();
+    for (const app of apps) {
+      listed.set(app.id, servicesFor(app.manifest, role).map((s2) => {
+        const file = path7.join(app.folder, ...s2.module.split("/"));
+        return { module: s2.module, file, key: keyOf(file), ...s2.build?.length ? { build: s2.build } : {} };
+      }));
+    }
+    const registered = /* @__PURE__ */ new Set();
+    for (const e of Object.values(snapshot.services)) if (e.module) registered.add(keyOf(e.module));
+    const defs = /* @__PURE__ */ new Map();
+    for (const list of listed.values()) {
+      for (const m of list) {
+        if (registered.has(m.key) || defs.has(m.key)) continue;
+        let mtime;
+        try {
+          mtime = fs7.statSync(m.file).mtimeMs;
+        } catch {
+          continue;
+        }
+        const failed = failedImports.get(m.key);
+        if (failed && failed.mtime === mtime) {
+          defs.set(m.key, { error: failed.error });
+          continue;
+        }
+        try {
+          const def = definitionOf(await importModule(m.file));
+          defs.set(m.key, { name: def.name, app: def.app, kind: def.kind });
+          failedImports.delete(m.key);
+        } catch (err) {
+          const error = publicMessage(err);
+          failedImports.set(m.key, { mtime, error });
+          defs.set(m.key, { error });
+        }
+      }
+    }
+    const s = loadSettings(home);
+    const lines = [];
+    let changed = false;
+    const byPath = /* @__PURE__ */ new Map();
+    for (const [name, e] of Object.entries(s.services)) if (e.module) byPath.set(keyOf(e.module), name);
+    const pendingByApp = /* @__PURE__ */ new Map();
+    for (const app of apps) {
+      const list = listed.get(app.id) ?? [];
+      const keys = new Set(list.map((m) => m.key));
+      const pending2 = [];
+      const pend = (m, why, error, alreadyRegistered = false) => {
+        pending2.push({ app: app.id, folder: app.folder, module: m.module, why, ...error ? { error } : {}, ...m.build ? { build: m.build } : {} });
+        const steps = m.build?.map((b) => b.join(" ")).join(", then ");
+        complain(why === "missing" ? `${m.module} of ${app.id} is not there yet${steps ? ` (build it: ${steps}, in ${app.folder})` : ""}; ${alreadyRegistered ? "it is registered, and starts once its file is there" : "it is registered once its file is there"}` : `${m.module} of ${app.id} could not be loaded (${error}); it is registered once it loads`);
+      };
+      for (const m of list) {
+        const present = fs7.existsSync(m.file);
+        const name = byPath.get(m.key);
+        if (name) {
+          const e = s.services[name];
+          if (e.manifest !== app.id) {
+            e.manifest = app.id;
+            if (!e.on) e.offByHand = true;
+            changed = true;
+            lines.push(`took over ${name} from the manifest of ${app.id}: it was registered by hand, it stays ${e.on ? "on" : "off"}`);
+          } else if (e.gone) {
+            delete e.gone;
+            changed = true;
+            if (!e.on && !e.offByHand) {
+              e.on = true;
+              lines.push(`${name} is in the manifest of ${app.id} again: switched on`);
+            } else lines.push(`${name} is in the manifest of ${app.id} again${e.on ? "" : ", but stays off (switched off by hand)"}`);
+          }
+          if (!present) pend(m, "missing", void 0, true);
+          continue;
+        }
+        if (!present) {
+          pend(m, "missing");
+          continue;
+        }
+        const d = defs.get(m.key);
+        if (!d) continue;
+        if ("error" in d) {
+          pend(m, "error", d.error);
+          continue;
+        }
+        if (s.services[d.name]) {
+          complain(`${m.module} of ${app.id} defines the service ${d.name}, which is registered from another module already: left as it is`);
+          continue;
+        }
+        s.services[d.name] = { module: m.file, app: d.app, kind: d.kind, on: true, manifest: app.id };
+        byPath.set(m.key, d.name);
+        changed = true;
+        lines.push(`registered ${d.name} (${d.kind}, ${d.app}) from the manifest of ${app.id}, switched on`);
+      }
+      for (const [name, e] of Object.entries(s.services)) {
+        if (e.manifest !== app.id || e.gone || !e.module || keys.has(keyOf(e.module))) continue;
+        e.gone = true;
+        changed = true;
+        lines.push(`${name} is gone from the manifest of ${app.id}: ${e.on ? "switched off" : "it was off already"} (not deleted)`);
+        e.on = false;
+      }
+      pendingByApp.set(app.id, pending2);
+    }
+    const before = JSON.stringify(s.pending ?? []);
+    const keep = (s.pending ?? []).filter((p) => !pendingByApp.has(p.app) && fs7.existsSync(p.folder));
+    const pending = [...keep, ...[...pendingByApp.values()].flat()].sort((a, b) => `${a.app}/${a.module}`.localeCompare(`${b.app}/${b.module}`));
+    if (JSON.stringify(pending) !== before) {
+      changed = true;
+      if (pending.length) s.pending = pending;
+      else delete s.pending;
+    }
+    const listedBy = /* @__PURE__ */ new Map();
+    for (const app of apps) {
+      for (const raw of app.origins) {
+        if (typeof raw !== "string") {
+          complain(`an origin in the manifest of ${app.id} is not text: refused`);
+          continue;
+        }
+        if (placeholders(raw).length) continue;
+        let origin;
+        try {
+          origin = normalizeOrigin(raw);
+        } catch (err) {
+          complain(`refused the origin ${JSON.stringify(raw)} of the manifest of ${app.id}: ${err instanceof Error ? err.message : String(err)}`);
+          continue;
+        }
+        const by = listedBy.get(origin) ?? [];
+        if (!by.includes(app.id)) by.push(app.id);
+        listedBy.set(origin, by);
+      }
+    }
+    for (const [origin, by] of listedBy) {
+      if (s.originsOff?.includes(origin)) continue;
+      if (s.origins.includes(origin)) {
+        const from = s.originsFrom?.[origin];
+        if (from && !by.includes(from)) {
+          (s.originsFrom ??= {})[origin] = by[0];
+          changed = true;
+        }
+        continue;
+      }
+      s.origins.push(origin);
+      (s.originsFrom ??= {})[origin] = by[0];
+      changed = true;
+      lines.push(`allowed the origin ${origin} from the manifest of ${by[0]}`);
+    }
+    const read = new Set(apps.map((a) => a.id));
+    for (const [origin, from] of Object.entries(s.originsFrom ?? {})) {
+      if (!read.has(from) || listedBy.has(origin)) continue;
+      s.origins = s.origins.filter((x) => x !== origin);
+      delete s.originsFrom?.[origin];
+      changed = true;
+      lines.push(`the origin ${origin} is gone from the manifest of ${from}: removed`);
+    }
+    if (s.originsFrom && !Object.keys(s.originsFrom).length) delete s.originsFrom;
+    if (changed) {
+      saveSettings(home, s);
+      for (const l of lines) log.info(l);
+    }
+    return { changed, apps: apps.map((a) => a.id), watch };
+  };
+  return { run };
+}
+
+// src/service/tray.ts
+import { spawn as spawn2 } from "child_process";
+import fs9 from "fs";
+import path9 from "path";
 import readline from "readline";
 import { pathToFileURL as pathToFileURL2 } from "url";
 
 // src/service/autostart.ts
 import { execFileSync } from "child_process";
-import fs5 from "fs";
-import os2 from "os";
-import path5 from "path";
+import fs8 from "fs";
+import os3 from "os";
+import path8 from "path";
 import { fileURLToPath } from "url";
 var SHORTCUT_FILE = "desktop-kit service.lnk";
-var serviceBin = () => path5.join(path5.resolve(path5.dirname(fileURLToPath(import.meta.url)), "..", ".."), "bin", "desktop-kit-service.mjs");
-var startupFolder = (appData) => path5.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
+var serviceBin = () => path8.join(path8.resolve(path8.dirname(fileURLToPath(import.meta.url)), "..", ".."), "bin", "desktop-kit-service.mjs");
+var startupFolder = (appData) => path8.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
 function autostartShortcut(node, bin, appData) {
   return {
-    file: path5.join(startupFolder(appData), SHORTCUT_FILE),
+    file: path8.join(startupFolder(appData), SHORTCUT_FILE),
     target: node,
     args: `"${bin}" start`,
-    dir: path5.dirname(path5.dirname(bin)),
+    dir: path8.dirname(path8.dirname(bin)),
     windowStyle: 7,
     description: "desktop-kit local service (desktop-kit-service start)"
   };
@@ -1407,11 +1942,11 @@ var SHORTCUT_PS = [
   "$s.Description = $env:DKS_DESC",
   "$s.Save()"
 ].join("; ");
-var appDataOf = (env) => env.APPDATA || path5.join(os2.homedir(), "AppData", "Roaming");
+var appDataOf = (env) => env.APPDATA || path8.join(os3.homedir(), "AppData", "Roaming");
 function autostartOn(bin, env = process.env, node = process.execPath) {
   if (process.platform !== "win32") throw new Error("autostart is for Windows; elsewhere use the system's own (a systemd user unit or a login item)");
   const s = autostartShortcut(node, bin, appDataOf(env));
-  fs5.mkdirSync(path5.dirname(s.file), { recursive: true });
+  fs8.mkdirSync(path8.dirname(s.file), { recursive: true });
   execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SHORTCUT_PS], {
     env: { ...env, DKS_LINK: s.file, DKS_NODE: s.target, DKS_ARGS: s.args, DKS_DIR: s.dir, DKS_STYLE: String(s.windowStyle), DKS_DESC: s.description },
     stdio: "pipe",
@@ -1420,14 +1955,14 @@ function autostartOn(bin, env = process.env, node = process.execPath) {
   return s;
 }
 function autostartOff(env = process.env) {
-  const file = path5.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
-  if (!fs5.existsSync(file)) return false;
-  fs5.rmSync(file, { force: true });
+  const file = path8.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
+  if (!fs8.existsSync(file)) return false;
+  fs8.rmSync(file, { force: true });
   return true;
 }
 function autostartFile(env = process.env) {
-  const file = path5.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
-  return fs5.existsSync(file) ? file : null;
+  const file = path8.join(startupFolder(appDataOf(env)), SHORTCUT_FILE);
+  return fs8.existsSync(file) ? file : null;
 }
 function hostAutostart(bin, env = process.env) {
   return {
@@ -1466,7 +2001,7 @@ var WINDOW_TITLE_MAX = 80;
 function iconStamp(file) {
   if (!file) return void 0;
   try {
-    const st = fs6.statSync(file);
+    const st = fs9.statSync(file);
     return st.isFile() ? `${Math.floor(st.mtimeMs)}-${st.size}` : void 0;
   } catch {
     return void 0;
@@ -1603,17 +2138,17 @@ var isMenu = (m) => Array.isArray(m) && m.length <= MENU_MAX && m.every((t) => t
 function readTrayState(home) {
   const out = {};
   try {
-    const raw = JSON.parse(fs6.readFileSync(path6.join(home, TRAY_STATE_FILE), "utf8"));
+    const raw = JSON.parse(fs9.readFileSync(path9.join(home, TRAY_STATE_FILE), "utf8"));
     for (const [app, s] of Object.entries(typeof raw.apps === "object" && raw.apps !== null ? raw.apps : {})) out[app] = readAppState(s);
   } catch {
   }
   return out;
 }
 function clearExitedInFile(home, app) {
-  const file = path6.join(home, TRAY_STATE_FILE);
+  const file = path9.join(home, TRAY_STATE_FILE);
   let text2;
   try {
-    text2 = fs6.readFileSync(file, "utf8");
+    text2 = fs9.readFileSync(file, "utf8");
   } catch (e) {
     if (e.code === "ENOENT") return false;
     throw e;
@@ -1668,7 +2203,7 @@ var TRAY_SCRIPT = [
   "foreach ($x in @($s.icons.Values)) { $x.ni.Visible = $false; $x.ni.Dispose() }",
   "[Environment]::Exit(0)"
 ].join("; ");
-var powershellPath = (env = process.env) => path6.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+var powershellPath = (env = process.env) => path9.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 var trayArgs = () => ["-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", "-"];
 var ENV_KEEP = /* @__PURE__ */ new Set([
   "SYSTEMROOT",
@@ -1702,7 +2237,7 @@ function trayEnv(env = process.env) {
   return out;
 }
 function spawnTrayHost() {
-  const p = spawn(powershellPath(), trayArgs(), { env: trayEnv(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const p = spawn2(powershellPath(), trayArgs(), { env: trayEnv(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const lines = [];
   const exits = [];
   let err = "";
@@ -1752,7 +2287,7 @@ function spawnTrayHost() {
 async function loadOpenApp(pwaKit, importModule) {
   const specs = ["pwa-kit/browser"];
   if (pwaKit) {
-    const file = path6.join(pwaKit, "dist", "browser", "index.js");
+    const file = path9.join(pwaKit, "dist", "browser", "index.js");
     specs.push(pathToFileURL2(file).href, file);
   }
   for (const spec of specs) {
@@ -2379,8 +2914,8 @@ data: ${JSON.stringify(data)}
   }
   save() {
     try {
-      fs6.mkdirSync(this.o.home, { recursive: true });
-      writeFileAtomicSync(path6.join(this.o.home, TRAY_STATE_FILE), `${JSON.stringify({ apps: this.state }, null, 2)}
+      fs9.mkdirSync(this.o.home, { recursive: true });
+      writeFileAtomicSync(path9.join(this.o.home, TRAY_STATE_FILE), `${JSON.stringify({ apps: this.state }, null, 2)}
 `);
     } catch (err) {
       this.o.log.error("could not keep the tray counts", err);
@@ -2591,8 +3126,8 @@ async function readJsonBody(req, max = 16 * 1024) {
 
 // src/service/update.ts
 import { createHash } from "crypto";
-import fs7 from "fs";
-import path7 from "path";
+import fs10 from "fs";
+import path10 from "path";
 var BUILT = /\.(?:[cm]?js)$/;
 var APP_CODE = /\.(?:[cm]?[jt]s)$/;
 var NOT_CODE = /(?:\.test\.|\.spec\.|\.d\.[cm]?ts$)/;
@@ -2602,30 +3137,30 @@ var MAX_UP = 12;
 function walk(root, dir, depth, accept, out) {
   let entries;
   try {
-    entries = fs7.readdirSync(dir, { withFileTypes: true });
+    entries = fs10.readdirSync(dir, { withFileTypes: true });
   } catch {
     return;
   }
   entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   for (const e of entries) {
     if (out.length >= MAX_FILES) return;
-    const full = path7.join(dir, e.name);
+    const full = path10.join(dir, e.name);
     if (e.isDirectory()) {
       if (depth > 0 && !SKIP_FOLDERS.has(e.name)) walk(root, full, depth - 1, accept, out);
     } else if (e.isFile() && accept.test(e.name) && !NOT_CODE.test(e.name)) {
       try {
-        const st = fs7.statSync(full);
-        out.push({ rel: path7.relative(root, full).replace(/\\/g, "/"), size: st.size, mtimeMs: st.mtimeMs });
+        const st = fs10.statSync(full);
+        out.push({ rel: path10.relative(root, full).replace(/\\/g, "/"), size: st.size, mtimeMs: st.mtimeMs });
       } catch {
       }
     }
   }
 }
 function gitRootOf(from) {
-  let dir = path7.resolve(from);
+  let dir = path10.resolve(from);
   for (let i = 0; i < MAX_UP; i++) {
-    if (fs7.existsSync(path7.join(dir, ".git"))) return dir;
-    const up = path7.dirname(dir);
+    if (fs10.existsSync(path10.join(dir, ".git"))) return dir;
+    const up = path10.dirname(dir);
     if (up === dir) return void 0;
     dir = up;
   }
@@ -2634,7 +3169,7 @@ function gitRootOf(from) {
 var SHA = /^[0-9a-f]{40}$/;
 var readText = (file) => {
   try {
-    return fs7.readFileSync(file, "utf8");
+    return fs10.readFileSync(file, "utf8");
   } catch {
     return void 0;
   }
@@ -2642,28 +3177,28 @@ var readText = (file) => {
 function commitOf(from) {
   const root = gitRootOf(from);
   if (!root) return void 0;
-  let gitDir = path7.join(root, ".git");
+  let gitDir = path10.join(root, ".git");
   try {
-    if (fs7.statSync(gitDir).isFile()) {
+    if (fs10.statSync(gitDir).isFile()) {
       const m = /^gitdir:\s*(.+?)\s*$/m.exec(readText(gitDir) ?? "");
       if (!m) return void 0;
-      gitDir = path7.resolve(root, m[1]);
+      gitDir = path10.resolve(root, m[1]);
     }
   } catch {
     return void 0;
   }
-  const head = (readText(path7.join(gitDir, "HEAD")) ?? "").trim();
+  const head = (readText(path10.join(gitDir, "HEAD")) ?? "").trim();
   if (SHA.test(head)) return head;
   const ref = /^ref:\s*(\S+)$/.exec(head)?.[1];
   if (!ref) return void 0;
-  const common = (readText(path7.join(gitDir, "commondir")) ?? "").trim();
-  const dirs = [gitDir, ...common ? [path7.resolve(gitDir, common)] : []];
+  const common = (readText(path10.join(gitDir, "commondir")) ?? "").trim();
+  const dirs = [gitDir, ...common ? [path10.resolve(gitDir, common)] : []];
   for (const d of dirs) {
-    const v = (readText(path7.join(d, ref)) ?? "").trim();
+    const v = (readText(path10.join(d, ref)) ?? "").trim();
     if (SHA.test(v)) return v;
   }
   for (const d of dirs) {
-    for (const line of (readText(path7.join(d, "packed-refs")) ?? "").split(/\r?\n/)) {
+    for (const line of (readText(path10.join(d, "packed-refs")) ?? "").split(/\r?\n/)) {
       const m = /^([0-9a-f]{40}) (\S+)$/.exec(line);
       if (m && m[2] === ref) return m[1];
     }
@@ -2672,9 +3207,9 @@ function commitOf(from) {
 }
 function versionOf(from) {
   const stop = gitRootOf(from);
-  let dir = path7.resolve(from);
+  let dir = path10.resolve(from);
   for (let i = 0; i < MAX_UP; i++) {
-    const text2 = readText(path7.join(dir, "package.json"));
+    const text2 = readText(path10.join(dir, "package.json"));
     if (text2 !== void 0) {
       try {
         const v = JSON.parse(text2).version;
@@ -2682,7 +3217,7 @@ function versionOf(from) {
       } catch {
       }
     }
-    const up = path7.dirname(dir);
+    const up = path10.dirname(dir);
     if (up === dir || dir === stop) return void 0;
     dir = up;
   }
@@ -2698,26 +3233,26 @@ c=${commit ?? ""}`);
   return { key: h.digest("hex"), ...version ? { version } : {}, ...commit ? { commit } : {}, fileTime: new Date(newest).toISOString() };
 }
 function stampKit(root) {
-  if (!fs7.existsSync(path7.join(root, "dist", "service", "cli.js"))) throw new Error("the kit is not built");
+  if (!fs10.existsSync(path10.join(root, "dist", "service", "cli.js"))) throw new Error("the kit is not built");
   const files = [];
-  walk(root, path7.join(root, "dist"), 4, BUILT, files);
-  walk(root, path7.join(root, "bin"), 0, /^desktop-kit-service\.mjs$/, files);
+  walk(root, path10.join(root, "dist"), 4, BUILT, files);
+  walk(root, path10.join(root, "bin"), 0, /^desktop-kit-service\.mjs$/, files);
   let version;
   try {
-    version = JSON.parse(fs7.readFileSync(path7.join(root, "package.json"), "utf8")).version;
+    version = JSON.parse(fs10.readFileSync(path10.join(root, "package.json"), "utf8")).version;
   } catch {
   }
   return stampOf(files, version, commitOf(root));
 }
 function stampModule(file) {
-  const abs = path7.resolve(file);
-  fs7.statSync(abs);
-  const dir = path7.dirname(abs);
+  const abs = path10.resolve(file);
+  fs10.statSync(abs);
+  const dir = path10.dirname(abs);
   const files = [];
   walk(dir, dir, 3, APP_CODE, files);
-  if (!files.some((f) => f.rel === path7.basename(abs))) {
-    const st = fs7.statSync(abs);
-    files.push({ rel: path7.basename(abs), size: st.size, mtimeMs: st.mtimeMs });
+  if (!files.some((f) => f.rel === path10.basename(abs))) {
+    const st = fs10.statSync(abs);
+    files.push({ rel: path10.basename(abs), size: st.size, mtimeMs: st.mtimeMs });
   }
   return stampOf(files, versionOf(dir), commitOf(dir));
 }
@@ -2766,15 +3301,15 @@ async function withTimeout(p, ms) {
   }
 }
 async function importFile(file) {
-  const { mtimeMs } = fs8.statSync(file);
+  const { mtimeMs } = fs11.statSync(file);
   return import(`${pathToFileURL3(file).href}?v=${Math.round(mtimeMs)}`);
 }
 async function startServiceHost(o = {}) {
   assertNoInspector(o.execArgv, o.nodeOptions);
   const bindHost = o.host ?? LOOPBACK;
   assertLoopbackHost(bindHost);
-  const home = path8.resolve(o.home ?? serviceHome());
-  const log = o.log ?? fileLogger(path8.join(home, "logs", "service.log"));
+  const home = path11.resolve(o.home ?? serviceHome());
+  const log = o.log ?? fileLogger(path11.join(home, "logs", "service.log"));
   const now = o.now ?? (() => /* @__PURE__ */ new Date());
   const version = o.version ?? "0.0.0";
   const stopTimeoutMs = o.stopTimeoutMs ?? 1e4;
@@ -2801,7 +3336,7 @@ async function startServiceHost(o = {}) {
     if (inline.has(d.name)) throw new Error(`desktop-kit/service: two definitions are named ${d.name}`);
     inline.set(d.name, d);
   }
-  const leaseContext = { machine, log: log.child("lease"), dataDir: path8.join(home, "lease") };
+  const leaseContext = { machine, log: log.child("lease"), dataDir: path11.join(home, "lease") };
   let leaseSetting = JSON.stringify(settings.lease);
   let lease = failClosed(o.lease ?? await leaseFromSetting(settings.lease, leaseContext), log);
   let unsubscribe = () => {
@@ -2936,6 +3471,64 @@ async function startServiceHost(o = {}) {
     queue = p.then(() => void 0, () => void 0);
     return p;
   };
+  const syncOptions = o.manifestSync === false ? void 0 : o.manifestSync ?? {};
+  const kitFolder = syncOptions?.kitFolder ?? o.kitRoot;
+  const manifestSync = syncOptions ? createManifestSync({
+    home,
+    importModule,
+    log: log.child("manifest"),
+    ...kitFolder ? { kitFolder } : {},
+    ...syncOptions.role ? { role: syncOptions.role } : {}
+  }) : void 0;
+  const watchers = /* @__PURE__ */ new Map();
+  let syncDebounce;
+  let syncPoll;
+  const runManifestSync = async () => {
+    if (!manifestSync || stopping) return false;
+    try {
+      const r = await manifestSync.run();
+      if (r.changed) settings = loadSettings(home, (m) => log.warn(m));
+      watchManifests(r.watch);
+      return r.changed;
+    } catch (err) {
+      log.error("the manifest sync failed", err);
+      return false;
+    }
+  };
+  const watchManifests = (folders) => {
+    if (syncOptions?.watch === false || stopping) return;
+    const wanted = new Set(folders.map((f) => path11.resolve(f)));
+    for (const [folder, w] of watchers) {
+      if (wanted.has(folder)) continue;
+      w.close();
+      watchers.delete(folder);
+    }
+    for (const folder of wanted) {
+      if (watchers.has(folder)) continue;
+      try {
+        const w = fs11.watch(folder, { persistent: false }, (_event, file) => {
+          if (file === null || file === void 0 || String(file) === MANIFEST_FILE) scheduleManifestSync(syncOptions?.debounceMs ?? 500);
+        });
+        w.on("error", () => {
+          w.close();
+          watchers.delete(folder);
+        });
+        watchers.set(folder, w);
+      } catch {
+      }
+    }
+  };
+  const followManifests = () => enqueue(async () => {
+    if (await runManifestSync()) await reconcile();
+  }).catch((err) => log.error("could not follow the manifests", err));
+  const scheduleManifestSync = (delay) => {
+    if (stopping) return;
+    clearTimeout(syncDebounce);
+    syncDebounce = setTimeout(() => {
+      void followManifests();
+    }, delay);
+    syncDebounce.unref();
+  };
   const setState = (slot, state, error) => {
     if (slot.state !== state) slot.since = now().getTime();
     slot.state = state;
@@ -2953,12 +3546,12 @@ async function startServiceHost(o = {}) {
   };
   const context = (slot, def, signal) => {
     const slog = log.child(def.name);
-    const dataDir = path8.join(home, "data", def.name);
-    fs8.mkdirSync(dataDir, { recursive: true });
-    const appDataDir = path8.join(home, "apps", def.app);
-    fs8.mkdirSync(appDataDir, { recursive: true });
-    const dailyFile = path8.join(dataDir, ".daily.json");
-    const retryFile = path8.join(dataDir, ".daily-retry.json");
+    const dataDir = path11.join(home, "data", def.name);
+    fs11.mkdirSync(dataDir, { recursive: true });
+    const appDataDir = path11.join(home, "apps", def.app);
+    fs11.mkdirSync(appDataDir, { recursive: true });
+    const dailyFile = path11.join(dataDir, ".daily.json");
+    const retryFile = path11.join(dataDir, ".daily-retry.json");
     const track = (t) => {
       slot.timers.add(t);
       return t;
@@ -3098,7 +3691,7 @@ async function startServiceHost(o = {}) {
         let busy = false;
         const readMap = (file) => {
           try {
-            const v = JSON.parse(fs8.readFileSync(file, "utf8"));
+            const v = JSON.parse(fs11.readFileSync(file, "utf8"));
             return typeof v === "object" && v !== null && !Array.isArray(v) ? v : {};
           } catch {
             return {};
@@ -3312,6 +3905,7 @@ async function startServiceHost(o = {}) {
     }
     if (settings.port !== port && o.port === void 0) log.warn(`the port changed to ${settings.port}: it takes effect when the service restarts`);
     tray.configure(trayOn ? settings.tray : void 0);
+    await runManifestSync();
     await reconcile();
     log.info("settings reloaded");
   });
@@ -3364,7 +3958,7 @@ async function startServiceHost(o = {}) {
     }
     return h;
   };
-  const controlFile = path8.join(home, CONTROL_FILE);
+  const controlFile = path11.join(home, CONTROL_FILE);
   let stoppedResolve;
   const stopped = new Promise((r) => {
     stoppedResolve = r;
@@ -3373,6 +3967,10 @@ async function startServiceHost(o = {}) {
   const stop = () => {
     stopPromise ??= (async () => {
       clearInterval(updateTimer);
+      clearInterval(syncPoll);
+      clearTimeout(syncDebounce);
+      for (const w of watchers.values()) w.close();
+      watchers.clear();
       await enqueue(async () => {
         stopping = true;
         unsubscribe();
@@ -3383,8 +3981,8 @@ async function startServiceHost(o = {}) {
       await lease.close();
       await tray.stop();
       try {
-        const c = JSON.parse(fs8.readFileSync(controlFile, "utf8"));
-        if (c.token === token) fs8.rmSync(controlFile, { force: true });
+        const c = JSON.parse(fs11.readFileSync(controlFile, "utf8"));
+        if (c.token === token) fs11.rmSync(controlFile, { force: true });
       } catch {
       }
       await new Promise((r) => {
@@ -3592,12 +4190,22 @@ async function startServiceHost(o = {}) {
   }
   tray.configure(trayOn ? settings.tray : void 0);
   subscribe();
-  await enqueue(reconcile);
+  await enqueue(async () => {
+    await runManifestSync();
+    await reconcile();
+  });
   log.info(`listening on http://${LOOPBACK}:${port} as ${machine.name}, lease ${lease.mode}`);
   log.info(`code: host ${describeCode(hostCode)}`);
   if (updateCheckMs > 0) {
     updateTimer = setInterval(checkUpdate, updateCheckMs);
     updateTimer.unref();
+  }
+  const manifestPollMs = syncOptions?.pollMs ?? 6e4;
+  if (manifestSync && manifestPollMs > 0) {
+    syncPoll = setInterval(() => {
+      void followManifests();
+    }, manifestPollMs);
+    syncPoll.unref();
   }
   return {
     home,
@@ -3619,7 +4227,7 @@ async function startServiceHost(o = {}) {
 }
 function readControl(home) {
   try {
-    const c = JSON.parse(fs8.readFileSync(path8.join(home, CONTROL_FILE), "utf8"));
+    const c = JSON.parse(fs11.readFileSync(path11.join(home, CONTROL_FILE), "utf8"));
     if (typeof c.port !== "number" || typeof c.token !== "string" || typeof c.pid !== "number") return null;
     return c;
   } catch {
@@ -3628,8 +4236,8 @@ function readControl(home) {
 }
 
 // src/service/firestore-copy.ts
-import fs9 from "fs";
-import path9 from "path";
+import fs12 from "fs";
+import path12 from "path";
 
 // src/sync/config.ts
 var DEFAULT_DATABASE = "(default)";
@@ -3638,12 +4246,12 @@ var isFirebaseUid = (uid) => typeof uid === "string" && /^[A-Za-z0-9_-]{1,128}$/
 var storeFolder = (store) => `${store.projectId}~${store.databaseId === DEFAULT_DATABASE ? "default" : store.databaseId}`;
 
 // src/sync/writes.ts
-function isDocPath(path13) {
-  const parts = path13.split("/");
+function isDocPath(path16) {
+  const parts = path16.split("/");
   return parts.length >= 2 && parts.length % 2 === 0 && parts.every((p) => p.length > 0 && p !== "." && p !== "..");
 }
-function isCollectionPath(path13) {
-  const parts = path13.split("/");
+function isCollectionPath(path16) {
+  const parts = path16.split("/");
   return parts.length % 2 === 1 && parts.every((p) => p.length > 0 && p !== "." && p !== "..");
 }
 
@@ -3657,18 +4265,18 @@ function isSyncCopy(raw) {
   if (c.source !== null && !(c.source && typeof c.source.projectId === "string" && typeof c.source.databaseId === "string" && typeof c.source.uid === "string")) return false;
   if (!c.collections || typeof c.collections !== "object" || Array.isArray(c.collections)) return false;
   return Object.entries(c.collections).every(
-    ([path13, docs]) => isCollectionPath(path13) && !!docs && typeof docs === "object" && !Array.isArray(docs) && Object.values(docs).every((d) => !!d && typeof d === "object" && !Array.isArray(d))
+    ([path16, docs]) => isCollectionPath(path16) && !!docs && typeof docs === "object" && !Array.isArray(docs) && Object.values(docs).every((d) => !!d && typeof d === "object" && !Array.isArray(d))
   );
 }
 var countCopy = (copy) => Object.values(copy.collections).reduce((n, docs) => n + Object.keys(docs).length, 0);
 var pathsOf = (copy) => Object.entries(copy.collections).flatMap(([coll, docs]) => Object.keys(docs).map((id) => `${coll}/${id}`));
 
 // src/service/firestore-copy.ts
-var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isObject4 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function bodyProblem(err) {
   if (err instanceof SyntaxError) return "not JSON";
   if (err instanceof Error && err.name === "TimeoutError") return "timed out";
-  const code = err instanceof Error && isObject2(err.cause) && typeof err.cause.code === "string" ? ` ${err.cause.code}` : "";
+  const code = err instanceof Error && isObject4(err.cause) && typeof err.cause.code === "string" ? ` ${err.cause.code}` : "";
   return `the read broke off${code}`;
 }
 function keyProjectId(file) {
@@ -3683,7 +4291,7 @@ function leaseFirestoreOf(ctx, o = {}) {
   const named = keyFileVariable ? env[keyFileVariable]?.trim() : void 0;
   let app;
   try {
-    const settings = parseSettings(JSON.parse(fs9.readFileSync(settingsFile(path9.resolve(ctx.dataDir, "..", "..")), "utf8")));
+    const settings = parseSettings(JSON.parse(fs12.readFileSync(settingsFile(path12.resolve(ctx.dataDir, "..", "..")), "utf8")));
     app = isFirestoreLease(settings.lease) ? settings.lease.firestore.apps[ctx.app] : void 0;
   } catch {
   }
@@ -3714,7 +4322,7 @@ function docPathOf(name) {
   return name.slice(i + "/documents/".length);
 }
 function restToPlain(value) {
-  if (!isObject2(value)) throw new Error("Firestore answered a value the copy cannot read");
+  if (!isObject4(value)) throw new Error("Firestore answered a value the copy cannot read");
   if ("nullValue" in value) return null;
   if ("booleanValue" in value) return value.booleanValue === true;
   if ("integerValue" in value) return Number(value.integerValue);
@@ -3724,19 +4332,19 @@ function restToPlain(value) {
   if ("referenceValue" in value) return { $ref: docPathOf(String(value.referenceValue)) };
   if ("bytesValue" in value) return { $bytes: String(value.bytesValue) };
   if ("geoPointValue" in value) {
-    const g = isObject2(value.geoPointValue) ? value.geoPointValue : {};
+    const g = isObject4(value.geoPointValue) ? value.geoPointValue : {};
     return { $geo: [Number(g.latitude ?? 0), Number(g.longitude ?? 0)] };
   }
   if ("arrayValue" in value) {
-    const values = isObject2(value.arrayValue) && Array.isArray(value.arrayValue.values) ? value.arrayValue.values : [];
+    const values = isObject4(value.arrayValue) && Array.isArray(value.arrayValue.values) ? value.arrayValue.values : [];
     return values.map(restToPlain);
   }
-  if ("mapValue" in value) return fieldsToPlain(isObject2(value.mapValue) ? value.mapValue.fields : void 0);
+  if ("mapValue" in value) return fieldsToPlain(isObject4(value.mapValue) ? value.mapValue.fields : void 0);
   throw new Error(`Firestore answered a kind of value the copy cannot read (${Object.keys(value).join(", ") || "none"})`);
 }
 function fieldsToPlain(fields) {
   const out = {};
-  if (!isObject2(fields)) return out;
+  if (!isObject4(fields)) return out;
   for (const [k, v] of Object.entries(fields)) out[k] = restToPlain(v);
   return out;
 }
@@ -3768,7 +4376,7 @@ function firestoreReader(o) {
     } catch (err) {
       unreadable = bodyProblem(err);
     }
-    const error = isObject2(json) && isObject2(json.error) ? json.error : void 0;
+    const error = isObject4(json) && isObject4(json.error) ? json.error : void 0;
     const missingDoc = missingOk && res.status === 404 && error?.status === "NOT_FOUND" && !/does not exist/i.test(typeof error.message === "string" ? error.message : "");
     if (res.status !== 200 && !missingDoc) {
       const status = typeof error?.status === "string" ? ` ${error.status}` : "";
@@ -3780,8 +4388,8 @@ function firestoreReader(o) {
   };
   const oddAnswer = (what) => new Error(`Firestore's answer to the read of ${what} is not in the shape a read answers with (200)`);
   const docOf = (d) => {
-    const path13 = docPathOf(String(d.name));
-    return { id: path13.slice(path13.lastIndexOf("/") + 1), path: path13, data: fieldsToPlain(d.fields) };
+    const path16 = docPathOf(String(d.name));
+    return { id: path16.slice(path16.lastIndexOf("/") + 1), path: path16, data: fieldsToPlain(d.fields) };
   };
   const assertCollection = (collection) => {
     if (!isCollectionPath(collection)) throw new Error(`Not a collection path: ${collection}`);
@@ -3790,12 +4398,12 @@ function firestoreReader(o) {
     get reads() {
       return reads;
     },
-    async get(path13) {
-      if (!isDocPath(path13)) throw new Error(`Not a document path: ${path13}`);
-      const r = await call(path13, `${base}/${segments(path13)}`, void 0, true);
+    async get(path16) {
+      if (!isDocPath(path16)) throw new Error(`Not a document path: ${path16}`);
+      const r = await call(path16, `${base}/${segments(path16)}`, void 0, true);
       reads += 1;
       if (r.status !== 200) return null;
-      if (!isObject2(r.json)) throw oddAnswer(path13);
+      if (!isObject4(r.json)) throw oddAnswer(path16);
       return docOf(r.json).data;
     },
     async list(collection) {
@@ -3805,7 +4413,7 @@ function firestoreReader(o) {
       do {
         const q = new URLSearchParams({ pageSize: String(pageSize), ...pageToken ? { pageToken } : {} });
         const r = await call(collection, `${base}/${segments(collection)}?${q}`);
-        if (!isObject2(r.json)) throw oddAnswer(collection);
+        if (!isObject4(r.json)) throw oddAnswer(collection);
         const body = r.json;
         const docs = Array.isArray(body.documents) ? body.documents : [];
         reads += Math.max(1, docs.length);
@@ -3855,7 +4463,7 @@ function firestoreReader(o) {
   };
 }
 var timeOf = (v) => {
-  const t = isObject2(v) && Array.isArray(v.$ts) ? v.$ts : null;
+  const t = isObject4(v) && Array.isArray(v.$ts) ? v.$ts : null;
   return t && typeof t[0] === "number" && typeof t[1] === "number" ? [t[0], t[1]] : null;
 };
 var later = (a, b) => a[0] > b[0] || a[0] === b[0] && a[1] > b[1];
@@ -3878,11 +4486,11 @@ async function readCopyRest(reader, spec, o = {}) {
     copy.collections[coll] ??= {};
     copy.collections[coll][d.id] = d.data;
   };
-  for (const path13 of spec.docs ?? []) {
-    const data = await reader.get(path13);
-    const i = path13.lastIndexOf("/");
-    copy.collections[path13.slice(0, i)] ??= {};
-    if (data) copy.collections[path13.slice(0, i)][path13.slice(i + 1)] = data;
+  for (const path16 of spec.docs ?? []) {
+    const data = await reader.get(path16);
+    const i = path16.lastIndexOf("/");
+    copy.collections[path16.slice(0, i)] ??= {};
+    if (data) copy.collections[path16.slice(0, i)][path16.slice(i + 1)] = data;
   }
   for (const coll of spec.collections ?? []) {
     copy.collections[coll] = {};
@@ -3895,20 +4503,20 @@ async function readCopyRest(reader, spec, o = {}) {
     const subs = (q.subcollections ?? []).map((s) => typeof s === "string" ? { id: s } : s);
     for (const d of found) {
       for (const sub of subs) {
-        const path13 = `${d.path}/${sub.id}`;
-        const before = previous?.collections[path13];
+        const path16 = `${d.path}/${sub.id}`;
+        const before = previous?.collections[path16];
         if (subReads >= budget) {
-          if (before) copy.collections[path13] = before;
-          else pending.push(path13);
+          if (before) copy.collections[path16] = before;
+          else pending.push(path16);
           continue;
         }
         const start = reader.reads;
         const carried = sub.appendOnly && before ? before : null;
-        const rows = carried && sub.appendOnly ? await reader.query(path13, { after: { field: sub.appendOnly, ts: latestTime(carried, sub.appendOnly) ?? [0, 0] } }) : await reader.list(path13);
+        const rows = carried && sub.appendOnly ? await reader.query(path16, { after: { field: sub.appendOnly, ts: latestTime(carried, sub.appendOnly) ?? [0, 0] } }) : await reader.list(path16);
         subReads += reader.reads - start;
         const docs = carried ? { ...carried } : {};
         for (const r of rows) docs[r.id] = r.data;
-        copy.collections[path13] = docs;
+        copy.collections[path16] = docs;
       }
     }
   }
@@ -3916,18 +4524,18 @@ async function readCopyRest(reader, spec, o = {}) {
 }
 
 // src/service/backup.ts
-import fs12 from "fs";
-import path12 from "path";
+import fs15 from "fs";
+import path15 from "path";
 
 // src/sync/desktop/backupWriter.ts
 import { EventEmitter as EventEmitter2 } from "events";
-import fs11 from "fs";
-import path11 from "path";
+import fs14 from "fs";
+import path14 from "path";
 
 // src/store/accountStore.ts
 import { EventEmitter } from "events";
-import fs10 from "fs";
-import path10 from "path";
+import fs13 from "fs";
+import path13 from "path";
 var isGoogleSub = (sub) => typeof sub === "string" && /^[0-9]{1,64}$/.test(sub);
 var AccountStore = class extends EventEmitter {
   constructor(o) {
@@ -3955,13 +4563,13 @@ var AccountStore = class extends EventEmitter {
   now;
   get dir() {
     if (!this.account) throw new Error("No copy is open");
-    return path10.join(this.o.root, this.account);
+    return path13.join(this.o.root, this.account);
   }
   get stateFile() {
-    return path10.join(this.dir, "state.json");
+    return path13.join(this.dir, "state.json");
   }
   get backupDir() {
-    return path10.join(this.dir, "backup");
+    return path13.join(this.dir, "backup");
   }
   /** Opens an account's copy, writing out the one open before. Emits 'opened' with the account. */
   async open(account) {
@@ -4015,8 +4623,8 @@ var AccountStore = class extends EventEmitter {
   /** A side file's path inside the open account's folder; anything that would leave it is refused. */
   file(...parts) {
     const dir = this.dir;
-    const target = path10.resolve(dir, ...parts);
-    if (!target.toLowerCase().startsWith(`${path10.resolve(dir).toLowerCase()}${path10.sep}`)) throw new Error("A side file must stay in the account folder");
+    const target = path13.resolve(dir, ...parts);
+    if (!target.toLowerCase().startsWith(`${path13.resolve(dir).toLowerCase()}${path13.sep}`)) throw new Error("A side file must stay in the account folder");
     return target;
   }
   /** A side file read as JSON (null when missing; a broken one set aside). */
@@ -4030,15 +4638,15 @@ var AccountStore = class extends EventEmitter {
   /** Moves a side file into <its folder>/removed/<name>-<time><ext> instead of deleting it: removals can be mistakes. */
   async setAside(...parts) {
     const file = this.file(...parts);
-    if (!fs10.existsSync(file)) return false;
-    const aside = path10.join(path10.dirname(file), "removed");
-    const ext = path10.extname(file);
-    await fs10.promises.mkdir(aside, { recursive: true });
+    if (!fs13.existsSync(file)) return false;
+    const aside = path13.join(path13.dirname(file), "removed");
+    const ext = path13.extname(file);
+    await fs13.promises.mkdir(aside, { recursive: true });
     try {
-      await fs10.promises.rename(file, path10.join(aside, `${path10.basename(file, ext)}-${Date.now()}${ext}`));
+      await fs13.promises.rename(file, path13.join(aside, `${path13.basename(file, ext)}-${Date.now()}${ext}`));
       return true;
     } catch (err) {
-      this.o.warn?.(`could not set ${path10.basename(file)} aside: ${err instanceof Error ? err.message : String(err)}`);
+      this.o.warn?.(`could not set ${path13.basename(file)} aside: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
   }
@@ -4145,7 +4753,7 @@ var BackupWriter = class extends EventEmitter2 {
     this.o = o;
     this.now = o.now ?? (() => /* @__PURE__ */ new Date());
     const opts = {
-      root: path11.join(o.root, storeFolder(o.store)),
+      root: path14.join(o.root, storeFolder(o.store)),
       empty: emptyCopy,
       load: (raw) => isSyncCopy(raw) ? raw : null,
       count: countCopy,
@@ -4232,8 +4840,8 @@ var BackupWriter = class extends EventEmitter2 {
       const copy = await this.read(name);
       if (copy) out.push({ name, kind, takenAt: copy.source ? copy.takenAt : null, count: countCopy(copy) });
     };
-    if (fs11.existsSync(path11.join(dir, "state.json"))) await add("state.json", "current");
-    const files = await fs11.promises.readdir(path11.join(dir, "backup")).catch(() => []);
+    if (fs14.existsSync(path14.join(dir, "state.json"))) await add("state.json", "current");
+    const files = await fs14.promises.readdir(path14.join(dir, "backup")).catch(() => []);
     for (const f of files.sort().reverse()) {
       if (DAILY_RE.test(f)) await add(`backup/${f}`, "daily");
       else if (NAMED_RE.test(f)) await add(`backup/${f}`, "named");
@@ -4289,7 +4897,7 @@ function sendJson2(res, status, body) {
   res.end(text2);
 }
 function assertBackupRoot(root) {
-  if (!path12.isAbsolute(root)) throw new Error("desktop-kit/service: the backup folder is given by its absolute path");
+  if (!path15.isAbsolute(root)) throw new Error("desktop-kit/service: the backup folder is given by its absolute path");
   const repo = repositoryOf(root);
   if (repo) throw new Error(`desktop-kit/service: the backup folder is inside the repository ${repo}; it belongs outside any repository`);
 }
@@ -4297,15 +4905,15 @@ function startServiceBackup(ctx, o) {
   const at = o.at ?? BACKUP_AT;
   assertTimeOfDay(at);
   const keep = o.keep ?? BACKUP_KEPT;
-  const root = o.root ?? path12.join(ctx.dataDir, "backup");
+  const root = o.root ?? path15.join(ctx.dataDir, "backup");
   assertBackupRoot(root);
   const now = o.now ?? (() => /* @__PURE__ */ new Date());
   const retryMs = o.retryMs ?? BACKUP_RETRY_MS;
-  const statusFile = path12.join(ctx.dataDir, STATUS_FILE);
+  const statusFile = path15.join(ctx.dataDir, STATUS_FILE);
   const store = o.firestore ? { projectId: o.firestore.projectId, databaseId: o.firestore.databaseId ?? DEFAULT_DATABASE } : null;
   let saved = {};
   try {
-    saved = JSON.parse(fs12.readFileSync(statusFile, "utf8"));
+    saved = JSON.parse(fs15.readFileSync(statusFile, "utf8"));
   } catch {
   }
   let running = null;
@@ -4460,6 +5068,7 @@ export {
   LEASE_RETRY_MS,
   LEASE_TTL_MS,
   LOOPBACK,
+  MANIFEST_FILE,
   MAX_ORIGINS,
   MAX_RUN_ATTEMPTS,
   MAX_TITLES,
@@ -4495,6 +5104,7 @@ export {
   commitOf,
   corsHeaders,
   createFirestoreLease,
+  createManifestSync,
   decodeFields,
   decodeValue,
   defaultSettings,
@@ -4550,6 +5160,7 @@ export {
   restToPlain,
   retryAtOf,
   retryDelayMs,
+  roleOfLease,
   runPath,
   saveSettings,
   serviceAccountToken,
