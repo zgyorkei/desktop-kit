@@ -64,6 +64,16 @@ Each entry holds the user's words verbatim (a quote is the user's own, never an 
 - Applies to: README.md#exit-dktrayexit, README.md#exit-only-for-an-app-whose-page-has-linked-dktrayexitunlinked, README.md#a-page-may-name-its-app-by-the-trays-key-or-its-tray-name-dktrayexitgone, src/service/tray.ts, src/service/host.ts, src/service/cli.ts
 - Status: live
 
+## D-DKIT-0007: The service registers every installed app's modules from its manifest (DK.SERVICE.MANIFEST-SYNC) (D-DKIT-0007)
+
+- Date: 2027-01-02
+- The user: "for the desktop kit, I was thinking that it would be a unified service, that serves all chrome applications, their processes, even when they are not running explicitly / sort of like a listener service that is always on, sitting in the background, so using an app's services doesn't require the app to be running, but the desktop kit alone would suffice (so 1 desktop kit app, with always running and answering services)"
+- Also the user, asked whether to queue this item: "yes, both"
+- Decision: The one desktop-kit service reads the desktop-kit.app.json of each app installed on the machine and registers the modules and origins it lists by itself, so an app that adds a module needs no `services add` on any machine; the per-machine switch still wins.
+- Taken under DK.SERVICE.MANIFEST-SYNC (2027-01-02, the agent's choices; the user may reverse any): the apps are found only from what the machine already knows (the apps and the apps folder in setup.json with the catalog's folder names, and the app root of every module already registered), never by scanning the disk, and a manifest under another id than the setup gives its folder is ignored; the sync runs at start, on `reload`, after `update` (which restarts the service), on a change of a manifest file (a watch, read after 500 ms of quiet) and every 60 s (the poll for a missed change and a module built since); the role is setup.json's, else inferred from the lease setting (solo, the preferred holder of the shared lease is mini, else pc); a module switched off by hand (`services off`, or found off when a sync takes over one registered by hand) is never switched on by a sync; a module gone from its manifest is switched off and marked gone, never deleted, and is switched on again when listed again unless off by hand; a listed module whose file is missing or does not load is pending with the manifest's build steps and fails nothing else; a manifest origin passes the checks of `origins add` one by one, is removed when its manifest drops it, is never allowed again once removed by hand, and a hand-added origin is never removed by a sync; a manifest with key-like text, broken JSON or a broken rule changes nothing of what it listed, with one warning; `services remove` of a listed module is registered again by the next sync, so `services off` is the way to keep it away.
+- Applies to: README.md#the-modules-an-apps-manifest-lists, README.md#origins-and-chromes-prompt, src/service/manifestSync.ts, src/service/host.ts, src/service/profile.ts, src/service/cli.ts
+- Status: live
+
 ## Left out
 
 Quotes the extractor found that are not the user's own words (a template, an agent's example, a quote of someone else), kept so a re-run does not add them again.

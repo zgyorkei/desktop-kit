@@ -423,6 +423,9 @@ repository. The setup program (`bin/desktop-kit-setup.mjs`) puts it and the apps
 - **Services by name, each off until it is switched on.** Each app adds its own service (a module). The switch is
   per machine, in the user's profile, never in a repository. A service that is off is never imported, let alone
   started.
+- **An app's modules register themselves.** The service reads the `desktop-kit.app.json` of each app installed on the
+  machine and registers the modules it lists, so an app that adds a module to its manifest needs no `services add`
+  (DK.SERVICE.MANIFEST-SYNC, [below](#the-modules-an-apps-manifest-lists)). The per-machine switch still wins.
 - **Two kinds.** `leased`: a timed job or a scraper, which runs only on the machine that holds the app's lease.
   `local`: answers on this PC only (such as the Claude route), never leased, and starts as soon as it is on.
 - **CORS from a list.** Only the apps' own origins, from a list in the profile, and pages on `http://127.0.0.1` get
@@ -482,6 +485,10 @@ node bin/desktop-kit-setup.mjs finish
 ```
 
 The choices are kept in `setup.json` in the service's profile folder, which refuses anything that looks like a key.
+The running service reads it too: the apps it names (each with its folder), its apps folder and its role are where
+the service finds the installed apps, and it then registers every module their manifests list by itself, at start,
+on `reload`, after `update` and when a manifest changes, so the setup is needed once per machine and per app, not once
+per module ([the modules an app's manifest lists](#the-modules-an-apps-manifest-lists)).
 
 **Updates.** `update --check` tells what is behind. `update` moves the kit to its newest tag (`--to <tag>` for
 another), fast-forwards each app (one with local changes is skipped, never reset), installs and builds again,
@@ -627,13 +634,18 @@ old files are kept, and anything that looks like a credential is redacted. Each 
   "machine": { "id": "5f0c1a2e-...", "name": "MINI-PC" },
   "port": 47380,
   "origins": ["https://lego-tracker.vercel.app"],
+  "originsFrom": { "https://lego-tracker.vercel.app": "lego-tracker" },
   "services": {
-    "lt-prices": { "module": "C:\\git_personal\\lego-tracker\\service\\prices.mjs", "app": "lego-tracker", "kind": "leased", "on": true },
-    "lt-claude": { "module": "C:\\git_personal\\lego-tracker\\service\\claude.mjs", "app": "lego-tracker", "kind": "local", "on": false }
+    "lt-prices": { "module": "C:\\git_personal\\lego-tracker\\service\\prices.mjs", "app": "lego-tracker", "kind": "leased", "on": true, "manifest": "lego-tracker" },
+    "lt-claude": { "module": "C:\\git_personal\\lego-tracker\\service\\claude.mjs", "app": "lego-tracker", "kind": "local", "on": false, "manifest": "lego-tracker", "offByHand": true }
   },
   "lease": "none"
 }
 ```
+
+`manifest`, `offByHand`, `gone`, `originsFrom`, `originsOff` and `pending` are the bookkeeping of the manifest sync
+([below](#the-modules-an-apps-manifest-lists)); a file from before it has none of them, and every entry in it reads
+as registered by hand.
 
 A service is on only with `"on": true`. Any other value, a missing entry, or a module path that is not absolute
 leaves it off (fail closed). An app's service is added once on each machine, and each machine switches it on or off
@@ -652,6 +664,55 @@ reads the settings and tries a service that failed again (its module is imported
 code into a service that runs: that is what the restart below does. The other commands are `run` (the service in the
 foreground), `stop`, `status`, `reload`, `restart`, `services remove <name>`, `log [lines]`, `where` and `help`.
 
+### The modules an app's manifest lists
+
+From DK.SERVICE.MANIFEST-SYNC (the user, 2 January 2027: one service that serves every Chrome app, always on, so an
+app's services need only the desktop kit). A module is registered by `services add`, by the setup program, and by the
+service itself: it reads the `desktop-kit.app.json` of each installed app and registers what the manifest lists and
+the machine lacks. An app that adds a module to its manifest (BLOK.AI's `blok-projects` was the first) needs no command
+on any machine.
+
+- **Which apps.** Only those this machine already knows, never a scan of the disk: the apps `setup.json` names (each
+  with its folder); the apps folder `setup.json` names, with the folder names of the catalog (`catalog/apps.json` of
+  the kit); and the app root of every module already registered (the nearest folder above the module that holds a
+  manifest, stopping at a repository's top), because a PC may be set up partly by hand. A folder with a manifest that
+  none of these names is ignored, and so is a manifest whose `app` is not the id the setup gives its folder.
+- **When.** At start; on `reload` (so `reload` is also how a person asks for it); after `update`, which restarts the
+  service; when a manifest file changes (a file watch on each app's folder, read after half a second of quiet); and
+  every 60 seconds, the slow look for a change a watch missed and for a module built since.
+- **Which modules.** Those the manifest lists for this machine's role: `role` in `setup.json`, else inferred from the
+  lease setting (`solo`: solo; the shared lease with this machine preferred: mini; anything else: pc). A module whose
+  `roles` leave this machine out is not registered.
+- **Registered.** A listed module whose file is there is imported once to read its name, app and kind (its `start` is
+  not called), registered, switched on and marked `"manifest": "<app id>"`. A leased module keeps the lease rules: the
+  lease decides whether it runs. A module registered by hand that a manifest lists is taken over as it is, with its
+  switch untouched.
+- **The switch of this machine wins.** `services off` records `"offByHand": true` and a sync never switches that
+  module on, through any number of syncs and restarts; a module found off when a sync takes it over counts as off by
+  hand. `services on` clears the record.
+- **Gone.** A module the manifest no longer lists is switched off and marked `"gone": true`, shown as gone by
+  `services list`, and kept: it is never deleted. Listed again, it is switched on again (unless it is off by hand).
+- **Not built yet.** A listed module whose file is missing (such as SmakMal's `service/dist`), or that does not load,
+  is kept as pending, with the manifest's build steps and the app's folder, in `services list` and once in the log,
+  and is registered by the next sync after the file is there. Nothing else fails for it.
+- **Names only.** A manifest with anything that looks like a key in it is refused, as `setup.json` refuses it; a
+  manifest that is not valid JSON, or breaks a rule of the manifest, changes nothing of what it listed, with one
+  warning. Nothing here reads a key store (no DPAPI, no Credential Manager): a key comes from the environment
+  variable the manifest names, as before.
+- **One log line per change.** Each change a sync makes (registered, took over, gone, back, origin allowed or
+  removed) is one line in the service log, naming the manifest. A complaint about a manifest is logged when it
+  appears, not again on each look.
+- **Where it came from.** `services list` has a column for it: `manifest:<app id>`, or `by hand`, and notes such as
+  `gone from its manifest` and `off by hand`. Modules listed and not registered yet follow as `pending` lines.
+- **`services remove`** drops the registration, but a manifest that lists the module registers it again on the next
+  sync; `services off <name>` is the switch that keeps it away, and the command says so.
+
+```text
+lt-prices     on   leased  lego-tracker  running   manifest:lego-tracker  C:\git_personal\lego-tracker\service\prices.mjs
+lt-claude     off  local   lego-tracker  not running  manifest:lego-tracker  C:\git_personal\lego-tracker\service\claude.mjs  (off by hand: a manifest sync keeps it off)
+service/dist/reminders.mjs  -  ?  smakmal  pending  manifest:smakmal  not built yet: run "npm run build:service" in C:\git_personal\smakmal
+```
+
 ### Origins, and Chrome's prompt
 
 ```powershell
@@ -663,6 +724,14 @@ never `*` or `null`. Origins are compared parsed and exact, so `https://lego-tra
 not match. A preview deployment has an origin of its own: add it while it is in use and remove it afterwards
 (`origins remove`). Pages on `http://127.0.0.1` (any port) are always answered, since only a program on this PC can
 serve one. A page may use GET, HEAD and POST with `Content-Type` and `Authorization` headers.
+
+**An installed app's manifest names its origins too** ([the modules an app's manifest lists](#the-modules-an-apps-manifest-lists)):
+each `https://host` line of its `origins` goes through the same checks as `origins add`, one by one, and only for an
+installed app. One that fails (`https://example.com:443`, `http://evil.example`, a wildcard, `*`, `null`, a path) is
+refused with a log line and the others stand; a line with a `{placeholder}` is the setup's to fill in and is left
+alone. `origins list` shows where each came from, `manifest:<app id>` or `by hand`. An origin a sync allowed goes when
+its manifest stops listing it; one added with `origins add` is the user's and stays. An origin taken away with
+`origins remove` is never allowed again by a sync, until it is added by hand again.
 
 Chrome treats an https page calling `127.0.0.1` as a local network request. The service answers the preflight's
 `Access-Control-Request-Private-Network` with `Access-Control-Allow-Private-Network: true`, and newer Chrome versions
