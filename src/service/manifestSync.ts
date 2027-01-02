@@ -101,7 +101,7 @@ function readAppManifest(folder: string, entry?: CatalogEntry): ManifestRead {
   }
   if (looksLikeKeyMaterial(text)) return { ok: false, error: 'holds something that looks like a key: a manifest carries names only' };
   let raw: unknown;
-  try { raw = JSON.parse(text.replace(/^﻿/, '')); } catch { return { ok: false, error: 'is not valid JSON' }; }
+  try { raw = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return { ok: false, error: 'is not valid JSON' }; }
   if (!isObject(raw)) return { ok: false, error: 'is not a JSON object' };
   const origins: unknown[] = Array.isArray(raw.origins) ? raw.origins : [];
   try {

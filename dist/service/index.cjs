@@ -1841,7 +1841,7 @@ function readAppManifest(folder, entry) {
   if (looksLikeKeyMaterial(text2)) return { ok: false, error: "holds something that looks like a key: a manifest carries names only" };
   let raw;
   try {
-    raw = JSON.parse(text2.replace(/^﻿/, ""));
+    raw = JSON.parse(text2.replace(/^\uFEFF/, ""));
   } catch {
     return { ok: false, error: "is not valid JSON" };
   }
