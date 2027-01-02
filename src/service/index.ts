@@ -9,8 +9,8 @@ export {
 } from './define';
 export {
   CONTROL_HEADER, readControl, startServiceHost,
-  type ControlInfo, type Health, type HealthCode, type HealthLease, type HealthService, type RestartState, type ServiceHost, type ServiceHostOptions,
-  type ServiceState,
+  type ControlInfo, type Health, type HealthCode, type HealthLease, type HealthService, type ManifestSyncHostOptions, type RestartState,
+  type ServiceHost, type ServiceHostOptions, type ServiceState,
 } from './host';
 export {
   failClosed, leaseFromSetting, noLease, soloLease,
@@ -39,6 +39,10 @@ export {
 } from './backup';
 export { fileLogger, memoryLogger, publicMessage, redact, type FileLoggerOptions, type Logger } from './log';
 export {
+  MANIFEST_FILE, createManifestSync, roleOfLease,
+  type ManifestSync, type ManifestSyncOptions, type ManifestSyncResult, type SyncRole,
+} from './manifestSync';
+export {
   CORS_HEADERS, CORS_METHODS, checkRequest, corsHeaders, hostAllowed, isLoopbackOrigin, normalizeOrigin, originAllowed, preflightHeaders,
   type RequestCheck,
 } from './origins';
@@ -47,7 +51,7 @@ export {
   loadSettings, parseSettings, registerService, removeLeaseApp, removeOrigin, saveSettings, serviceHome, setFirestoreLease, setLeaseApp,
   setLeasePreferred, setServiceOn, settingsFile, unregisterService, updateSettings,
   APP_ID, removeTrayApp, setTrayApp, setTrayOn, setTrayPwaKit, trayAppProblem,
-  type FirestoreLeaseApp, type FirestoreLeaseSetting, type LeaseSetting, type ServiceEntry, type ServiceKind, type ServiceSettings,
+  type FirestoreLeaseApp, type FirestoreLeaseSetting, type LeaseSetting, type PendingModule, type ServiceEntry, type ServiceKind, type ServiceSettings,
   type TrayApp, type TraySetting,
 } from './profile';
 export { SHORTCUT_FILE, SHORTCUT_PS, autostartShortcut, hostAutostart, startupFolder, type Shortcut } from './autostart';

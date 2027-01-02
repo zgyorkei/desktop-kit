@@ -360,11 +360,22 @@ async function servicesCommand(home: string, sub: string | undefined, rest: stri
       const s = loadSettings(home);
       const running = await healthOf(home);
       const names = Object.keys(s.services).sort();
-      if (!names.length) { out('no service registered on this machine'); return 0; }
+      if (!names.length) out('no service registered on this machine');
       for (const name of names) {
         const e = s.services[name];
         const state = running?.health.services.find((x) => x.name === name)?.state ?? 'not running';
-        out(`${name.padEnd(24)} ${(e.on ? 'on' : 'off').padEnd(4)} ${(e.kind ?? '?').padEnd(7)} ${(e.app ?? '?').padEnd(18)} ${state.padEnd(12)} ${e.module ?? '(in process)'}`);
+        // where it came from: the manifest of an app (the service registered it, or took it over), or by hand
+        const from = e.manifest ? `manifest:${e.manifest}` : 'by hand';
+        const notes = [
+          ...(e.gone ? ['gone from its manifest'] : []),
+          ...(e.offByHand && !e.on ? ['off by hand: a manifest sync keeps it off'] : []),
+        ];
+        out(`${name.padEnd(24)} ${(e.on ? 'on' : 'off').padEnd(4)} ${(e.kind ?? '?').padEnd(7)} ${(e.app ?? '?').padEnd(18)} ${state.padEnd(12)} ${from.padEnd(22)} ${e.module ?? '(in process)'}${notes.length ? `  (${notes.join('; ')})` : ''}`);
+      }
+      // listed by a manifest, not registered: its file is not built yet (or does not load)
+      for (const p of s.pending ?? []) {
+        const steps = p.build?.map((b) => b.join(' ')).join(' && ');
+        out(`${p.module.padEnd(24)} ${'-'.padEnd(4)} ${'?'.padEnd(7)} ${p.app.padEnd(18)} ${'pending'.padEnd(12)} ${`manifest:${p.app}`.padEnd(22)} ${p.why === 'missing' ? `not built yet${steps ? `: run "${steps}" in ${p.folder}` : ''}` : `does not load (${p.error ?? 'error'})`}`);
       }
       return 0;
     }
@@ -390,8 +401,10 @@ async function servicesCommand(home: string, sub: string | undefined, rest: stri
     case 'remove': {
       const name = rest[0];
       if (!name) { err('services remove <name>'); return 2; }
+      const listedBy = loadSettings(home).services[name]?.manifest;
       if (!unregisterService(home, name)) { out(`${name} was not registered`); return 0; }
-      await after(`removed ${name}`);
+      // a sync registers what the manifest lists again: off is the switch that stays
+      await after(`removed ${name}${listedBy ? ` (the manifest of ${listedBy} lists it, so the service registers it again; "services off ${name}" keeps it off)` : ''}`);
       return 0;
     }
     default: err(USAGE); return 2;
@@ -402,7 +415,13 @@ async function originsCommand(home: string, sub: string | undefined, rest: strin
   switch (sub) {
     case undefined: case 'list': {
       const s = loadSettings(home);
-      out(s.origins.length ? s.origins.join('\n') : `no origins (pages on http://${LOOPBACK} only)`);
+      if (!s.origins.length) { out(`no origins (pages on http://${LOOPBACK} only)`); return 0; }
+      // where each came from: the manifest of an app (a sync allowed it), or by hand
+      const width = Math.max(...s.origins.map((o) => o.length));
+      for (const o of s.origins) {
+        const from = s.originsFrom?.[o];
+        out(`${o.padEnd(width)}  ${from ? `manifest:${from}` : 'by hand'}`);
+      }
       return 0;
     }
     case 'add': case 'remove': {

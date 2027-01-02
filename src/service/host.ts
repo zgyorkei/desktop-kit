@@ -11,6 +11,7 @@ import {
 } from './define';
 import { failClosed, leaseFromSetting, type ClaimOptions, type Lease, type LeaseHolder, type LeaseRole, type LeaseState } from './lease';
 import { fileLogger, publicMessage, type Logger } from './log';
+import { MANIFEST_FILE, createManifestSync, type SyncRole } from './manifestSync';
 import { checkRequest, corsHeaders, preflightHeaders } from './origins';
 import { CONTROL_FILE, NAME, isOn, loadSettings, serviceHome, type ServiceKind, type ServiceSettings } from './profile';
 import { Tray, readJsonBody, type TrayOptions, type TrayUpdate } from './tray';
@@ -93,6 +94,24 @@ export interface ServiceHostOptions {
   onRestart?: () => void;
   /** How an app module's code is stamped (tests; default stampModule). */
   stampModule?: (file: string) => CodeStamp;
+  /**
+   * DK.SERVICE.MANIFEST-SYNC: the host registers the modules of every installed app from its desktop-kit.app.json, at
+   * start, on a reload and when a manifest changes. false: no sync (the modules registered by hand are all there is).
+   */
+  manifestSync?: false | ManifestSyncHostOptions;
+}
+
+export interface ManifestSyncHostOptions {
+  /** The kit's folder, for the catalog (default: the `kitRoot` option, else setup.json's kit folder). */
+  kitFolder?: string;
+  /** Watch each installed app's folder for a change of its manifest (default true). */
+  watch?: boolean;
+  /** A change must be quiet this long before the manifests are read again (default 500 ms). */
+  debounceMs?: number;
+  /** The slow look at every manifest, in case a watch misses a change, and for a module built since (default 1 minute; 0: never). */
+  pollMs?: number;
+  /** This machine's role, when neither setup.json nor the lease setting tells it. */
+  role?: SyncRole;
 }
 
 /** Where a restart for an update stands: `manual`: it is not offered (the host has no onRestart). */
@@ -398,6 +417,68 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     const p = queue.then(fn);
     queue = p.then(() => undefined, () => undefined);
     return p;
+  };
+
+  // DK.SERVICE.MANIFEST-SYNC: the modules of every installed app, from its manifest. A sync changes service.json (the
+  // modules registered, switched on or marked gone, the origins) and the host then reads it; one that fails (or finds a
+  // manifest it cannot read) never stops the host or the other services.
+  const syncOptions = o.manifestSync === false ? undefined : (o.manifestSync ?? {});
+  const kitFolder = syncOptions?.kitFolder ?? o.kitRoot;
+  const manifestSync = syncOptions
+    ? createManifestSync({
+      home, importModule, log: log.child('manifest'),
+      ...(kitFolder ? { kitFolder } : {}),
+      ...(syncOptions.role ? { role: syncOptions.role } : {}),
+    })
+    : undefined;
+  const watchers = new Map<string, fs.FSWatcher>();
+  let syncDebounce: NodeJS.Timeout | undefined;
+  let syncPoll: NodeJS.Timeout | undefined;
+
+  /** Reads the manifests now (call it inside the queue); true when the settings changed and were read again. */
+  const runManifestSync = async (): Promise<boolean> => {
+    if (!manifestSync || stopping) return false;
+    try {
+      const r = await manifestSync.run();
+      if (r.changed) settings = loadSettings(home, (m) => log.warn(m));
+      watchManifests(r.watch);
+      return r.changed;
+    } catch (err) {
+      log.error('the manifest sync failed', err);
+      return false;
+    }
+  };
+
+  /** A watch on each installed app's folder (not below it): a change of its manifest file starts a sync after a quiet moment. */
+  const watchManifests = (folders: string[]) => {
+    if (syncOptions?.watch === false || stopping) return;
+    const wanted = new Set(folders.map((f) => path.resolve(f)));
+    for (const [folder, w] of watchers) {
+      if (wanted.has(folder)) continue;
+      w.close();
+      watchers.delete(folder);
+    }
+    for (const folder of wanted) {
+      if (watchers.has(folder)) continue;
+      try {
+        const w = fs.watch(folder, { persistent: false }, (_event, file) => {
+          if (file === null || file === undefined || String(file) === MANIFEST_FILE) scheduleManifestSync(syncOptions?.debounceMs ?? 500);
+        });
+        w.on('error', () => { w.close(); watchers.delete(folder); });
+        watchers.set(folder, w);
+      } catch { /* not watchable (gone, or a share): the slow look finds the change */ }
+    }
+  };
+
+  const followManifests = () => enqueue(async () => {
+    if (await runManifestSync()) await reconcile();
+  }).catch((err) => log.error('could not follow the manifests', err));
+
+  const scheduleManifestSync = (delay: number) => {
+    if (stopping) return;
+    clearTimeout(syncDebounce);
+    syncDebounce = setTimeout(() => { void followManifests(); }, delay);
+    syncDebounce.unref();
   };
 
   const setState = (slot: Slot, state: ServiceState, error?: string) => {
@@ -758,6 +839,8 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
     }
     if (settings.port !== port && o.port === undefined) log.warn(`the port changed to ${settings.port}: it takes effect when the service restarts`);
     tray.configure(trayOn ? settings.tray : undefined);
+    // the manifests are read again with the settings (`reload` is also how a person asks for it)
+    await runManifestSync();
     await reconcile();
     log.info('settings reloaded');
   });
@@ -821,6 +904,10 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   const stop = (): Promise<void> => {
     stopPromise ??= (async () => {
       clearInterval(updateTimer);
+      clearInterval(syncPoll);
+      clearTimeout(syncDebounce);
+      for (const w of watchers.values()) w.close();
+      watchers.clear();
       await enqueue(async () => {
         stopping = true;
         unsubscribe();
@@ -982,12 +1069,21 @@ export async function startServiceHost(o: ServiceHostOptions = {}): Promise<Serv
   // before the services start, so a count a service sets in start() is kept
   tray.configure(trayOn ? settings.tray : undefined);
   subscribe();
-  await enqueue(reconcile);
+  // the manifests first: a module an app added since the service last ran starts with the others
+  await enqueue(async () => {
+    await runManifestSync();
+    await reconcile();
+  });
   log.info(`listening on http://${LOOPBACK}:${port} as ${machine.name}, lease ${lease.mode}`);
   log.info(`code: host ${describeCode(hostCode)}`);
   if (updateCheckMs > 0) {
     updateTimer = setInterval(checkUpdate, updateCheckMs);
     updateTimer.unref();
+  }
+  const manifestPollMs = syncOptions?.pollMs ?? 60_000;
+  if (manifestSync && manifestPollMs > 0) {
+    syncPoll = setInterval(() => { void followManifests(); }, manifestPollMs);
+    syncPoll.unref();
   }
 
   return {

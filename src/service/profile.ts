@@ -22,6 +22,29 @@ export interface ServiceEntry {
   kind?: ServiceKind;
   /** The per-machine switch. Missing or anything but true: off. */
   on: boolean;
+  /**
+   * DK.SERVICE.MANIFEST-SYNC: the app whose desktop-kit.app.json lists this module (a sync registered it, or took over
+   * what was registered by hand). Absent: registered by hand and listed in no manifest.
+   */
+  manifest?: string;
+  /** Switched off by hand (`services off`, or found off when the sync took it over): a sync never switches it on. */
+  offByHand?: boolean;
+  /** The module is no longer listed in its manifest: the sync switched it off, and `services list` shows it as gone. */
+  gone?: boolean;
+}
+
+/** A module a manifest lists that this machine could not register yet: its file is not built, or it did not load. */
+export interface PendingModule {
+  /** The app's id in its manifest, and the app's folder. */
+  app: string;
+  folder: string;
+  /** The module as the manifest names it (a path inside the app, with /). */
+  module: string;
+  why: 'missing' | 'error';
+  /** Why it did not load (redacted, one line); only for `error`. */
+  error?: string;
+  /** The manifest's build steps for it, when it names some (each one a program and its arguments). */
+  build?: string[][];
 }
 
 /** An app's Firebase project, where the shared lease keeps the app's lease document and its job runs. */
@@ -80,7 +103,13 @@ export interface ServiceSettings {
   port: number;
   /** The web apps' own origins that may call the service (https, e.g. https://lego-tracker.vercel.app). */
   origins: string[];
+  /** Where an origin came from: origin -> the app whose manifest listed it. An origin not named here was added by hand. */
+  originsFrom?: Record<string, string>;
+  /** Origins removed by hand (`origins remove`): a manifest sync never adds them again. */
+  originsOff?: string[];
   services: Record<string, ServiceEntry>;
+  /** Modules a manifest lists that could not be registered yet (not built, or not loading); `services list` shows them. */
+  pending?: PendingModule[];
   lease: LeaseSetting;
   /** The tray (read settings always have it; a file without it reads as on with no app, so no tray). */
   tray?: TraySetting;
@@ -227,9 +256,45 @@ export function parseSettings(raw: unknown, warn: (message: string) => void = ()
     else if (e.module !== undefined) { warn(`the service ${name} names no absolute module path: it stays off`); entry.on = false; }
     if (typeof e.app === 'string' && NAME.test(e.app)) entry.app = e.app;
     if (e.kind === 'leased' || e.kind === 'local') entry.kind = e.kind;
+    // DK.SERVICE.MANIFEST-SYNC: a file from before it has none of these, and reads as registered by hand
+    if (typeof e.manifest === 'string' && NAME.test(e.manifest)) entry.manifest = e.manifest;
+    if (e.offByHand === true) entry.offByHand = true;
+    if (e.gone === true) entry.gone = true;
     services[name] = entry;
   }
-  return { machine: { id: m.id, name: m.name }, port, origins, services, lease: readLease(raw.lease, warn), tray: readTray(raw.tray, warn) };
+  const settings: ServiceSettings = { machine: { id: m.id, name: m.name }, port, origins, services, lease: readLease(raw.lease, warn), tray: readTray(raw.tray, warn) };
+  const originsFrom: Record<string, string> = {};
+  for (const [o, app] of Object.entries(isObject(raw.originsFrom) ? raw.originsFrom : {})) {
+    if (origins.includes(o) && typeof app === 'string' && NAME.test(app)) originsFrom[o] = app;
+  }
+  if (Object.keys(originsFrom).length) settings.originsFrom = originsFrom;
+  const originsOff: string[] = [];
+  for (const o of Array.isArray(raw.originsOff) ? raw.originsOff : []) {
+    try {
+      const n = normalizeOrigin(String(o));
+      if (!originsOff.includes(n)) originsOff.push(n);
+    } catch { /* not an origin: it blocks nothing */ }
+  }
+  if (originsOff.length) settings.originsOff = originsOff;
+  const pending = readPending(raw.pending);
+  if (pending.length) settings.pending = pending;
+  return settings;
+}
+
+function readPending(v: unknown): PendingModule[] {
+  const out: PendingModule[] = [];
+  for (const p of Array.isArray(v) ? v : []) {
+    if (!isObject(p) || typeof p.app !== 'string' || !NAME.test(p.app) || typeof p.folder !== 'string' || !path.isAbsolute(p.folder)) continue;
+    if (typeof p.module !== 'string' || !p.module || (p.why !== 'missing' && p.why !== 'error')) continue;
+    const entry: PendingModule = { app: p.app, folder: p.folder, module: p.module, why: p.why };
+    if (typeof p.error === 'string') entry.error = p.error;
+    if (Array.isArray(p.build)) {
+      const build = p.build.filter((s): s is string[] => Array.isArray(s) && s.length > 0 && s.every((a) => typeof a === 'string'));
+      if (build.length) entry.build = build;
+    }
+    out.push(entry);
+  }
+  return out;
 }
 
 /** Fresh settings for this machine: a new id, the computer's name, nothing registered, nothing on. */
@@ -288,7 +353,10 @@ export function registerService(home: string, name: string, entry: Omit<ServiceE
   if (entry.module !== undefined && !path.isAbsolute(entry.module)) throw new Error('desktop-kit/service: a service module is given by its absolute path');
   return updateSettings(home, (s) => {
     const was = s.services[name];
-    s.services[name] = { ...was, ...entry, on: entry.on ?? was?.on ?? false };
+    const next: ServiceEntry = { ...was, ...entry, on: entry.on ?? was?.on ?? false };
+    // switched on by hand: a sync may keep it on
+    if (entry.on === true) delete next.offByHand;
+    s.services[name] = next;
   });
 }
 
@@ -298,18 +366,28 @@ export function unregisterService(home: string, name: string): boolean {
   return had;
 }
 
-/** Turns a registered service on or off on this machine. */
+/**
+ * Turns a registered service on or off on this machine. The switch is the user's: one switched off is recorded as off by
+ * hand, and a manifest sync keeps it off (DK.SERVICE.MANIFEST-SYNC); switched on again, the record goes.
+ */
 export function setServiceOn(home: string, name: string, on: boolean): ServiceSettings {
   return updateSettings(home, (s) => {
     const e = s.services[name];
     if (!e) throw new Error(`desktop-kit/service: no service ${name} is registered on this machine`);
     e.on = on;
+    if (on) delete e.offByHand;
+    else e.offByHand = true;
   });
 }
 
+/** Allows an origin by hand (the same checks a manifest's origins pass). It is then the user's: a manifest dropping it later does not remove it. */
 export function addOrigin(home: string, origin: string): string {
   const n = normalizeOrigin(origin);
-  updateSettings(home, (s) => { if (!s.origins.includes(n)) s.origins.push(n); });
+  updateSettings(home, (s) => {
+    if (!s.origins.includes(n)) s.origins.push(n);
+    if (s.originsFrom) { delete s.originsFrom[n]; if (!Object.keys(s.originsFrom).length) delete s.originsFrom; }
+    if (s.originsOff) { s.originsOff = s.originsOff.filter((o) => o !== n); if (!s.originsOff.length) delete s.originsOff; }
+  });
   return n;
 }
 
@@ -359,7 +437,13 @@ export function removeOrigin(home: string, origin: string): boolean {
   let n: string;
   try { n = normalizeOrigin(origin); } catch { n = origin; }
   let had = false;
-  updateSettings(home, (s) => { had = s.origins.includes(n); s.origins = s.origins.filter((o) => o !== n); });
+  updateSettings(home, (s) => {
+    had = s.origins.includes(n);
+    s.origins = s.origins.filter((o) => o !== n);
+    if (s.originsFrom) { delete s.originsFrom[n]; if (!Object.keys(s.originsFrom).length) delete s.originsFrom; }
+    // removed by hand: no manifest sync allows it again
+    if (had && !(s.originsOff ?? []).includes(n)) s.originsOff = [...(s.originsOff ?? []), n];
+  });
   return had;
 }
 
