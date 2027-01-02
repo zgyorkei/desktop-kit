@@ -1,0 +1,24 @@
+/* Choice B: the flyout panel, drawn with what a WinForms form in the host can do: flat, square, dark, no blur. */
+.panel{position:absolute;right:10px;bottom:54px;width:384px;max-height:calc(100% - 48px - 24px);display:flex;flex-direction:column;background:#202020;border:1px solid #4a4a4a;box-shadow:0 8px 24px rgba(0,0,0,.6);color:#f0f0f0;font:12px "Segoe UI",Tahoma,sans-serif;z-index:55}
+.panel .phead{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid #3a3a3a;background:#272727}
+.panel .pn{flex:1;min-width:0;display:flex;flex-direction:column}.panel .pn b{font-size:13px}.panel .pn b i{font-style:normal;font-weight:400;color:#fcd34d;font-size:11px;margin-left:4px}
+.panel .pn span{color:#b9b9b9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.panel .hl.ok{color:#86efac}.panel .hl.fail{color:#fca5a5}.panel .hl.upd{color:#fcd34d}.panel .hl.off{color:#b9b9b9}
+.panel .pbody{overflow-y:auto;padding:6px 8px;flex:1}
+.panel .pc{background:#2b2b2b;border:1px solid #3a3a3a;padding:7px 8px;margin:4px 0}
+.panel .pc.off{opacity:.6}
+.panel .pr{display:flex;align-items:center;gap:9px}
+.panel .pchips{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 2px 33px}
+.panel .pfoot{display:flex;align-items:center;justify-content:space-between;margin:6px 0 0 33px}
+.panel .pb{background:#3a3a3a;border:1px solid #4d4d4d;color:#f0f0f0;font:inherit;font-size:11.5px;padding:2px 8px;cursor:default;min-height:22px}
+.panel .pb:hover:not(:disabled){background:#4a4a4a;border-color:#6a6a6a}
+.panel .pb.main{background:#0f766e;border-color:#14b8a6}.panel .pb.main:hover:not(:disabled){background:#0d9488}
+.panel .pb.on{border-color:#14b8a6}.panel .pb.warn{color:#fecaca}
+.panel .pb:disabled{color:#888}
+.panel .pbottom{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid #3a3a3a;background:#272727}
+.panel .sp2{flex:1}
+.panel .sw{display:flex;align-items:center;gap:6px;color:#d8d8d8;font-size:11.5px;cursor:default}
+.panel .sw input{display:none}
+.panel .sw i{width:30px;height:14px;border:1px solid #888;border-radius:8px;position:relative;display:inline-block;background:#1a1a1a}
+.panel .sw i::after{content:'';position:absolute;left:2px;top:2px;width:8px;height:8px;border-radius:50%;background:#bbb}
+.panel .sw input:checked+i{background:#0f766e;border-color:#14b8a6}.panel .sw input:checked+i::after{left:18px;background:#fff}

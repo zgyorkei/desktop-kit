@@ -1,0 +1,33 @@
+/* Choice C: the Desktop Kit app's window (a web page, so it may look like the user's apps: dark, rounded). */
+.win.kitwin .body b{color:#f1f3f8}
+.kitwin .kban{display:flex;align-items:center;gap:12px;padding:8px 14px;font-size:12.5px}
+.kitwin .kban.fail{background:#7f1d1d;color:#fee2e2}.kitwin .kban.upd{background:#713f12;color:#fef3c7}.kitwin .kban.off{background:#2b2f3a;color:#cbd5e1}
+.kitwin .kban .kb{margin-left:auto}
+.kitwin .ktabs{display:flex;gap:2px;padding:8px 14px 0;border-bottom:1px solid #2b2f3a;background:#181b22}
+.kitwin .kt{background:none;border:0;color:#a3a9b8;font:inherit;font-size:13px;padding:7px 14px;border-bottom:2px solid transparent;cursor:pointer}
+.kitwin .kt.on{color:#fff;border-bottom-color:#14b8a6}.kitwin .kt:hover{color:#fff}
+.kitwin .kbody{padding:10px 14px}
+.kitwin .ka{background:#232733;border:1px solid #303645;border-radius:10px;padding:10px 12px;margin:0 0 9px}
+.kitwin .ka.off{opacity:.6}
+.kitwin .kr{display:flex;align-items:center;gap:11px}
+.kitwin .kn{flex:1;min-width:0;display:flex;flex-direction:column}.kitwin .kn b{font-size:14px}.kitwin .kn b i{font-style:normal;font-weight:400;color:#fcd34d;font-size:11.5px;margin-left:6px}
+.kitwin .kn span{color:#a3a9b8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kitwin .kl{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:7px 0 0 45px}
+.kitwin .kl em{font-style:normal;color:#7b8294;font-size:11px;width:92px}
+.kitwin .kb{background:#2d3343;border:1px solid #3c4457;color:#e6e9ef;border-radius:6px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer;margin:0}
+.kitwin .kb:hover:not(:disabled){background:#39415a}.kitwin .kb:disabled{color:#737b8c}
+.kitwin .kb.main{background:#0f766e;border-color:#14b8a6}.kitwin .kb.main:hover{background:#0d9488}.kitwin .kb.on{border-color:#14b8a6}.kitwin .kb.warn{color:#fecaca}
+.kitwin .sp2{flex:1}
+.kitwin .ksw{display:flex;align-items:center;gap:7px;font-size:12px;color:#cbd5e1;cursor:pointer;margin:4px 12px 4px 0}
+.kitwin .ksw input{display:none}
+.kitwin .ksw i{width:32px;height:16px;border-radius:9px;background:#3a4052;position:relative;display:inline-block}
+.kitwin .ksw i::after{content:'';position:absolute;left:3px;top:3px;width:10px;height:10px;border-radius:50%;background:#cbd5e1}
+.kitwin .ksw input:checked+i{background:#0f766e}.kitwin .ksw input:checked+i::after{left:19px;background:#fff}
+.kitwin .ksec{margin:0 0 12px}.kitwin .ksec h4{margin:0 0 5px;font-size:13px;color:#cfd5e3}.kitwin .ksec p{margin:4px 0;font-size:12.5px}.kitwin .mut{color:#8b93a6}
+.kitwin .hl.ok{color:#86efac}.kitwin .hl.fail{color:#fca5a5}.kitwin .hl.upd{color:#fcd34d}.kitwin .hl.off{color:#a3a9b8}
+.kitwin table.kt2{width:100%;border-collapse:collapse;font-size:12px;margin:4px 0}
+.kitwin table.kt2 th,.kitwin table.kt2 td{border:0;border-bottom:1px solid #2b2f3a;padding:5px 8px;text-align:left;background:none}
+.kitwin table.kt2 th{color:#8b93a6;font-weight:400}.kitwin .st.ok{color:#86efac}.kitwin .st.fail{color:#fca5a5}.kitwin .st.off{color:#8b93a6}
+.kitwin code{background:#14161b;border:1px solid #2b2f3a;color:#cbd5e1}
+.kitwin .kh{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid #2b2f3a}
+.kitwin .kh div{flex:1;display:flex;flex-direction:column}.kitwin .kh span{color:#a3a9b8;font-size:12px}.kitwin .kh time{color:#7b8294;font-size:11.5px}

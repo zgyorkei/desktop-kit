@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Desktop Kit tray, choice B: One icon, a flyout panel</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#14161c;--panel:#1d2029;--ink:#e8eaf0;--mut:#a3a9b8;--line:#343948;--acc:#ffc81a;--ok:#16a34a;--red:#e5342b;--teal:#14b8a6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",Arial,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:24px 20px 72px}
+h1{font-size:25px;margin:.2em 0}h2{font-size:18px;margin:1.7em 0 .4em}h3{font-size:15px;margin:.2em 0}
+a{color:var(--acc)}.tag{color:var(--mut)}
+.letter{display:inline-block;background:var(--acc);color:#222;font-weight:700;border-radius:6px;padding:0 9px;margin-right:8px}
+.note{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:6px;padding:10px 14px;margin:10px 0;font-size:14px;color:#d4d8e4}
+.warn{border-left-color:var(--red)}
+table{border-collapse:collapse;width:100%;font-size:13.5px;margin:8px 0}
+th,td{border:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}th{background:#222633}
+td.k{width:190px;color:#cfd5e3;font-weight:600}
+code{background:#0e1015;border:1px solid var(--line);border-radius:4px;padding:0 5px;font:12.5px Consolas,monospace}
+pre{background:#0e1015;border:1px solid var(--line);border-radius:8px;padding:10px 12px;white-space:pre-wrap;word-break:break-all;font:12px/1.5 Consolas,monospace;margin:6px 0}
+.pill{display:inline-block;border-radius:10px;padding:0 8px;font-size:12px;font-weight:700;margin-right:4px}
+.p-ok{background:#14532d;color:#bbf7d0}.p-mid{background:#713f12;color:#fde68a}.p-hi{background:#7f1d1d;color:#fecaca}
+
+/* ---- the scene: a Windows 11 desktop ---- */
+.stage{position:relative;height:680px;border-radius:10px;overflow:hidden;border:1px solid var(--line);margin:12px 0;user-select:none;
+ background:radial-gradient(900px 520px at 22% 78%,rgba(124,92,255,.55),transparent 62%),radial-gradient(800px 460px at 72% 30%,rgba(53,192,255,.5),transparent 62%),linear-gradient(160deg,#1b2a6b,#0d1547 55%,#160d3a);font-family:"Segoe UI",Tahoma,sans-serif}
+.hint{position:absolute;left:14px;top:10px;max-width:58%;color:#e8ecf8;font-size:13px;background:rgba(10,12,30,.55);border-radius:6px;padding:6px 10px}
+.flash{position:absolute;left:14px;top:74px;max-width:50%;color:#fff;font-size:12.5px;background:rgba(10,12,30,.7);border-radius:6px;padding:5px 10px;display:none}
+.tb{position:absolute;left:0;right:0;bottom:0;height:48px;background:rgba(32,32,32,.94);border-top:1px solid rgba(255,255,255,.07);color:#fff;font-size:12px;z-index:20}
+.tb-c{position:absolute;left:50%;top:0;height:48px;transform:translateX(-50%);display:flex;align-items:center;gap:3px}
+.tb-r{position:absolute;right:4px;top:0;height:48px;display:flex;align-items:center}
+.tbi{width:40px;height:40px;border-radius:5px;display:flex;align-items:center;justify-content:center;position:relative}
+.tbi:hover{background:rgba(255,255,255,.08)}.tbi svg{width:22px;height:22px}
+.tbi.run::after{content:'';position:absolute;bottom:2px;left:50%;width:6px;height:3px;margin-left:-3px;border-radius:2px;background:#9aa0a6}
+.tbi.act::after{width:16px;margin-left:-8px;background:#60cdff}
+.chev{width:22px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:5px;color:#d8d8d8;font-size:11px}
+.chev:hover{background:rgba(255,255,255,.08)}
+.tcell{width:32px;height:40px;border-radius:5px;display:flex;align-items:center;justify-content:center;position:relative;cursor:default}
+.tcell:hover{background:rgba(255,255,255,.1)}
+.sys{display:flex;gap:10px;align-items:center;height:40px;padding:0 9px;border-radius:5px}.sys:hover{background:rgba(255,255,255,.08)}.sys svg{width:16px;height:16px}
+.clk{text-align:right;line-height:1.25;padding:0 9px;height:40px;display:flex;flex-direction:column;justify-content:center;border-radius:5px;font-size:12px}.clk:hover{background:rgba(255,255,255,.08)}
+.ovf{position:absolute;right:120px;bottom:54px;background:rgba(40,40,40,.97);border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:8px;display:none;gap:2px;flex-wrap:wrap;width:132px;z-index:25;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.ovf.on{display:flex}
+.pulse{animation:pl 1.6s ease-out 3}@keyframes pl{0%{box-shadow:0 0 0 0 rgba(96,205,255,.9)}100%{box-shadow:0 0 0 12px rgba(96,205,255,0)}}
+
+/* a Chrome app window */
+.win{position:absolute;width:430px;height:250px;background:#fff;border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,.5);overflow:hidden;color:#1a1a1a;font-size:12.5px}
+.win .bar{height:32px;background:#f3f3f3;display:flex;align-items:center;gap:8px;padding-left:9px;font-size:12px;border-bottom:1px solid #ddd}
+.win .bar .t{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.win .bar .wb{width:42px;height:32px;display:flex;align-items:center;justify-content:center;color:#333;font-size:13px}
+.win .bar .wb:hover{background:#e0e0e0}.win .bar .wb.x:hover{background:#c42b1c;color:#fff}
+.win .body{padding:14px 16px;color:#444}.win .ln{height:9px;border-radius:4px;background:#e5e7eb;margin:8px 0}.win .body b{color:#111}
+.win.kitwin{width:760px;height:540px;background:#1c1f26;color:#e6e9ef}
+.win.kitwin .bar{background:#14161b;border-color:#2b2f3a;color:#e6e9ef}.win.kitwin .bar .wb{color:#e6e9ef}.win.kitwin .bar .wb:hover{background:#2b2f3a}
+.win.kitwin .body{padding:0;color:#e6e9ef;height:calc(100% - 32px);overflow:auto}
+
+/* a WinForms ContextMenuStrip, as the host draws it: light, square, no dark mode, no rounded corners */
+.wm{position:absolute;background:#f2f2f2;border:1px solid #979797;box-shadow:3px 3px 6px rgba(0,0,0,.4);padding:2px;min-width:250px;color:#000;font:12px "Segoe UI",Tahoma,sans-serif;z-index:60}
+.wm.scroll{overflow-y:auto;overflow-x:hidden}
+.wm .mi{display:flex;align-items:center;min-height:22px;padding:0 6px 0 0;white-space:nowrap;position:relative;cursor:default}
+.wm .mi .ck{width:24px;text-align:center;font-size:12px}
+.wm .mi .tx{flex:1;padding-right:22px}.wm .mi .hn{color:#555;padding-left:14px}.wm .mi .ar{width:14px;text-align:right;color:#333}
+.wm .mi.b .tx{font-weight:700}
+.wm .mi:hover:not(.dis){background:#cfe1f5;outline:1px solid #7da2ce;outline-offset:-1px}
+.wm .mi.dis{color:#8a8a8a}.wm .mi.dis:hover{background:transparent}
+.wm .mi.hd .tx{font-weight:700}
+.wm .sp{height:1px;background:#c9c9c9;margin:3px 2px 3px 26px}
+.wm .mi>.wm{display:none;position:absolute;right:100%;top:-3px}
+.wm .mi:hover>.wm{display:block}
+
+/* Windows 11 tooltip and toast */
+.tip{position:absolute;background:#2b2b2b;color:#fff;border:1px solid #474747;border-radius:6px;padding:5px 10px;font:12px "Segoe UI",sans-serif;box-shadow:0 4px 12px rgba(0,0,0,.5);z-index:70;pointer-events:none;max-width:360px;display:none}
+.toasts{position:absolute;right:12px;bottom:58px;z-index:50;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+.toast{width:340px;background:#2b2b2b;border:1px solid #3f3f3f;border-radius:8px;color:#fff;padding:9px 12px 11px;box-shadow:0 8px 24px rgba(0,0,0,.55);font-family:"Segoe UI",sans-serif;animation:ti .25s ease-out}
+@keyframes ti{from{transform:translateX(40px);opacity:0}to{transform:none;opacity:1}}
+.toast .th{display:flex;align-items:center;gap:7px;color:#b5b5b5;font-size:11.5px;margin-bottom:6px}.toast .th .sp2{flex:1}
+.toast .tt{font-weight:600;font-size:13.5px}.toast .tx{font-size:12.5px;color:#dcdcdc;margin-top:2px}
+
+/* controls under the scene */
+.ctl{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px 22px;font-size:13.5px}
+.ctl h3{margin:0 0 4px;font-size:13.5px;color:#cfd5e3}.ctl label{display:block;color:var(--mut);margin:2px 0}.ctl label input{margin-right:6px}
+.ctl button,button.mini{background:#2a2f3d;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 9px;font:inherit;font-size:12.5px;cursor:pointer;margin:2px 4px 2px 0}
+.ctl button:hover,button.mini:hover{background:#353b4c}
+.faces{display:flex;flex-wrap:wrap;gap:14px;margin:8px 0}
+.fc{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:200px;font-size:12.5px;color:var(--mut)}
+.fc .fi{display:flex;gap:10px;align-items:center;margin-bottom:6px}.fc .fi svg{background:#202020;border-radius:6px;padding:4px}
+.fc b{color:var(--ink);display:block}.fc .tp{color:#d8dce8;font-size:12px;word-break:break-word}
+.wire{min-height:90px;max-height:220px;overflow:auto}
+.wire .sv{color:#7dd3fc}.wire .hs{color:#fcd34d}
+.back{display:inline-block;margin:4px 0 14px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 18px}.card h3{font-size:16px;margin:0 0 4px}
+.card ul{margin:.4em 0 0;padding-left:20px}
+@media(max-width:860px){.grid{grid-template-columns:1fr}.hint{max-width:90%}}
+
+/* Choice B: the flyout panel, drawn with what a WinForms form in the host can do: flat, square, dark, no blur. */
+.panel{position:absolute;right:10px;bottom:54px;width:384px;max-height:calc(100% - 48px - 24px);display:flex;flex-direction:column;background:#202020;border:1px solid #4a4a4a;box-shadow:0 8px 24px rgba(0,0,0,.6);color:#f0f0f0;font:12px "Segoe UI",Tahoma,sans-serif;z-index:55}
+.panel .phead{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid #3a3a3a;background:#272727}
+.panel .pn{flex:1;min-width:0;display:flex;flex-direction:column}.panel .pn b{font-size:13px}.panel .pn b i{font-style:normal;font-weight:400;color:#fcd34d;font-size:11px;margin-left:4px}
+.panel .pn span{color:#b9b9b9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.panel .hl.ok{color:#86efac}.panel .hl.fail{color:#fca5a5}.panel .hl.upd{color:#fcd34d}.panel .hl.off{color:#b9b9b9}
+.panel .pbody{overflow-y:auto;padding:6px 8px;flex:1}
+.panel .pc{background:#2b2b2b;border:1px solid #3a3a3a;padding:7px 8px;margin:4px 0}
+.panel .pc.off{opacity:.6}
+.panel .pr{display:flex;align-items:center;gap:9px}
+.panel .pchips{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 2px 33px}
+.panel .pfoot{display:flex;align-items:center;justify-content:space-between;margin:6px 0 0 33px}
+.panel .pb{background:#3a3a3a;border:1px solid #4d4d4d;color:#f0f0f0;font:inherit;font-size:11.5px;padding:2px 8px;cursor:default;min-height:22px}
+.panel .pb:hover:not(:disabled){background:#4a4a4a;border-color:#6a6a6a}
+.panel .pb.main{background:#0f766e;border-color:#14b8a6}.panel .pb.main:hover:not(:disabled){background:#0d9488}
+.panel .pb.on{border-color:#14b8a6}.panel .pb.warn{color:#fecaca}
+.panel .pb:disabled{color:#888}
+.panel .pbottom{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid #3a3a3a;background:#272727}
+.panel .sp2{flex:1}
+.panel .sw{display:flex;align-items:center;gap:6px;color:#d8d8d8;font-size:11.5px;cursor:default}
+.panel .sw input{display:none}
+.panel .sw i{width:30px;height:14px;border:1px solid #888;border-radius:8px;position:relative;display:inline-block;background:#1a1a1a}
+.panel .sw i::after{content:'';position:absolute;left:2px;top:2px;width:8px;height:8px;border-radius:50%;background:#bbb}
+.panel .sw input:checked+i{background:#0f766e;border-color:#14b8a6}.panel .sw input:checked+i::after{left:18px;background:#fff}
+
+</style></head><body><main>
+<p class="tag"><a class="back" href="index.html">← The pick (index)</a> · <a href="a-one-menu.html">A</a> · <b>B</b> · <a href="c-desktop-kit-app.html">C</a> · <a href="d-kit-plus-app-icons.html">D</a></p>
+<h1><span class="letter">B</span>One icon, a flyout panel</h1>
+<p>One icon with the total as its red number. A left click opens a flyout panel above the tray (a borderless dark form the host draws): a header with the service's health and its action, a card for each app (face with its count, status line, Open, quick actions, the services' entries as buttons, a Pause switch, Exit), and a footer with Pause all, Start with Windows and Exit all apps. A right click gives a short menu for the user who prefers one. The panel is drawn here with what a WinForms form in PowerShell can do: flat and square, no blur, no rounded corners.</p>
+<div class="note">This is a mock: no service runs. Every click shows, in the log under the scene, the line the service and the PowerShell host would exchange. The numbers and entries are samples; the real ones come from each app's page and its services.</div>
+
+<div class="stage" id="stage">
+  <div class="hint" id="hint"></div><div class="flash" id="flash"></div>
+  <div id="wins"></div>
+  <div class="ovf" id="ovf"></div>
+  <div class="toasts" id="toasts"></div>
+  <div class="tip" id="tip"></div>
+  <div id="layer"></div>
+  <div class="tb"><div class="tb-c" id="tbc"></div><div class="tb-r" id="tbr"></div></div>
+</div>
+
+<div class="ctl">
+  <div><h3>Service news</h3><div id="c-add"><button data-app="blokai">BLOK.AI: a new notification</button><button data-app="brickbudget">BrickBudget: a new notification</button><button data-app="lego-tracker">Brick Tracker: a new notification</button><button data-app="smakmal">SmakMål: a new notification</button><button data-app="rawe-ceek">Rawe Ceek: a new notification</button></div><button id="c-read">Mark all as read</button></div>
+  <div><h3>The service's health</h3>
+    <label><input type="checkbox" id="c-failed">A module failed (bb-prices, BrickBudget)</label>
+    <label><input type="radio" name="upd" value="none" checked>No update waiting</label>
+    <label><input type="radio" name="upd" value="ready">An update is ready (restart to load it)</label>
+    <label><input type="radio" name="upd" value="waiting">A restart is asked, a job still runs</label></div>
+  <div><h3>Windows' notification area</h3>
+    <label><input type="radio" name="pin" value="bar" checked>Icons shown on the bar</label>
+    <label><input type="radio" name="pin" value="ovf">Icons in the ^ overflow</label>
+    <button id="c-reset">Reset the scene</button></div>
+  
+</div>
+<p class="tag" id="tipcount" style="margin:6px 0 0"></p>
+<p class="tag" id="menucount" style="margin:2px 0 0"></p>
+
+<h2>The icon's faces</h2>
+<p class="tag">The same 32 px face the host draws: the red count pill top right (as today), the health mark bottom right (new). The line under each is the tooltip (63 characters at most).</p>
+<div class="faces" id="faces"></div>
+
+<h2>How the brief's points show</h2>
+<table><tr><td class="k">Counts</td><td>The total as the icon's red number; each card shows the app's face with its own count pill, its status line ("checking wishlist prices") and the changes waiting. The tooltip is as in A.</td></tr><tr><td class="k">Services' own entries</td><td>Buttons on the app's card: a check box entry shows ✓ or ○ and toggles when clicked ("Check automatically"), the others run ("Back up now").</td></tr><tr><td class="k">Open, per app</td><td>The teal "Open" button on each card; quick actions are buttons under it. The right-click menu also has "Open <app>" rows.</td></tr><tr><td class="k">Pause / exit: one and all</td><td>One app: its card's "Pause timed jobs" switch and "Exit <app>" button. All: "Pause all" and "Exit all apps" in the footer (and in the short menu).</td></tr><tr><td class="k">Health</td><td>The panel header shows the state in words and colour with its action ("Try again", "Restart to update"); the icon has the corner mark; the tooltip ends with the note. A balloon says it once.</td></tr><tr><td class="k">Start at sign-in</td><td>A switch in the panel footer (and a check row in the short menu).</td></tr><tr><td class="k">Balloons</td><td>From the Desktop Kit icon, the app's name in the title. A click on the balloon could open the panel (the host would report <code>BalloonTipClicked</code>; two more lines).</td></tr></table>
+
+<h2>What it costs</h2>
+<table><tr><td class="k">May an app keep an icon of its own?</td><td><b>No.</b> One icon only; "Hide this icon until next close" goes away.</td></tr><tr><td class="k">The PowerShell host must change</td><td><ul><li><b>The biggest change of the four.</b> The host has to build a form: borderless, top-most, placed at the work area's bottom right, closing when it loses focus (<code>Deactivate</code>), with a header, a card per app, buttons and switches, each sending <code>{app:kit, click:&lt;id&gt;}</code>. That is roughly 60 to 100 more statements in the one-line script that is fed on stdin, plus a new <code>panel</code> message carrying the data.</li><li>The same health mark and left-click routing as A (here the left click opens the panel, so no reflection call is needed).</li><li><b>Look:</b> PowerShell 5.1 is not DPI-aware, so on a 125 to 150 % screen Windows stretches the form as a bitmap and the text looks soft (as far as I know; today's menus have the same problem). Windows 11's rounded corners, dark title and blur need P/Invoke, that is compiled code, which the README rules out for the host. So the real panel looks plainer than a web page; this mock draws it that way on purpose.</li></ul></td></tr><tr><td class="k">The service must change</td><td>A <code>panel</code> view builder (the data, not the drawing: testable), the short menu, the same click ids as A. The panel re-sends itself when a count or a state changes while it is open.</td></tr><tr><td class="k">What is weak</td><td>The host is the one part with no automated test (it is a script on stdin): a 100-statement form is the hardest thing to keep right there. Keyboard and screen-reader use come from the WinForms defaults only. A panel that closes on focus loss also closes when the user clicks a quick action and the app window takes focus, which is what is wanted, but a toggle (a check entry) then needs the panel to stay open: one more rule in the host.</td></tr></table>
+
+<h2>What the service and the PowerShell host say to each other</h2>
+<p class="tag">The lines of the host's protocol (one JSON object per line on stdin and stdout) that the clicks above would cause. Only the <code>health</code> field and (in B) the <code>panel</code> line are new.</p>
+<pre class="wire" id="wire"></pre>
+<p class="tag"><a class="back" href="index.html">← The pick (index)</a> · <a href="a-one-menu.html">A</a> · <b>B</b> · <a href="c-desktop-kit-app.html">C</a> · <a href="d-kit-plus-app-icons.html">D</a></p>
+</main>
+<script>
+/* The sample data and the icon faces, shared by every page (and by gen.mjs for the index page's thumbnails).
+   Sample numbers and entries only: the real ones come from each app's page and its services. */
+
+var APP_DEFS = [
+  { id: 'blokai', name: 'BLOK.AI', page: 1, svc: 0, pending: 0, status: '', svcStatus: '',
+    actions: [{ id: 'new', t: 'New block' }],
+    entries: [],
+    balloon: 'A block you follow has a new result.' },
+  { id: 'brickbudget', name: 'BrickBudget', page: 2, svc: 1, pending: 2, status: '', svcStatus: 'checking wishlist prices',
+    actions: [{ id: 'deals', t: 'Open the deals' }, { id: 'wishlist', t: 'Wishlist' }],
+    entries: [{ id: 'bb-prices:check', t: 'Check prices now' }, { id: 'bb-prices:auto', t: 'Check automatically', c: true }],
+    balloon: 'Set 75192 is 12% cheaper at a shop you watch.' },
+  { id: 'lego-tracker', name: 'Brick Tracker', page: 0, svc: 0, pending: 0, status: '57 sets in Firebase, prices 1 Dec, 04:02', svcStatus: '',
+    actions: [{ id: 'deals', t: 'Deals' }, { id: 'collection', t: 'Collection' }],
+    entries: [{ id: 'lt-backup:now', t: 'Back up now' }, { id: 'lt-prices:now', t: 'Refresh prices now' }],
+    balloon: 'Prices refreshed: 3 sets changed.' },
+  { id: 'smakmal', name: 'SmakMål', page: 1, svc: 0, pending: 0, status: '', svcStatus: '',
+    actions: [{ id: 'today', t: "Today's menu" }],
+    entries: [{ id: 'sm-reminders:on', t: 'Reminders every 15 minutes', c: true }],
+    balloon: 'Time to plan tomorrow’s dinner.' },
+  { id: 'rawe-ceek', name: 'Rawe Ceek', page: 0, svc: 0, pending: 0, status: '', svcStatus: '',
+    actions: [{ id: 'calendar', t: 'Race calendar' }, { id: 'standings', t: 'Standings' }],
+    entries: [{ id: 'rc-sync:now', t: 'Sync data now' }],
+    balloon: 'New results: round 4 is in.' }
+];
+
+/* The service's modules as /health lists them (sample). */
+var MODULE_DEFS = [
+  { name: 'bb-prices', app: 'brickbudget', kind: 'leased', fail: 'could not reach the shop (timeout)' },
+  { name: 'lt-prices', app: 'lego-tracker', kind: 'leased', fail: '' },
+  { name: 'lt-backup', app: 'lego-tracker', kind: 'local', fail: '' },
+  { name: 'lt-lookup', app: 'lego-tracker', kind: 'local', fail: '' },
+  { name: 'sm-reminders', app: 'smakmal', kind: 'leased', fail: '' },
+  { name: 'sm-claude', app: 'smakmal', kind: 'local', fail: '' },
+  { name: 'rc-sync', app: 'rawe-ceek', kind: 'leased', fail: '' }
+];
+
+function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+/* What the host draws: a 32 px face, with the red count pill at the top right (the host's own algorithm: 19 px high, at
+   least 19 and at most 32 wide, a white ring) and, new in every choice, a small health mark at the bottom right. */
+function badgeLabel(n) { return n > 99 ? '99+' : (n > 0 ? String(n) : ''); }
+
+function tileInner(mark) {
+  var w = '#fff';
+  switch (mark) {
+    case 'kit':
+      return '<rect x="1" y="1" width="30" height="30" rx="7" fill="#0f766e"/>' +
+        '<rect x="6" y="6" width="9" height="9" rx="2" fill="' + w + '"/><rect x="17" y="6" width="9" height="9" rx="2" fill="#99f6e4"/>' +
+        '<rect x="6" y="17" width="9" height="9" rx="2" fill="' + w + '"/><rect x="17" y="17" width="9" height="9" rx="2" fill="' + w + '"/>';
+    case 'blokai':
+      var g = '<rect x="1" y="1" width="30" height="30" rx="7" fill="#6d4aff"/>';
+      for (var r = 0; r < 3; r++) for (var c = 0; c < 3; c++) g += '<rect x="' + (7 + c * 7) + '" y="' + (7 + r * 7) + '" width="5" height="5" rx="1" fill="' + (r === 1 && c === 1 ? '#fde047' : w) + '"/>';
+      return g;
+    case 'brickbudget':
+      return '<rect x="1" y="1" width="30" height="30" rx="7" fill="#dc2626"/><rect x="5" y="13" width="22" height="12" rx="2" fill="' + w + '"/>' +
+        '<circle cx="10" cy="10" r="3" fill="' + w + '"/><circle cx="16" cy="10" r="3" fill="' + w + '"/><circle cx="22" cy="10" r="3" fill="' + w + '"/>';
+    case 'lego-tracker':
+      return '<rect x="1" y="1" width="30" height="30" rx="7" fill="#2563eb"/><rect x="5" y="13" width="22" height="12" rx="2" fill="' + w + '"/>' +
+        '<circle cx="10" cy="10" r="3" fill="' + w + '"/><circle cx="16" cy="10" r="3" fill="' + w + '"/><circle cx="22" cy="10" r="3" fill="' + w + '"/>' +
+        '<path d="M10 19l4 3 8-6" stroke="#2563eb" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>';
+    case 'smakmal':
+      return '<rect x="1" y="1" width="30" height="30" rx="7" fill="#ea580c"/><text x="16" y="23.5" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-weight="700" font-size="20" fill="' + w + '">S</text>';
+    case 'rawe-ceek':
+      var f = '<rect x="1" y="1" width="30" height="30" rx="7" fill="#111827"/>';
+      for (var rr = 0; rr < 4; rr++) for (var cc = 0; cc < 4; cc++) f += '<rect x="' + (6 + cc * 5) + '" y="' + (6 + rr * 5) + '" width="5" height="5" fill="' + ((rr + cc) % 2 ? '#9ca3af' : w) + '"/>';
+      return f;
+  }
+  return '<rect x="1" y="1" width="30" height="30" rx="7" fill="#475569"/>';
+}
+
+/* o: { mark, n, health: ''|'fail'|'upd'|'off', size } */
+function faceSVG(o) {
+  var size = o.size || 16;
+  var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="' + size + '" height="' + size + '" style="display:block">';
+  s += '<g' + (o.health === 'off' ? ' opacity=".4"' : '') + '>' + tileInner(o.mark) + '</g>';
+  var lab = badgeLabel(o.n || 0);
+  if (lab) {
+    var tw = 0;
+    for (var i = 0; i < lab.length; i++) tw += lab[i] === '+' ? 8.2 : 7.4;
+    var w = Math.min(32, Math.max(19, Math.ceil(tw) + 8)), x = 32 - w;
+    s += '<rect x="' + x + '" y="0" width="' + w + '" height="19" rx="9.5" fill="#fff"/>' +
+      '<rect x="' + (x + 1) + '" y="1" width="' + (w - 2) + '" height="17" rx="8.5" fill="#e81123"/>' +
+      '<text x="' + (x + w / 2) + '" y="13.6" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-weight="700" font-size="13" fill="#fff">' + esc(lab) + '</text>';
+  }
+  if (o.health === 'fail' || o.health === 'upd' || o.health === 'off') {
+    var col = o.health === 'fail' ? '#b91c1c' : o.health === 'upd' ? '#f59e0b' : '#6b7280';
+    s += '<circle cx="24.5" cy="24.5" r="7.2" fill="#fff"/><circle cx="24.5" cy="24.5" r="5.9" fill="' + col + '"/>';
+    if (o.health === 'fail') s += '<rect x="23.6" y="20.4" width="1.9" height="5.2" rx=".9" fill="#fff"/><circle cx="24.55" cy="27.8" r="1.1" fill="#fff"/>';
+    if (o.health === 'upd') s += '<path d="M24.5 28V21.6M21.7 24.2l2.8-2.8 2.8 2.8" stroke="#fff" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>';
+    if (o.health === 'off') s += '<rect x="21.5" y="23.6" width="6" height="1.9" rx=".9" fill="#fff"/>';
+  }
+  return s + '</svg>';
+}
+
+/* The shared mock: a Windows 11 desktop, its notification area, the host's own menu, tooltips, balloons and the Chrome
+   windows the apps open. Each choice page adds a CHOICE (its icons, menus and left click). Nothing here talks to anything:
+   it only draws what the service would tell the PowerShell host, and shows those lines in the log under the scene. */
+
+var S = null;
+var CHOICE = {};
+
+function $(id) { return document.getElementById(id); }
+function qsa(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+function cut(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+function appBy(id) { for (var i = 0; i < S.apps.length; i++) if (S.apps[i].id === id) return S.apps[i]; return null; }
+function cnt(a) { return a.page + a.svc; }
+function total() { var n = 0; S.apps.forEach(function (a) { if (!a.exited) n += cnt(a); }); return n; }
+function running() { return S.apps.filter(function (a) { return !a.exited; }); }
+function nowTime() { return '14:32'; }
+
+function initState(keep) {
+  var k = keep || {};
+  S = {
+    apps: APP_DEFS.map(function (d) { var a = clone(d); a.paused = false; a.exited = false; a.keep = false; return a; }),
+    failed: false, update: 'none', autostart: true, wins: [], z: 10, pinned: k.pinned !== false, history: [], last: {}, log: [],
+    layout: k.layout || 'sections', leftMode: k.leftMode || 'menu', tab: 'apps', newsIcons: true, panelOpen: false
+  };
+}
+
+/* ---- the service's health, as one answer ---- */
+function health() {
+  var run = running();
+  var mods = MODULE_DEFS.filter(function (m) { return !appBy(m.app).exited; }).length;
+  if (S.failed && !appBy('brickbudget').exited) return { kind: 'fail', text: 'a module failed (bb-prices, BrickBudget)', short: 'bb-prices failed' };
+  if (S.update === 'ready') return { kind: 'upd', text: 'update ready, restart to load it', short: 'update ready' };
+  if (S.update === 'waiting') return { kind: 'upd', text: 'update waits for the running jobs', short: 'update waits for jobs' };
+  if (S.update === 'restarting') return { kind: 'upd', text: 'restarting...', short: 'restarting' };
+  if (!run.length) return { kind: 'off', text: 'all apps exited, the service still answers', short: 'all apps exited' };
+  return { kind: '', text: 'running, ' + run.length + ' apps, ' + mods + ' modules', short: '' };
+}
+
+/* The kit icon's tooltip: 63 characters at most (Windows Forms' limit), the update or failure note is never cut. */
+function kitTip() {
+  var h = health(), n = total();
+  var parts = running().filter(function (a) { return cnt(a) > 0; }).sort(function (x, y) { return cnt(y) - cnt(x); })
+    .map(function (a) { return a.name + ' ' + cnt(a); });
+  var note = h.short ? ' - ' + h.short : '';
+  var body = 'Desktop Kit: ' + (n ? n + ' new (' + parts.join(', ') + ')' : 'nothing new');
+  return cut(body, 63 - note.length) + note;
+}
+
+/* An app's own tooltip, today's wording (tray.ts trayTip). */
+function appTip(a) {
+  var n = cnt(a);
+  var line = a.status ? a.status : n + ' new' + (n ? '' : ' (none)');
+  var note = S.update === 'ready' ? ' - update ready' : S.update === 'waiting' ? ' - update waits for jobs' : S.update === 'restarting' ? ' - restarting' : '';
+  var body = a.name + ': ' + line + (a.pending ? ', ' + a.pending + ' changes waiting' : '') + (a.paused ? ' (timed jobs paused)' : '') +
+    (a.svcStatus ? ' - ' + a.svcStatus : '');
+  return cut(body, 63 - note.length) + note;
+}
+
+/* ---- the lines between the service and the host ---- */
+function wire(dir, obj) {
+  var txt = typeof obj === 'string' ? obj : JSON.stringify(obj);
+  S.log.push({ dir: dir, txt: cut(txt, 300) });
+  if (S.log.length > 60) S.log.shift();
+  var w = $('wire');
+  if (!w) return;
+  w.innerHTML = S.log.map(function (l) {
+    if (l.dir === 'svc') return '<span class="sv">service → host</span>  ' + esc(l.txt);
+    if (l.dir === 'host') return '<span class="hs">host → service</span>  ' + esc(l.txt);
+    return '<span class="tag">service</span>  ' + esc(l.txt);
+  }).join('\n');
+  w.scrollTop = w.scrollHeight;
+}
+function countItems(items) {
+  var n = 0;
+  (items || []).forEach(function (it) { if (it.sep) return; n++; if (it.sub) n += countItems(it.sub); });
+  return n;
+}
+
+/* ---- actions (what a click means, whichever icon or window it came from) ---- */
+function flash(msg) {
+  var f = $('flash');
+  if (!f) return;
+  f.textContent = msg; f.style.display = 'block';
+  clearTimeout(flash.t); flash.t = setTimeout(function () { f.style.display = 'none'; }, 4200);
+}
+
+function openApp(id, qaId) {
+  var a = appBy(id);
+  if (a.exited) {
+    a.exited = false;
+    wire('note', a.name + ': a page opened its event stream, so the app is back (icon, timed jobs and services start again)');
+  }
+  a.page = 0;
+  var title = a.name;
+  if (qaId) { a.actions.forEach(function (q) { if (q.id === qaId) title = a.name + ' - ' + q.t; }); wire('note', a.name + ': the quick action "' + qaId + '" opens the app at its page'); }
+  var found = null;
+  S.wins.forEach(function (w) { if (w.app === id) found = w; });
+  if (found) { found.title = title; found.z = ++S.z; } else S.wins.push({ app: id, title: title, z: ++S.z });
+}
+
+function openKitWindow() {
+  var found = null;
+  S.wins.forEach(function (w) { if (w.app === 'kit') found = w; });
+  if (found) found.z = ++S.z; else S.wins.push({ app: 'kit', title: 'Desktop Kit', z: ++S.z });
+}
+
+function exitApp(id) {
+  var a = appBy(id);
+  var n = S.wins.filter(function (w) { return w.app === id; }).length;
+  a.exited = true;
+  S.wins = S.wins.filter(function (w) { return w.app !== id; });
+  wire('note', a.name + ': exited (kept in tray.json); its timed jobs and services stop; the page gets the exit event');
+  wire('svc', { close: { app: id, names: [a.name] } });
+  wire('host', { closed: id, n: n });
+}
+
+function act(id) {
+  var p = id.split(':'), k = p[0];
+  if (k === 'open' || k === 'pending') openApp(p[1]);
+  else if (k === 'qa') openApp(p[1], p[2]);
+  else if (k === 'svc') {
+    var a = appBy(p[1]), eid = p.slice(2).join(':');
+    a.entries.forEach(function (e) {
+      if (e.id !== eid) return;
+      if (e.c !== undefined) { e.c = !e.c; wire('note', a.name + ': ctx.tray.onClick("' + eid + '") ran; the service set the entries again with checked=' + e.c); }
+      else { wire('note', a.name + ': ctx.tray.onClick("' + eid + '") ran'); flash(a.name + ': "' + e.t + '" is handled by its service'); }
+    });
+  }
+  else if (k === 'pause') {
+    if (p[1] === '*') {
+      var every = running().every(function (a2) { return a2.paused; });
+      running().forEach(function (a2) { a2.paused = !every; });
+      wire('note', 'all apps: timed jobs ' + (every ? 'resumed' : 'paused'));
+    } else { var b = appBy(p[1]); b.paused = !b.paused; wire('note', b.name + ': timed jobs ' + (b.paused ? 'paused' : 'resumed')); }
+  }
+  else if (k === 'exit') {
+    if (p[1] === '*') running().forEach(function (a2) { exitApp(a2.id); }); else exitApp(p[1]);
+  }
+  else if (k === 'autostart') { S.autostart = !S.autostart; wire('note', 'start at sign-in ' + (S.autostart ? 'on (the Startup shortcut is written)' : 'off (the shortcut is removed)')); }
+  else if (k === 'retry') { S.failed = false; syncControls(); wire('note', 'bb-prices: reloaded, running'); flash('bb-prices is running again'); }
+  else if (k === 'update') {
+    if (S.update !== 'ready') return;
+    S.update = 'restarting'; render(); syncControls();
+    setTimeout(function () { S.update = 'none'; syncControls(); flash('Restarted: the service loaded the new code'); wire('note', 'the service restarted itself; the tray host came back with it'); render(); }, 2200);
+    return;
+  }
+  else if (k === 'hide') { wire('note', 'hide is not part of this design'); }
+  else if (CHOICE.act) CHOICE.act(id);
+  render();
+}
+
+/* ---- balloons ---- */
+function toast(src, title, text) {
+  var t = el('div', 'toast',
+    '<div class="th">' + faceSVG({ mark: src.mark, n: src.n || 0, health: src.health || '', size: 16 }) + '<span>Windows PowerShell</span><span class="sp2"></span><span>✕</span></div>' +
+    '<div class="tt">' + esc(title) + '</div><div class="tx">' + esc(text) + '</div>');
+  $('toasts').appendChild(t);
+  setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 6000);
+  S.history.unshift({ time: nowTime(), title: title, text: text, mark: src.mark });
+  if (S.history.length > 12) S.history.pop();
+  wire('svc', { notify: { app: src.key, title: title, text: text } });
+}
+function notifyApp(id) {
+  var a = appBy(id);
+  if (a.exited) { flash(a.name + ' has exited: its services are stopped, so there is nothing to tell'); return; }
+  a.svc += 1;
+  var b = CHOICE.balloon(a);
+  toast(b, b.title, b.text);
+  render();
+}
+function kitToast(title, text) { toast({ key: 'kit', mark: 'kit', n: CHOICE.noKitCount ? 0 : total(), health: health().kind }, title, text); }
+
+/* ---- windows ---- */
+function renderWins() {
+  var box = $('wins'), keepScroll = 0;
+  var old = box.querySelector('.kitwin .body');
+  if (old) keepScroll = old.scrollTop;
+  box.innerHTML = '';
+  var bar = $('tbwin'); bar.innerHTML = '';
+  S.wins.slice().forEach(function (w, i) {
+    var isKit = w.app === 'kit';
+    var mark = isKit ? 'kit' : w.app;
+    var d = el('div', 'win' + (isKit ? ' kitwin' : ''));
+    d.style.left = (isKit ? 30 : 70 + i * 34) + 'px'; d.style.top = (isKit ? 100 : 130 + i * 30) + 'px'; d.style.zIndex = w.z;
+    d.innerHTML = '<div class="bar">' + faceSVG({ mark: mark, size: 16 }) + '<span class="t">' + esc(w.title) + '</span><span class="wb">&minus;</span><span class="wb">□</span><span class="wb x" data-x="1">✕</span></div><div class="body"></div>';
+    var body = d.querySelector('.body');
+    if (isKit) CHOICE.kitBody(body);
+    else body.innerHTML = '<div class="ln" style="width:38%"></div><div class="ln" style="width:90%"></div><div class="ln" style="width:76%"></div><div class="ln" style="width:84%"></div><p><b>' + esc(appBy(w.app).name) + '</b>: the app’s own page (a Chrome app window). Its X only closes the window; the tray icon stays.</p>';
+    d.addEventListener('mousedown', function () { w.z = ++S.z; d.style.zIndex = w.z; });
+    d.querySelector('[data-x]').addEventListener('click', function (e) { e.stopPropagation(); S.wins = S.wins.filter(function (x) { return x !== w; }); render(); });
+    box.appendChild(d);
+    var b = el('div', 'tbi act', faceSVG({ mark: mark, size: 22 }));
+    bar.appendChild(b);
+  });
+  var nb = box.querySelector('.kitwin .body');
+  if (nb) nb.scrollTop = keepScroll;
+}
+
+/* ---- the notification area ---- */
+function bindIcon(c, ic) {
+  var tip = $('tip');
+  var timer = null;
+  c.addEventListener('mouseenter', function () {
+    timer = setTimeout(function () {
+      var R = stage().getBoundingClientRect(), r = c.getBoundingClientRect();
+      tip.textContent = ic.tip; tip.style.display = 'block';
+      var w = tip.offsetWidth, h = tip.offsetHeight;
+      tip.style.left = Math.max(4, Math.min(R.width - w - 4, r.left - R.left + r.width / 2 - w / 2)) + 'px';
+      tip.style.top = (R.height - 48 - h - 10) + 'px';
+      var ch = $('tipcount'); if (ch) ch.textContent = ic.tip.length + ' of 63 characters';
+    }, 350);
+  });
+  c.addEventListener('mouseleave', function () { clearTimeout(timer); tip.style.display = 'none'; });
+  c.addEventListener('click', function (e) {
+    e.stopPropagation(); tip.style.display = 'none';
+    closeMenu();
+    if (ic.left) ic.left(e, ic); else openMenu(ic.menu(), e, ic.key);
+  });
+  c.addEventListener('contextmenu', function (e) {
+    e.preventDefault(); e.stopPropagation(); tip.style.display = 'none';
+    if (CHOICE.closePanel) CHOICE.closePanel();
+    openMenu(ic.menu(), e, ic.key);
+  });
+}
+
+function renderTray() {
+  var icons = CHOICE.icons().filter(function (i) { return i.show !== false; });
+  var tray = $('tray'), ovf = $('ovf');
+  tray.innerHTML = ''; ovf.innerHTML = '';
+  var seen = {};
+  icons.forEach(function (ic) {
+    seen[ic.key] = true;
+    var c = el('div', 'tcell', faceSVG({ mark: ic.mark, n: ic.n, health: ic.health, size: 18 }));
+    c.setAttribute('data-key', ic.key);
+    bindIcon(c, ic);
+    (S.pinned ? tray : ovf).appendChild(c);
+    var set = { app: ic.key, tip: ic.tip, label: badgeLabel(ic.n || 0) || undefined, health: ic.health || undefined, visible: true, menu: '[' + countItems(ic.menu()) + ' items]' };
+    var js = JSON.stringify(set);
+    if (S.last[ic.key] !== js) { S.last[ic.key] = js; wire('svc', { set: set }); }
+  });
+  Object.keys(S.last).forEach(function (k) { if (!seen[k]) { delete S.last[k]; wire('svc', { remove: k }); } });
+  $('chev').style.display = '';
+}
+
+function stage() { return $('stage'); }
+
+/* ---- the host's menu (a Windows Forms ContextMenuStrip) ---- */
+function hasSub(items) { return items.some(function (i) { return i.sub; }); }
+function buildMenu(items, key) {
+  var m = el('div', 'wm');
+  items.forEach(function (it) {
+    if (it.sep) { m.appendChild(el('div', 'sp')); return; }
+    var d = el('div', 'mi' + (it.d ? ' dis' : '') + (it.b ? ' b' : '') + (it.hd ? ' hd' : ''));
+    d.innerHTML = '<span class="ck">' + (it.c === true ? '✓' : '') + '</span><span class="tx">' + esc(it.t) + '</span>' +
+      (it.hint ? '<span class="hn">' + esc(it.hint) + '</span>' : '') + '<span class="ar">' + (it.sub ? '▸' : '') + '</span>';
+    if (it.sub) d.appendChild(buildMenu(it.sub, key));
+    else if (!it.d) d.addEventListener('click', function (e) {
+      e.stopPropagation(); closeMenu();
+      wire('host', { app: key, click: it.id });
+      act(it.act || it.id);
+    });
+    m.appendChild(d);
+  });
+  return m;
+}
+function openMenu(items, ev, key) {
+  closeMenu();
+  var layer = $('layer'), m = buildMenu(items, key);
+  m.setAttribute('data-root', '1');
+  layer.appendChild(m);
+  var R = stage().getBoundingClientRect(), x = ev.clientX - R.left, W = R.width, H = R.height;
+  m.style.maxHeight = (H - 48 - 8) + 'px';
+  if (!hasSub(items)) m.className += ' scroll';
+  var w = m.offsetWidth, h = m.offsetHeight;
+  var mc = $('menucount');
+  if (mc) {
+    var rows = items.filter(function (i) { return !i.sep; }).length, seps = items.length - rows;
+    mc.textContent = 'This menu: ' + rows + ' rows and ' + seps + ' separators, about ' + (rows * 22 + seps * 7) + ' px tall (a 1080 px screen has about 1040 px of work area; a taller menu scrolls)';
+  }
+  var left = x + w > W - 4 ? x - w : x;
+  left = Math.max(4, Math.min(left, W - w - 4));
+  m.style.left = left + 'px'; m.style.top = Math.max(4, H - 48 - h - 2) + 'px';
+}
+function closeMenu() { var l = $('layer'); qsa('[data-root]', l).forEach(function (m) { m.parentNode.removeChild(m); }); }
+function closeOverflow() { $('ovf').className = 'ovf'; }
+function closeAll() { closeMenu(); closeOverflow(); if (CHOICE.closePanel) CHOICE.closePanel(); }
+
+/* ---- the faces strip, the page controls ---- */
+function renderFaces() {
+  var box = $('faces');
+  if (!box || !CHOICE.faces) return;
+  box.innerHTML = CHOICE.faces().map(function (f) {
+    return '<div class="fc"><div class="fi">' + faceSVG({ mark: f.mark, n: f.n, health: f.health, size: 56 }) + '<b>' + esc(f.cap) + '</b></div><div class="tp">' + esc(f.tip) + '</div></div>';
+  }).join('');
+}
+
+function syncControls() {
+  var f = $('c-failed'); if (f) f.checked = S.failed;
+  qsa('input[name=upd]').forEach(function (r) { r.checked = r.value === S.update || (S.update === 'restarting' && r.value === 'none'); });
+}
+
+function render() {
+  renderTray(); renderWins(); renderFaces();
+  if (CHOICE.afterRender) CHOICE.afterRender();
+}
+
+function readControls() {
+  var pin = qsa('input[name=pin]').filter(function (r) { return r.checked; })[0];
+  return { pinned: pin ? pin.value === 'bar' : true };
+}
+
+function bindControls() {
+  var f = $('c-failed');
+  if (f) f.addEventListener('change', function () {
+    S.failed = f.checked;
+    if (S.failed) kitToast('Desktop Kit', 'BrickBudget: the module bb-prices failed (could not reach the shop). It is tried again on the next reload.');
+    render();
+  });
+  qsa('input[name=upd]').forEach(function (r) {
+    r.addEventListener('change', function () {
+      S.update = r.value;
+      if (S.update === 'ready') kitToast('Desktop Kit', 'An update is ready. Restart the service to load it.');
+      render();
+    });
+  });
+  qsa('input[name=pin]').forEach(function (r) { r.addEventListener('change', function () { S.pinned = r.value === 'bar'; closeOverflow(); render(); }); });
+  qsa('#c-add button[data-app]').forEach(function (b) { b.addEventListener('click', function () { notifyApp(b.getAttribute('data-app')); }); });
+  var rd = $('c-read'); if (rd) rd.addEventListener('click', function () { S.apps.forEach(function (a) { a.page = 0; a.svc = 0; }); render(); });
+  var rs = $('c-reset'); if (rs) rs.addEventListener('click', function () {
+    var c = readControls(); var keep = { pinned: c.pinned, layout: S.layout, leftMode: S.leftMode };
+    initState(keep); S.log = []; wire('note', 'reset'); syncControls(); closeAll(); $('wins').innerHTML = ''; render();
+  });
+  $('chev').addEventListener('click', function (e) { e.stopPropagation(); closeMenu(); var o = $('ovf'); o.className = o.className.indexOf('on') > -1 ? 'ovf' : 'ovf on'; });
+  document.addEventListener('mousedown', function (e) {
+    var t = e.target;
+    if (t.closest && (t.closest('.wm') || t.closest('.tcell') || t.closest('.chev') || t.closest('.ovf') || t.closest('.panel'))) return;
+    closeAll();
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeAll(); });
+  if (CHOICE.bind) CHOICE.bind();
+}
+
+/* ---- the Windows 11 taskbar around it ---- */
+function buildTaskbar() {
+  var ic = {
+    start: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="8.5" height="8.5" fill="#60cdff"/><rect x="12.5" y="3" width="8.5" height="8.5" fill="#60cdff"/><rect x="3" y="12.5" width="8.5" height="8.5" fill="#60cdff"/><rect x="12.5" y="12.5" width="8.5" height="8.5" fill="#60cdff"/></svg>',
+    search: '<svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="5.5" fill="none" stroke="#fff" stroke-width="1.8"/><path d="M14.2 14.2L20 20" stroke="#fff" stroke-width="1.8"/></svg>',
+    view: '<svg viewBox="0 0 24 24"><rect x="3.5" y="6" width="11" height="12" rx="2" fill="none" stroke="#fff" stroke-width="1.6"/><rect x="10" y="4" width="10.5" height="12" rx="2" fill="#2b2b2b" stroke="#fff" stroke-width="1.6"/></svg>',
+    folder: '<svg viewBox="0 0 24 24"><path d="M2.5 7a2 2 0 0 1 2-2h5l2 2.2h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z" fill="#f8c44f"/></svg>',
+    edge: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="#1a8fce"/><path d="M5 13a7 7 0 0 1 13.5-2.4c-2-2.6-8-2.8-9.6 1.2-.9 2.4 1 4 3.4 4 2.2 0 3.8-.8 4.8-2-1 3.2-4.6 5-7.6 4.4A7 7 0 0 1 5 13z" fill="#47d99b"/></svg>',
+    chrome: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="#ea4335"/><path d="M12 12L2.6 7.2A9.5 9.5 0 0 0 12 21.5z" fill="#34a853"/><path d="M12 12l9.4-4.8A9.5 9.5 0 0 1 12 21.5z" fill="#fbbc05"/><circle cx="12" cy="12" r="4.2" fill="#fff"/><circle cx="12" cy="12" r="3.2" fill="#4285f4"/></svg>'
+  };
+  $('tbc').innerHTML = ['start', 'search', 'view', 'folder', 'edge', 'chrome'].map(function (k) { return '<div class="tbi' + (k === 'chrome' ? ' run' : '') + '">' + ic[k] + '</div>'; }).join('') + '<span id="tbwin" style="display:flex;gap:3px"></span>';
+  $('tbr').innerHTML =
+    '<div class="chev" id="chev"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 8l4-4 4 4" fill="none" stroke="#ddd" stroke-width="1.5"/></svg></div>' +
+    '<div id="tray" style="display:flex"></div>' +
+    '<div class="sys"><svg viewBox="0 0 16 16"><path d="M1 6a10 10 0 0 1 14 0M3.5 8.6a6.5 6.5 0 0 1 9 0M6 11.2a3 3 0 0 1 4 0" fill="none" stroke="#fff" stroke-width="1.3"/><circle cx="8" cy="13" r="1" fill="#fff"/></svg><svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2z" fill="#fff"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5" fill="none" stroke="#fff" stroke-width="1.2"/></svg><svg viewBox="0 0 16 16"><rect x="1.5" y="4.5" width="11" height="7" rx="1.5" fill="none" stroke="#fff" stroke-width="1.2"/><rect x="3" y="6" width="7" height="4" fill="#fff"/><rect x="13" y="6.5" width="1.5" height="3" fill="#fff"/></svg></div>' +
+    '<div class="clk"><span>' + nowTime() + '</span><span>2027-01-02</span></div>';
+}
+
+function start() {
+  initState({});
+  stage();
+  buildTaskbar();
+  $('hint').innerHTML = CHOICE.hint || '';
+  $('stage').addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  wire('note', 'the scene is a mock: these lines are what the service and the PowerShell host would say to each other');
+  bindControls();
+  render();
+  var first = qsa('#tray .tcell')[0];
+  if (first) first.className += ' pulse';
+}
+
+/* Menu pieces shared by the choices. Texts are the tray's own wording where the tray has one (tray.ts: "Open <name>",
+   "Changes waiting for the desktop: N", "Pause timed jobs", "Start with Windows", "Restart to update", "Exit"). */
+
+function appItems(a, sections) {
+  var items = [];
+  if (a.exited) {
+    items.push({ t: 'Open ' + a.name + ' (brings it back)', id: 'open:' + a.id, b: true });
+    return items;
+  }
+  items.push({ t: 'Open ' + a.name, id: 'open:' + a.id, b: true });
+  a.actions.forEach(function (q) { items.push({ t: q.t, id: 'qa:' + a.id + ':' + q.id }); });
+  a.entries.forEach(function (e) { items.push({ t: e.t, id: 'svc:' + a.id + ':' + e.id, c: e.c }); });
+  items.push({ t: 'Changes waiting for the desktop: ' + a.pending, id: 'pending:' + a.id, d: !a.pending });
+  items.push({ t: 'Pause timed jobs', id: 'pause:' + a.id, c: a.paused });
+  items.push({ t: sections ? 'Exit ' + a.name : 'Exit', id: 'exit:' + a.id });
+  return items;
+}
+
+/* The service's health as menu lines: new in every choice (today's tray knows only "Restart to update"). */
+function healthItems() {
+  var h = health(), items = [{ t: 'Desktop Kit: ' + h.text, d: true, b: true, id: 'health' }];
+  if (S.failed && !appBy('brickbudget').exited) items.push({ t: 'Try bb-prices again (could not reach the shop)', id: 'retry' });
+  if (S.update === 'ready') items.push({ t: 'Restart to update', id: 'update', b: true });
+  else if (S.update === 'waiting') items.push({ t: 'Restarting when the running jobs finish...', id: 'update', d: true });
+  else if (S.update === 'restarting') items.push({ t: 'Restarting...', id: 'update', d: true });
+  return items;
+}
+
+function allPaused() { return running().length > 0 && running().every(function (a) { return a.paused; }); }
+
+/* The faces strip for a kit icon that carries the total: the same icon in the states the brief lists. */
+function faceSet() {
+  var out = [], snap = clone({ apps: S.apps, failed: S.failed, update: S.update });
+  var one = function (cap, mut) {
+    var keep = { apps: S.apps, failed: S.failed, update: S.update };
+    S.apps = clone(snap.apps); S.failed = false; S.update = 'none';
+    mut();
+    out.push({ cap: cap, mark: 'kit', n: total(), health: health().kind, tip: kitTip() });
+    S.apps = keep.apps; S.failed = keep.failed; S.update = keep.update;
+  };
+  one('Quiet', function () { S.apps.forEach(function (a) { a.page = 0; a.svc = 0; }); });
+  one('News in 3 apps', function () { });
+  one('Over 99', function () { S.apps[1].page = 120; });
+  one('A module failed', function () { S.failed = true; });
+  one('Update ready', function () { S.update = 'ready'; });
+  one('All apps exited', function () { S.apps.forEach(function (a) { a.exited = true; }); });
+  return out;
+}
+
+/* A short menu (B and C): Open for each app, the health, the all-apps controls. */
+function shortMenu(firstText) {
+  var items = [{ t: firstText, id: 'kit', b: true }, { sep: true }];
+  S.apps.forEach(function (a) { items.push({ t: 'Open ' + a.name, id: 'open:' + a.id, hint: a.exited ? 'exited' : (cnt(a) ? cnt(a) + ' new' : '') }); });
+  var h = healthItems();
+  items.push({ sep: true });
+  h.forEach(function (i) { items.push(i); });
+  items.push({ sep: true });
+  items.push({ t: 'Pause timed jobs: all apps', id: 'pause:*', c: allPaused() });
+  items.push({ t: 'Start with Windows', id: 'autostart', c: S.autostart });
+  items.push({ sep: true });
+  items.push({ t: 'Exit all apps', id: 'exit:*', d: !running().length });
+  return items;
+}
+
+/* Choice B: one icon, a left click opens a flyout panel above the tray (a borderless dark form the host draws). */
+
+function closePanelB() {
+  S.panelOpen = false;
+  var p = $('panel');
+  if (p && p.parentNode) p.parentNode.removeChild(p);
+}
+
+function panelCard(a) {
+  var n = cnt(a), st = a.status || a.svcStatus;
+  if (a.exited) {
+    return '<div class="pc off"><div class="pr">' + faceSVG({ mark: a.id, size: 24 }) + '<div class="pn"><b>' + esc(a.name) + '</b><span>exited: no icon, no jobs</span></div>' +
+      '<button class="pb main" data-id="open:' + a.id + '">Open (brings it back)</button></div></div>';
+  }
+  var chips = a.actions.map(function (q) { return '<button class="pb" data-id="qa:' + a.id + ':' + q.id + '">' + esc(q.t) + '</button>'; }).join('') +
+    a.entries.map(function (e) { return '<button class="pb' + (e.c ? ' on' : '') + '" data-id="svc:' + a.id + ':' + e.id + '">' + (e.c === undefined ? '' : (e.c ? '✓ ' : '○ ')) + esc(e.t) + '</button>'; }).join('');
+  return '<div class="pc"><div class="pr">' + faceSVG({ mark: a.id, n: n, size: 24 }) +
+    '<div class="pn"><b>' + esc(a.name) + (a.paused ? ' <i>paused</i>' : '') + '</b><span>' + esc(st ? st : (n ? n + ' new' : 'nothing new')) + (a.pending ? ' · ' + a.pending + ' changes waiting' : '') + '</span></div>' +
+    '<button class="pb main" data-id="open:' + a.id + '">Open</button></div>' +
+    '<div class="pchips">' + chips + '</div>' +
+    '<div class="pfoot"><label class="sw"><input type="checkbox" data-id="pause:' + a.id + '"' + (a.paused ? ' checked' : '') + '><i></i>Pause timed jobs</label>' +
+    '<button class="pb warn" data-id="exit:' + a.id + '">Exit ' + esc(a.name) + '</button></div></div>';
+}
+
+function renderPanel() {
+  var old = $('panel'), keep = 0;
+  if (old) { var b0 = old.querySelector('.pbody'); if (b0) keep = b0.scrollTop; old.parentNode.removeChild(old); }
+  if (!S.panelOpen) return;
+  var h = health(), act2 = '';
+  if (S.failed && !appBy('brickbudget').exited) act2 = '<button class="pb main" data-id="retry">Try again</button>';
+  else if (S.update === 'ready') act2 = '<button class="pb main" data-id="update">Restart to update</button>';
+  else if (S.update === 'waiting' || S.update === 'restarting') act2 = '<button class="pb" disabled>' + (S.update === 'waiting' ? 'Restarting after the jobs...' : 'Restarting...') + '</button>';
+  var p = el('div', 'panel');
+  p.id = 'panel';
+  p.innerHTML =
+    '<div class="phead">' + faceSVG({ mark: 'kit', n: total(), health: h.kind, size: 30 }) +
+    '<div class="pn"><b>Desktop Kit</b><span class="hl ' + (h.kind || 'ok') + '">' + esc(h.text) + '</span></div>' + act2 + '</div>' +
+    '<div class="pbody">' + S.apps.map(panelCard).join('') + '</div>' +
+    '<div class="pbottom"><button class="pb" data-id="pause:*">' + (allPaused() ? 'Resume all' : 'Pause all') + '</button>' +
+    '<label class="sw"><input type="checkbox" data-id="autostart"' + (S.autostart ? ' checked' : '') + '><i></i>Start with Windows</label>' +
+    '<span class="sp2"></span><button class="pb warn" data-id="exit:*"' + (running().length ? '' : ' disabled') + '>Exit all apps</button></div>';
+  p.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+  p.addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target.closest('[data-id]') : null;
+    if (!t || t.disabled) return;
+    var id = t.getAttribute('data-id');
+    wire('host', { app: 'kit', click: id });
+    act(id);
+  });
+  $('layer').appendChild(p);
+  p.querySelector('.pbody').scrollTop = keep;
+}
+
+CHOICE = {
+  hint: 'Left-click the Desktop Kit icon (teal tile at the bottom right): the flyout panel opens above the tray. Right-click it: a short menu. Use the panel under the scene to fail a module, ready an update, or send a notification.',
+  icons: function () {
+    return [{
+      key: 'kit', mark: 'kit', n: total(), health: health().kind, tip: kitTip(),
+      menu: function () { return shortMenu('Open the Desktop Kit panel'); },
+      left: function () {
+        if (S.panelOpen) { closePanelB(); return; }
+        S.panelOpen = true;
+        wire('host', { app: 'kit', click: 'panel' });
+        wire('svc', { panel: { apps: S.apps.length, health: health().kind || 'ok' } });
+        renderPanel();
+      }
+    }];
+  },
+  act: function (id) { if (id === 'kit') S.panelOpen = true; },
+  closePanel: closePanelB,
+  afterRender: renderPanel,
+  balloon: function (a) { return { key: 'kit', mark: 'kit', n: total(), health: health().kind, title: a.name + ': 1 new', text: a.balloon }; },
+  faces: faceSet,
+  bind: function () { }
+};
+
+start();
+</script></body></html>

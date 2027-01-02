@@ -169,7 +169,7 @@ function notifyApp(id) {
   toast(b, b.title, b.text);
   render();
 }
-function kitToast(title, text) { toast({ key: 'kit', mark: 'kit', n: total(), health: health().kind }, title, text); }
+function kitToast(title, text) { toast({ key: 'kit', mark: 'kit', n: CHOICE.noKitCount ? 0 : total(), health: health().kind }, title, text); }
 
 /* ---- windows ---- */
 function renderWins() {
@@ -183,7 +183,7 @@ function renderWins() {
     var mark = isKit ? 'kit' : w.app;
     var d = el('div', 'win' + (isKit ? ' kitwin' : ''));
     d.style.left = (isKit ? 30 : 70 + i * 34) + 'px'; d.style.top = (isKit ? 100 : 130 + i * 30) + 'px'; d.style.zIndex = w.z;
-    d.innerHTML = '<div class="bar">' + faceSVG({ mark: mark, size: 16 }) + '<span class="t">' + esc(w.title) + '</span><span class="wb">—</span><span class="wb">□</span><span class="wb x" data-x="1">✕</span></div><div class="body"></div>';
+    d.innerHTML = '<div class="bar">' + faceSVG({ mark: mark, size: 16 }) + '<span class="t">' + esc(w.title) + '</span><span class="wb">&minus;</span><span class="wb">□</span><span class="wb x" data-x="1">✕</span></div><div class="body"></div>';
     var body = d.querySelector('.body');
     if (isKit) CHOICE.kitBody(body);
     else body.innerHTML = '<div class="ln" style="width:38%"></div><div class="ln" style="width:90%"></div><div class="ln" style="width:76%"></div><div class="ln" style="width:84%"></div><p><b>' + esc(appBy(w.app).name) + '</b>: the app’s own page (a Chrome app window). Its X only closes the window; the tray icon stays.</p>';
@@ -273,6 +273,11 @@ function openMenu(items, ev, key) {
   m.style.maxHeight = (H - 48 - 8) + 'px';
   if (!hasSub(items)) m.className += ' scroll';
   var w = m.offsetWidth, h = m.offsetHeight;
+  var mc = $('menucount');
+  if (mc) {
+    var rows = items.filter(function (i) { return !i.sep; }).length, seps = items.length - rows;
+    mc.textContent = 'This menu: ' + rows + ' rows and ' + seps + ' separators, about ' + (rows * 22 + seps * 7) + ' px tall (a 1080 px screen has about 1040 px of work area; a taller menu scrolls)';
+  }
   var left = x + w > W - 4 ? x - w : x;
   left = Math.max(4, Math.min(left, W - w - 4));
   m.style.left = left + 'px'; m.style.top = Math.max(4, H - 48 - h - 2) + 'px';
