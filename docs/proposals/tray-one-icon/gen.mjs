@@ -120,12 +120,12 @@ const htmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').re
 
 function navHtml(current) {
   return '<p class="tag"><a class="back" href="index.html">← The pick (index)</a> · ' +
-    NAV.map(([id, f, L, t]) => (id === current ? '<b>' + L + '</b>' : '<a href="' + f + '">' + L + '</a>')).join(' · ') + '</p>';
+    NAV.map(([id, f, L]) => (id === current ? '<b>' + L + '</b>' : '<a href="' + f + '">' + L + '</a>')).join(' · ') + '</p>';
 }
 
 function choicePage(id) {
   const c = CH[id];
-  const [, file, L, title] = NAV.find((n) => n[0] === id);
+  const [, , L, title] = NAV.find((n) => n[0] === id);
   const css = ENGINE_CSS + (c.css ? '\n' + src(c.css) : '');
   const js = JS_COMMON + '\n' + src(c.js) + '\nstart();';
   const adds = kit.APP_DEFS.map((a) => '<button data-app="' + a.id + '">' + htmlEsc(a.name) + ': a new notification</button>').join('');
